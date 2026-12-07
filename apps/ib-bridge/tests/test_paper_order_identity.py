@@ -6,7 +6,7 @@ from ib_async import Contract, Order
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import OrderPreviewRequest, PositionExitOcaRequest
+from app.models.trading import ClosePositionRequest, OrderPreviewRequest, PositionExitOcaRequest, ReducePositionRequest
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 from app.services.products.forex import ForexProductAdapter
@@ -80,7 +80,20 @@ async def test_reconnect_during_contract_qualification_is_blocked(monkeypatch):
     with pytest.raises(TradingValidationError):
         await client.place_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
                                  exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
-                                 limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"))
+                                 limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1)
+    assert client._ib.sent == []
+
+
+async def test_changed_contract_during_qualification_is_blocked(monkeypatch):
+    client = make_client()
+    async def qualification(adapter, bound_client, spec):
+        return Contract(conId=2, secType="STK", symbol="AAPL")
+    monkeypatch.setattr(StockProductAdapter, "qualify_contract", qualification)
+    with pytest.raises(TradingValidationError, match="differs from the risk-checked contract"):
+        await client.place_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
+                                 exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
+                                 limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"),
+                                 expected_con_id=1)
     assert client._ib.sent == []
 
 
@@ -93,7 +106,7 @@ async def test_order_bound_to_exact_account(monkeypatch, instrument, adapter):
     monkeypatch.setattr(adapter, "qualify_contract", qualification)
     await client.place_order(instrument_type=instrument, symbol="AAPL", action="BUY", quantity=1,
                              exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
-                             limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"))
+                             limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1)
     assert len(client._ib.sent) == 1 and client._ib.sent[0][1].account == "DU123"
 
 
@@ -114,10 +127,10 @@ async def test_bracket_and_oca_bind_every_leg(monkeypatch):
     monkeypatch.setattr(StockProductAdapter, "qualify_contract", qualification)
     await client.place_bracket_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
         exchange="SMART", currency="USD", primary_exchange=None, entry_limit_price=1, take_profit_price=2,
-        stop_loss_price=0.5, time_in_force="DAY", expected_binding=(1, "DU123"))
+        stop_loss_price=0.5, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1)
     await client.place_position_exit_oca(instrument_type=InstrumentType.STOCK, symbol="AAPL", quantity=1,
         exchange="SMART", currency="USD", primary_exchange=None, take_profit_price=2, stop_loss_price=0.5,
-        time_in_force="DAY", expected_binding=(1, "DU123"))
+        time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1)
     assert len(client._ib.sent) == 5
     assert all(order.account == "DU123" for _, order in client._ib.sent)
 
@@ -129,7 +142,7 @@ async def test_reconnect_during_risk_check_blocks_ordinary_order():
     async def guardrails(_, *, expected_account):
         assert expected_account == "DU123"
         client._session_generation += 1
-        return SimpleNamespace(policy_decision="allowed")
+        return SimpleNamespace(policy_decision="allowed", con_id=1)
     service.get_execution_guardrails = guardrails
     with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
         await service.submit_order(OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1,
@@ -143,9 +156,59 @@ async def test_reconnect_during_position_check_blocks_oca():
     service._client = client
     async def exposure(**kwargs):
         client._session_generation += 1
-        return SimpleNamespace(current_position=1, open_sell_quantity=0)
+        return SimpleNamespace(current_position=1, open_sell_quantity=0, con_id=1)
     service.get_symbol_exposure = exposure
     with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
         await service.submit_position_exit_oca(PositionExitOcaRequest(symbol="AAPL", quantity=1,
                                                                       take_profit_price=2, stop_loss_price=1))
+    assert client._ib.sent == []
+
+
+async def test_reconnect_during_reduce_normalization_blocks_order():
+    client = make_client()
+    service = TradingService(Settings(env="test", ib_target_mode="paper", allow_paper_orders=True, ib_read_only=False))
+    service._client = client
+    async def normalize(_):
+        client._session_generation += 1
+        return OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, position_intent="reduce", order_type="LMT", limit_price=1), 1
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision="allowed", con_id=1)
+    service._normalize_reduce_position_request = normalize
+    service.get_execution_guardrails = guardrails
+    with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
+        await service.submit_reduce_position(ReducePositionRequest(symbol="AAPL", quantity=1))
+    assert client._ib.sent == []
+
+
+async def test_reduce_rejects_changed_contract_between_position_and_risk():
+    client = make_client()
+    service = TradingService(Settings(env="test", ib_target_mode="paper", allow_paper_orders=True, ib_read_only=False))
+    service._client = client
+    async def normalize(_):
+        return OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, position_intent="reduce", order_type="LMT", limit_price=1), 1
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision="allowed", con_id=2)
+    service._normalize_reduce_position_request = normalize
+    service.get_execution_guardrails = guardrails
+    with pytest.raises(TradingValidationError, match="does not match the position contract"):
+        await service.submit_reduce_position(ReducePositionRequest(symbol="AAPL", quantity=1))
+    assert client._ib.sent == []
+
+
+async def test_reconnect_during_close_normalization_blocks_order():
+    client = make_client()
+    service = TradingService(Settings(env="test", ib_target_mode="paper", allow_paper_orders=True, ib_read_only=False))
+    service._client = client
+    async def exposure(**kwargs):
+        return SimpleNamespace(current_position=-1, has_open_orders=False, con_id=1)
+    async def snapshot(_):
+        client._session_generation += 1
+        return SimpleNamespace(has_two_sided_market=True, bid=1, ask=2, con_id=1)
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision="allowed", con_id=1)
+    service.get_symbol_exposure = exposure
+    service.get_instrument_snapshot = snapshot
+    service.get_execution_guardrails = guardrails
+    with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
+        await service.close_symbol_position(ClosePositionRequest(symbol="AAPL"))
     assert client._ib.sent == []
