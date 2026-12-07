@@ -3,7 +3,7 @@ import copy
 import logging
 import math
 from typing import Literal, TypedDict
-from ib_async import AccountValue, Contract, ContractDetails, ExecutionFilter, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
+from ib_async import AccountValue, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
 from ib_async import PortfolioItem
 
 from app.core.config import Settings
@@ -463,6 +463,9 @@ class IBGatewayClient:
             tradingClass=query.trading_class, lastTradeDateOrContractMonth=query.expiry,
             strike=query.strike, right=query.right.upper(), multiplier=query.multiplier,
             secIdType=query.sec_id_type.upper(), secId=query.sec_id, includeExpired=query.include_expired,
+            description=query.description, issuerId=query.issuer_id,
+            deltaNeutralContract=(DeltaNeutralContract(conId=query.delta_neutral.con_id, delta=query.delta_neutral.delta,
+                                  price=query.delta_neutral.price) if query.delta_neutral is not None else None),
             comboLegs=[ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action,
                                 exchange=leg.exchange, openClose=leg.open_close,
                                 shortSaleSlot=leg.short_sale_slot, designatedLocation=leg.designated_location,
