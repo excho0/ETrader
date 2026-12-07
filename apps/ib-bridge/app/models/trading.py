@@ -571,6 +571,7 @@ class ObservedSubmissionOrder(BaseModel):
     order_reference: str
     status: str
     contract_id: int
+    source: str = "cached"
 
 
 class ObservedSubmissionFill(BaseModel):
@@ -579,6 +580,7 @@ class ObservedSubmissionFill(BaseModel):
     order_id: str
     quantity: float | None = None
     price: float | None = None
+    source: str = "cached"
 
 
 class SubmissionBrokerObservation(BaseModel):
@@ -587,6 +589,8 @@ class SubmissionBrokerObservation(BaseModel):
     broker_reference: str | None
     orders: list[ObservedSubmissionOrder]
     fills: list[ObservedSubmissionFill]
+    source_status: dict[str, str] = Field(default_factory=dict)
+    observed_at: str | None = None
     notice: str = ("Only records cached by this broker session are shown. Missing records do not prove an order "
                    "was not accepted; this observation does not resolve the journal or authorize trading.")
 

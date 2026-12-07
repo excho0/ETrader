@@ -2942,7 +2942,7 @@ class TradingService:
         async with self._request_lock:
             return await self._client.capture_paper_order_binding()
 
-    async def observe_unresolved_submission(self, request_id: str) -> SubmissionBrokerObservation:
+    async def observe_unresolved_submission(self, request_id: str, *, refresh: bool = False) -> SubmissionBrokerObservation:
         intent = submission_journal.pending_intent(request_id)
         if not intent.account:
             raise TradingValidationError("Legacy intent lacks a recorded broker account; manual verification is required")
@@ -2951,23 +2951,38 @@ class TradingService:
             if intent.account not in accounts:
                 raise TradingValidationError("Recorded account is not visible in this broker session")
             generation = self._client._session_generation
-            trades = await self._client.open_trades()
-            fills = await self._client.fills()
+            if refresh:
+                snapshots, source_status = await self._client.refresh_submission_observations(intent.account)
+                trades = [(trade, "open_orders") for trade in snapshots["open_orders"]]
+                trades += [(trade, "completed_orders") for trade in snapshots["completed_orders"]]
+                fills = [(fill, "executions") for fill in snapshots["executions"]]
+            else:
+                source_status = {}
+                trades = [(trade, "cached") for trade in await self._client.open_trades()]
+                fills = [(fill, "cached") for fill in await self._client.fills()]
+            accounts_after = await self._client.managed_accounts()
             if not self._client.is_connected() or self._client._session_generation != generation:
                 raise TradingValidationError("Broker session changed while reading observations; retry the inspection")
+            if intent.account not in accounts_after:
+                raise TradingValidationError("Recorded account disappeared while reading broker observations")
         # Replacements retain the original reference and need separate recovery.
         allowed = {f"{intent.broker_reference}-{index}" for index in range(3)} if intent.broker_reference else set()
         orders = [ObservedSubmissionOrder(order_id=str(trade.order.orderId), order_reference=trade.order.orderRef,
-                    status=str(trade.orderStatus.status), contract_id=int(trade.contract.conId))
-                  for trade in trades if trade.order.account == intent.account and trade.order.orderRef in allowed]
+                    status=str(trade.orderStatus.status), contract_id=int(trade.contract.conId), source=source)
+                  for trade, source in trades if trade.order.account == intent.account and trade.order.orderRef in allowed]
         observed_fills = [ObservedSubmissionFill(execution_id=str(fill.execution.execId),
                            order_reference=fill.execution.orderRef, order_id=str(fill.execution.orderId),
                            quantity=self._normalize_optional_float(fill.execution.shares),
-                           price=self._normalize_optional_float(fill.execution.price))
-                          for fill in fills if fill.execution.acctNumber == intent.account
+                           price=self._normalize_optional_float(fill.execution.price), source=source)
+                          for fill, source in fills if fill.execution.acctNumber == intent.account
                           and fill.execution.orderRef in allowed]
         observation = SubmissionBrokerObservation(request_id=request_id, account=intent.account,
-                                                   broker_reference=intent.broker_reference, orders=orders, fills=observed_fills)
+                                                   broker_reference=intent.broker_reference, orders=orders, fills=observed_fills,
+                                                   source_status=source_status, observed_at=datetime.now(UTC).isoformat())
+        if refresh:
+            observation.notice = ("Broker snapshots were requested, but their coverage and history are limited. "
+                                  "A received response is not proof of completeness; missing records do not prove "
+                                  "non-submission. This does not resolve the journal or authorize trading.")
         if not intent.broker_reference:
             observation.notice += " Replacements retain the original order reference and are not matched by this tool."
         return observation
