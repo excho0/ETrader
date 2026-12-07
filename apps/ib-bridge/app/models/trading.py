@@ -861,6 +861,8 @@ class OrderReplaceRequest(BaseModel):
 class UnresolvedSubmissionIntent(BaseModel):
     request_id: str
     operation: str
+    account: str | None
+    broker_reference: str | None = None
     created_at: str
     request: dict[str, object]
 
@@ -868,6 +870,31 @@ class UnresolvedSubmissionIntent(BaseModel):
 class UnresolvedSubmissionIntentsResponse(BaseModel):
     intents: list[UnresolvedSubmissionIntent]
     notice: str = "An unresolved attempt is not proof an order was or was not accepted; verify it with the broker."
+
+
+class ObservedSubmissionOrder(BaseModel):
+    order_id: str
+    order_reference: str
+    status: str
+    contract_id: int
+
+
+class ObservedSubmissionFill(BaseModel):
+    execution_id: str
+    order_reference: str
+    order_id: str
+    quantity: float | None = None
+    price: float | None = None
+
+
+class SubmissionBrokerObservation(BaseModel):
+    request_id: str
+    account: str
+    broker_reference: str | None
+    orders: list[ObservedSubmissionOrder]
+    fills: list[ObservedSubmissionFill]
+    notice: str = ("Only records cached by this broker session are shown. Missing records do not prove an order "
+                   "was not accepted; this observation does not resolve the journal or authorize trading.")
 
 
 class OrderCancellationResponse(BaseModel):

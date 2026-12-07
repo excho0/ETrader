@@ -44,6 +44,9 @@ from app.models.trading import (
     CashSizingResponse,
     CancelAllOrdersResponse,
     ClosePositionRequest,
+    SubmissionBrokerObservation,
+    ObservedSubmissionOrder,
+    ObservedSubmissionFill,
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
@@ -2674,9 +2677,12 @@ class TradingService:
                 self._runtime.pending_request_ids.add(request.client_request_id)
 
         try:
-            replay = submission_journal.begin("oca", request)
+            replay = submission_journal.begin("oca", request, account=binding[1])
             if replay is not None:
                 return replay
+            reference = submission_journal.broker_reference("oca", request)
+            if reference is None:
+                raise TradingValidationError("Missing broker correlation reference")
             async with self._request_lock:
                 oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
                     instrument_type=request.instrument_type,
@@ -2690,6 +2696,7 @@ class TradingService:
                     time_in_force=request.time_in_force,
                     expected_binding=binding,
                     expected_con_id=exposure.con_id,
+                    broker_reference=reference,
                 )
             order_id = f"{take_profit_trade.order.orderId}:{stop_loss_trade.order.orderId}"
             status = f"{take_profit_trade.orderStatus.status}/{stop_loss_trade.orderStatus.status}"
@@ -2785,10 +2792,13 @@ class TradingService:
                 if mandate is None:
                     raise TradingValidationError("Order requires approval before submission")
 
-            replay = submission_journal.begin(_journal_operation, _journal_request)
+            replay = submission_journal.begin(_journal_operation, _journal_request, account=binding[1])
             if replay is not None:
                 return replay
-            submission = await self._submit_normalized_order(request, binding, guardrails.con_id)
+            reference = submission_journal.broker_reference(_journal_operation, _journal_request)
+            if reference is None:
+                raise TradingValidationError("Missing broker correlation reference")
+            submission = await self._submit_normalized_order(request, binding, guardrails.con_id, reference)
             submission_journal.complete(_journal_operation, _journal_request, submission)
             await self._write_audit_event(
                 "order_submitted",
@@ -3162,7 +3172,8 @@ class TradingService:
             raise TradingValidationError("Order replacement requires an explicit paper target until modification risk checks are implemented")
         if not self._settings.allow_paper_orders or self._settings.ib_read_only:
             raise TradingValidationError("Order replacement is blocked when paper submission is disabled or the broker is read-only")
-        replay = submission_journal.begin("replace", request)
+        binding = await self._capture_paper_order_binding()
+        replay = submission_journal.begin("replace", request, account=binding[1])
         if replay is not None:
             return replay
         try:
@@ -3173,6 +3184,7 @@ class TradingService:
                     limit_price=request.limit_price,
                     stop_price=request.stop_price,
                     time_in_force=request.time_in_force,
+                    expected_binding=binding,
                 )
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
@@ -3208,7 +3220,38 @@ class TradingService:
         async with self._request_lock:
             return await self._client.capture_paper_order_binding()
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int) -> OrderSubmissionResponse:
+    async def observe_unresolved_submission(self, request_id: str) -> SubmissionBrokerObservation:
+        intent = submission_journal.pending_intent(request_id)
+        if not intent.account:
+            raise TradingValidationError("Legacy intent lacks a recorded broker account; manual verification is required")
+        async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            if intent.account not in accounts:
+                raise TradingValidationError("Recorded account is not visible in this broker session")
+            generation = self._client._session_generation
+            trades = await self._client.open_trades()
+            fills = await self._client.fills()
+            if not self._client.is_connected() or self._client._session_generation != generation:
+                raise TradingValidationError("Broker session changed while reading observations; retry the inspection")
+        # Replacements retain the original reference and need separate recovery.
+        allowed = {f"{intent.broker_reference}-{index}" for index in range(3)} if intent.broker_reference else set()
+        orders = [ObservedSubmissionOrder(order_id=str(trade.order.orderId), order_reference=trade.order.orderRef,
+                    status=str(trade.orderStatus.status), contract_id=int(trade.contract.conId))
+                  for trade in trades if trade.order.account == intent.account and trade.order.orderRef in allowed]
+        observed_fills = [ObservedSubmissionFill(execution_id=str(fill.execution.execId),
+                           order_reference=fill.execution.orderRef, order_id=str(fill.execution.orderId),
+                           quantity=self._normalize_optional_float(fill.execution.shares),
+                           price=self._normalize_optional_float(fill.execution.price))
+                          for fill in fills if fill.execution.acctNumber == intent.account
+                          and fill.execution.orderRef in allowed]
+        observation = SubmissionBrokerObservation(request_id=request_id, account=intent.account,
+                                                   broker_reference=intent.broker_reference, orders=orders, fills=observed_fills)
+        if not intent.broker_reference:
+            observation.notice += " Replacements retain the original order reference and are not matched by this tool."
+        return observation
+
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int,
+                                       broker_reference: str) -> OrderSubmissionResponse:
         async with self._request_lock:
             if request.order_type == "BRACKET":
                 trades = await self._client.place_bracket_order(
@@ -3225,6 +3268,7 @@ class TradingService:
                     time_in_force=request.time_in_force,
                     expected_binding=binding,
                     expected_con_id=con_id,
+                    broker_reference=broker_reference,
                 )
                 parent = trades[0]
                 order_id = f"{parent.order.orderId}:{len(trades)}"
@@ -3245,6 +3289,7 @@ class TradingService:
                     time_in_force=request.time_in_force,
                     expected_binding=binding,
                     expected_con_id=con_id,
+                    broker_reference=broker_reference,
                 )
                 order_id = str(trade.order.orderId)
                 status = str(trade.orderStatus.status)
