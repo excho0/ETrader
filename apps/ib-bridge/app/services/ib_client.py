@@ -375,6 +375,10 @@ class IBGatewayClient:
             return None
         return details[0]
 
+    async def broker_portfolio(self):
+        await self.ensure_connected()
+        return list(self._ib.portfolio())
+
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
         await self.ensure_connected()
         contract = Contract(

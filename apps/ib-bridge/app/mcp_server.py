@@ -44,6 +44,7 @@ from app.models.trading import (
     OptionChainsResponse,
     GenericHistoryRequest,
     GenericHistoryResponse,
+    GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -169,6 +170,19 @@ async def generic_contract_history(query: GenericHistoryRequest) -> GenericHisto
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_generic_history(query)
+
+
+@mcp.tool(
+    name="trading_generic_portfolio",
+    title="Read broker portfolio across contract types",
+    description="Read broker-cached positions and valuations with native security types and a position reconciliation check. Does not grant trading support.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def generic_portfolio(account: str | None = None) -> GenericPortfolioResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_portfolio(account)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:

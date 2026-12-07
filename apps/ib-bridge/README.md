@@ -163,6 +163,12 @@ resolved contract, including an explicitly identified continuous future.
 Combination history is not implemented in this path. Response limits retain
 the latest bars and do not limit the upstream broker response. The source does
 not currently report historical data mode, so it is labeled `unknown`.
+`GET /api/v1/trading/contracts/portfolio` and MCP
+`trading_generic_portfolio` preserve the broker security type and derivative
+identity for cached portfolio items. They compare the cache with the positions
+snapshot and flag missing or ambiguous identities; this is not a guarantee of
+price freshness. When several managed accounts are available, an explicit account
+is required. Product support for execution remains separate.
 
 Examples:
 
