@@ -104,7 +104,10 @@ def configure_logging(
                     "propagate": False,
                 },
                 "ib_async": {
-                    "level": "INFO",
+                    # IB's INFO callbacks log complete positions, accounts and
+                    # portfolio values. Keep broker warnings and errors, while
+                    # suppressing routine account payloads even in debug mode.
+                    "level": "WARNING",
                     "handlers": root_handlers,
                     "propagate": False,
                 },
