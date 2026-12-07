@@ -59,6 +59,8 @@ from app.models.trading import (
     GenericHistoryResponse,
     GenericPortfolioItem,
     GenericPortfolioResponse,
+    GenericOpenOrderItem,
+    GenericOpenOrdersResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -411,6 +413,49 @@ class TradingService:
             warnings.append("At least one position cannot be uniquely reconciled by contract ID.")
         return GenericPortfolioResponse(account=account, items=items,
                                         reconciliation_complete=not warnings, warnings=warnings)
+
+    async def get_generic_open_orders(self, requested_account: str | None = None) -> GenericOpenOrdersResponse:
+        async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            trades = await self._client.open_trades()
+        warnings: list[str] = []
+        orders = []
+        for trade in trades:
+            order, contract, status = trade.order, trade.contract, trade.orderStatus
+            order_account = getattr(order, "account", "")
+            if not order_account and len(accounts) != 1:
+                raise TradingValidationError("Cannot assign an account-less open order in a multi-account session")
+            if order_account and order_account != account:
+                continue
+            if not contract.conId or contract.secType == "BAG":
+                warnings.append("An open order lacks a uniquely reconcilable contract ID (including BAG contracts).")
+            orders.append(GenericOpenOrderItem(
+                account=order_account or account, con_id=contract.conId, sec_type=contract.secType,
+                symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+                local_symbol=contract.localSymbol, trading_class=contract.tradingClass,
+                expiry=contract.lastTradeDateOrContractMonth, strike=contract.strike, right=contract.right,
+                multiplier=contract.multiplier,
+                combo_legs=[ContractComboLeg(con_id=leg.conId, ratio=leg.ratio, action=leg.action,
+                    exchange=leg.exchange, open_close=leg.openClose, short_sale_slot=leg.shortSaleSlot,
+                    designated_location=leg.designatedLocation, exempt_code=leg.exemptCode)
+                    for leg in contract.comboLegs],
+                order_id=order.orderId, perm_id=order.permId, client_id=order.clientId,
+                action=order.action, order_type=order.orderType, status=status.status,
+                total_quantity=float(order.totalQuantity), filled_quantity=self._normalize_optional_float(status.filled),
+                remaining_quantity=self._normalize_optional_float(status.remaining),
+                limit_price=self._normalize_optional_float(order.lmtPrice),
+                stop_price=self._normalize_optional_float(order.auxPrice),
+                time_in_force=order.tif, parent_id=order.parentId, oca_group=order.ocaGroup,
+            ))
+        return GenericOpenOrdersResponse(account=account, orders=orders, warnings=warnings)
 
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()
