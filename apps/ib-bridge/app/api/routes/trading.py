@@ -55,6 +55,8 @@ from app.models.trading import (
     ReducePositionRequest,
     BrokerReconciliationResponse,
     UnresolvedSubmissionIntentsResponse,
+    ExecutionGuardStatus,
+    PreEffectGuardRecoveryRequest,
     SubmissionBrokerObservation,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
@@ -62,9 +64,21 @@ from app.models.trading import (
     TradeCandidateEvaluationResponse,
 )
 from app.services.trading import TradingService
-from app.services import submission_journal
+from app.services import execution_guard, submission_journal
 
 router = APIRouter(prefix="/trading", tags=["trading"])
+
+
+@router.get('/execution-guard', response_model=ExecutionGuardStatus)
+async def get_execution_guard(_: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE))) -> ExecutionGuardStatus:
+    return ExecutionGuardStatus(**execution_guard.status())
+
+
+@router.post('/execution-guard/recover-pre-effect', response_model=ExecutionGuardStatus)
+async def recover_pre_effect_guard(request: PreEffectGuardRecoveryRequest,
+                                   _: object = Depends(require_http_scopes(EXECUTE_SCOPE))) -> ExecutionGuardStatus:
+    execution_guard.recover_pre_effect(request.guard_id, request.actor)
+    return ExecutionGuardStatus(**execution_guard.status())
 
 
 async def _with_market_data_timeout(coro, *, seconds: float):
