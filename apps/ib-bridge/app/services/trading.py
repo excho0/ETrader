@@ -2268,6 +2268,8 @@ class TradingService:
             estimated_resulting_position_notional_base=estimated_resulting_position_notional_base,
             concentration_after_trade_percent=concentration_after_trade_percent,
             execution_quality=execution_quality,
+            bid_received_at=snapshot.bid_received_at if request.order_type == "MKT" else None,
+            ask_received_at=snapshot.ask_received_at if request.order_type == "MKT" else None,
         )
         if blockers:
             self._remember_policy_block(response)
@@ -2541,7 +2543,8 @@ class TradingService:
                 if mandate is None:
                     raise TradingValidationError("Order requires approval before submission")
 
-            submission = await self._submit_normalized_order(request, binding, guardrails.con_id)
+            submission = await self._submit_normalized_order(request, binding, guardrails.con_id,
+                market_quote_times=(guardrails.bid_received_at, guardrails.ask_received_at) if request.order_type == "MKT" else None)
             self._store_idempotency_result(request.client_request_id, submission)
             await self._write_audit_event(
                 "order_submitted",
@@ -2961,7 +2964,8 @@ class TradingService:
         async with self._request_lock:
             return await self._client.capture_paper_order_binding()
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int) -> OrderSubmissionResponse:
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int,
+                                       *, market_quote_times: tuple[datetime | None, datetime | None] | None = None) -> OrderSubmissionResponse:
         async with self._request_lock:
             if request.order_type == "BRACKET":
                 trades = await self._client.place_bracket_order(
@@ -2998,6 +3002,7 @@ class TradingService:
                     time_in_force=request.time_in_force,
                     expected_binding=binding,
                     expected_con_id=con_id,
+                    market_quote_times=market_quote_times,
                 )
                 order_id = str(trade.order.orderId)
                 status = str(trade.orderStatus.status)

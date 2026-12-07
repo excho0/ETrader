@@ -448,6 +448,8 @@ class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
     estimated_resulting_position_notional_base: float | None = None
     concentration_after_trade_percent: float | None = None
     execution_quality: str | None = None
+    bid_received_at: datetime | None = None
+    ask_received_at: datetime | None = None
 
 
 class OrderAdvisorResponse(InstrumentTypeAwareModel):
