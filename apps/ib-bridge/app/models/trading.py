@@ -377,10 +377,10 @@ class CashSizingRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
     currency: str = "USD"
-    reference_price: float = Field(gt=0)
+    reference_price: float = Field(gt=0, allow_inf_nan=False)
     budget_type: str = Field(pattern="^(cash|buying_power_percent|net_liquidation_percent)$")
-    budget_value: float = Field(gt=0)
-    current_position: float = 0
+    budget_value: float = Field(gt=0, allow_inf_nan=False)
+    current_position: float = Field(default=0, allow_inf_nan=False)
 
 
 class CashSizingResponse(InstrumentTypeAwareModel):
@@ -434,6 +434,12 @@ class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
     checks: list[str] = []
     estimated_notional: float | None = None
     estimated_resulting_position_notional: float | None = None
+    notional_currency: str | None = None
+    account: str | None = None
+    base_currency: str | None = None
+    exchange_rate_to_base: float | None = None
+    estimated_notional_base: float | None = None
+    estimated_resulting_position_notional_base: float | None = None
     concentration_after_trade_percent: float | None = None
     execution_quality: str | None = None
 
@@ -470,7 +476,7 @@ class ApprovalMandateRequest(InstrumentTypeAwareModel):
     target_mode: str = Field(default="paper", pattern="^(paper|live|auto)$")
     symbols: list[str] = Field(default_factory=list)
     actions: list[str] = Field(default_factory=list)
-    max_order_notional: float = Field(gt=0)
+    max_order_notional: float = Field(gt=0, allow_inf_nan=False)
     max_uses: int = Field(default=1, ge=1)
     expires_in_seconds: int | None = Field(default=None, gt=0)
     requester: str | None = None
@@ -490,6 +496,8 @@ class ApprovalMandateResponse(InstrumentTypeAwareModel):
     symbols: list[str] = []
     actions: list[str] = []
     max_order_notional: float
+    account: str | None = None
+    base_currency: str | None = None
     max_uses: int
     uses_consumed: int
     note: str | None = None
@@ -545,9 +553,9 @@ class AuditBehaviorSummaryResponse(BaseModel):
 
 class OrderReplaceRequest(BaseModel):
     order_id: str
-    quantity: float | None = Field(default=None, gt=0)
-    limit_price: float | None = Field(default=None, gt=0)
-    stop_price: float | None = Field(default=None, gt=0)
+    quantity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    stop_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     time_in_force: str | None = Field(default=None, pattern="^(DAY|GTC)$")
 
 
@@ -662,16 +670,16 @@ class OrderPreviewRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
     action: str = Field(pattern="^(BUY|SELL)$")
-    quantity: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
     position_intent: str = Field(default="auto", pattern="^(auto|reduce|open_short)$")
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
     order_type: str = Field(default="MKT", pattern="^(MKT|LMT|STP|STP LMT|BRACKET)$")
-    limit_price: float | None = Field(default=None, gt=0)
-    stop_price: float | None = Field(default=None, gt=0)
-    take_profit_price: float | None = Field(default=None, gt=0)
-    entry_limit_price: float | None = Field(default=None, gt=0)
+    limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    stop_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    take_profit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    entry_limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     time_in_force: str = Field(default="DAY", pattern="^(DAY|GTC)$")
     requester: str | None = None
     request_source: str | None = None
@@ -732,15 +740,15 @@ class OpenPositionRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
     side: str = Field(pattern="^(long|short)$")
-    quantity: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
     entry_order_type: str = Field(default="MKT", pattern="^(MKT|LMT|STP|STP LMT|BRACKET)$")
-    limit_price: float | None = Field(default=None, gt=0)
-    stop_price: float | None = Field(default=None, gt=0)
-    take_profit_price: float | None = Field(default=None, gt=0)
-    entry_limit_price: float | None = Field(default=None, gt=0)
+    limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    stop_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    take_profit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    entry_limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     time_in_force: str = Field(default="DAY", pattern="^(DAY|GTC)$")
     requester: str | None = None
     request_source: str | None = None
@@ -754,7 +762,7 @@ class OpenPositionRequest(InstrumentTypeAwareModel):
 class ReducePositionRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
-    quantity: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
@@ -770,9 +778,9 @@ class ReducePositionRequest(InstrumentTypeAwareModel):
 class PositionExitOcaRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
-    quantity: float = Field(gt=0)
-    take_profit_price: float = Field(gt=0)
-    stop_loss_price: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
+    take_profit_price: float = Field(gt=0, allow_inf_nan=False)
+    stop_loss_price: float = Field(gt=0, allow_inf_nan=False)
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None

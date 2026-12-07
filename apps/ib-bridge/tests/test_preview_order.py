@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 from types import SimpleNamespace
 
 from app.core.config import Settings
@@ -9,6 +10,7 @@ from app.models.trading import (
     CashSizingRequest,
     ApprovalDecisionRequest,
     ApprovalMandateRequest,
+    InstrumentContractSpec,
     MarketSnapshotResponse,
     OrderPreviewRequest,
     OrderReplaceRequest,
@@ -157,6 +159,19 @@ class StubTradingService(TradingService):
         )
 
 
+@pytest.mark.parametrize("make_value", [
+    lambda: OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=float("inf")),
+    lambda: OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=float("inf")),
+    lambda: PositionExitOcaRequest(symbol="AAPL", quantity=1, take_profit_price=float("inf"), stop_loss_price=1),
+    lambda: OrderReplaceRequest(order_id="1", quantity=float("inf")),
+    lambda: ApprovalMandateRequest(max_order_notional=float("inf")),
+    lambda: Settings(env="test", risk_max_trade_notional=float("inf")),
+])
+def test_nonfinite_risk_inputs_are_rejected(make_value) -> None:
+    with pytest.raises(ValidationError):
+        make_value()
+
+
 @pytest.mark.asyncio
 async def test_preview_requires_limit_price_for_limit_orders() -> None:
     service = StubTradingService(Settings(env="test"))
@@ -295,6 +310,106 @@ async def test_guardrails_reject_mismatched_risk_account() -> None:
 
 
 @pytest.mark.asyncio
+async def test_crossed_market_blocks_execution() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    original = service.get_instrument_snapshot
+    async def snapshot(spec):
+        result = await original(spec)
+        result.bid = 101
+        result.ask = 100
+        result.has_two_sided_market = False
+        return result
+    service.get_instrument_snapshot = snapshot
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100))
+    assert not result.allowed
+    assert any("Crossed bid/ask" in blocker for blocker in result.blockers)
+
+
+@pytest.mark.asyncio
+async def test_reference_price_ignores_unset_values_and_low_sell_limit() -> None:
+    service = StubTradingService(Settings(env="test"))
+    snapshot = await service.get_instrument_snapshot(InstrumentContractSpec(symbol="AAPL"))
+    snapshot.last = -1
+    snapshot.bid = 100
+    snapshot.ask = 101
+    snapshot.mid_price = 100.5
+    snapshot.close = 99
+    request = OrderPreviewRequest(symbol="AAPL", action="SELL", quantity=1, order_type="LMT", limit_price=1)
+    assert service._reference_price_for_order(snapshot=snapshot, request=request) == 101
+    snapshot.bid = snapshot.ask = snapshot.last = snapshot.mid_price = snapshot.close = -1
+    no_limit = OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="MKT")
+    assert service._reference_price_for_order(snapshot=snapshot, request=no_limit) is None
+
+
+@pytest.mark.asyncio
+async def test_policy_limits_do_not_compare_foreign_notional_as_base() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False,
+                                          risk_max_trade_notional=2000, risk_max_position_notional=5000,
+                                          risk_paper_approval_trade_notional=2500))
+    async def summary():
+        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="USD", value="1000000"),
+                SimpleNamespace(account="All", tag="ExchangeRate", currency="ILS", value="0.3")]
+    service._client.account_summary = summary
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="XYZ", currency="ILS", action="BUY", quantity=30, order_type="LMT", limit_price=100))
+    assert result.estimated_notional == pytest.approx(3003)
+    assert result.estimated_notional_base == pytest.approx(900.9)
+    assert not any("max_trade_notional" in blocker for blocker in result.blockers)
+
+
+@pytest.mark.asyncio
+async def test_policy_limits_and_approval_use_account_base_currency() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False,
+                                          risk_max_trade_notional=3000, risk_max_position_notional=5000,
+                                          risk_paper_approval_trade_notional=2500))
+    original = service.get_account_risk_snapshot
+    async def account():
+        result = await original()
+        result.base_currency = "ILS"
+        return result
+    async def summary():
+        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="1000000"),
+                SimpleNamespace(account="All", tag="ExchangeRate", currency="USD", value="3.3")]
+    service.get_account_risk_snapshot = account
+    service._client.account_summary = summary
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=10, order_type="LMT", limit_price=100))
+    assert result.estimated_notional == pytest.approx(1001)
+    assert result.notional_currency == "USD" and result.base_currency == "ILS"
+    assert result.estimated_notional_base == pytest.approx(3303.3)
+    assert result.estimated_resulting_position_notional_base == pytest.approx(3303.3)
+    assert result.approval_required
+    assert any("max_trade_notional" in item for item in result.blockers)
+
+
+@pytest.mark.asyncio
+async def test_missing_conversion_never_claims_notional_checks_passed() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    original = service.get_account_risk_snapshot
+    async def account():
+        result = await original()
+        result.base_currency = "ILS"
+        return result
+    async def summary(): return []
+    service.get_account_risk_snapshot = account
+    service._client.account_summary = summary
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100))
+    assert not result.allowed and result.estimated_notional_base is None
+    assert not any("notional is within policy limit" in item for item in result.checks)
+    assert any("base-currency valuation" in item for item in result.blockers)
+
+    async def wrong_account_summary():
+        return [SimpleNamespace(account="DU999", tag="NetLiquidation", currency="ILS", value="1000000"),
+                SimpleNamespace(account="All", tag="ExchangeRate", currency="USD", value="3.3")]
+    service._client.account_summary = wrong_account_summary
+    mismatched = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100))
+    assert not mismatched.allowed and mismatched.exchange_rate_to_base is None
+
+
+@pytest.mark.asyncio
 async def test_guardrails_convert_exposure_and_fail_closed_without_fx() -> None:
     service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
     original = service.get_account_risk_snapshot
@@ -312,7 +427,7 @@ async def test_guardrails_convert_exposure_and_fail_closed_without_fx() -> None:
     service._client.account_summary = summary
     request = OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=10, order_type="LMT", limit_price=100)
     guardrails = await service.get_execution_guardrails(request)
-    assert guardrails.concentration_after_trade_percent == pytest.approx(0.33)
+    assert guardrails.concentration_after_trade_percent == pytest.approx(0.33033)
 
     async def missing_summary():
         return []
@@ -492,6 +607,19 @@ async def test_submit_order_blocks_live_when_live_orders_disabled() -> None:
 
 
 @pytest.mark.asyncio
+async def test_mandate_creation_rejects_ambiguous_account_or_mode() -> None:
+    service = StubTradingService(Settings(env="test", ib_target_mode="paper"))
+    async def accounts(): return ["DU123", "DU456"]
+    service._client.managed_accounts = accounts
+    service._client.connected_mode = "paper"
+    service._client._session_generation = 1
+    with pytest.raises(TradingValidationError, match="one account"):
+        await service.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, target_mode="paper"))
+    with pytest.raises(TradingValidationError, match="explicit target"):
+        await service.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, target_mode="auto"))
+
+
+@pytest.mark.asyncio
 async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
     service = StubTradingService(
         Settings(
@@ -503,6 +631,10 @@ async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
             database_path_paper=str(tmp_path / "paper.sqlite3"),
         )
     )
+    async def accounts(): return ["DU123"]
+    service._client.managed_accounts = accounts
+    service._client.connected_mode = "paper"
+    service._client._session_generation = 1
     await service.startup()
     try:
         mandate = await service.create_approval_mandate(
@@ -520,6 +652,20 @@ async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
             ApprovalDecisionRequest(actor="tester", note="session approval"),
         )
         assert approved.status == "approved"
+        assert approved.account == "DU123" and approved.base_currency == "USD"
+        service._runtime.approval_mandates.clear()
+        service._load_persistent_state()
+        restored = await service.get_approval_mandate(mandate.mandate_id)
+        assert restored.account == "DU123" and restored.base_currency == "USD"
+        request = OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=10, order_type="LMT", limit_price=100)
+        guards = await service.get_execution_guardrails(request)
+        assert await service._consume_matching_approval_mandate(request, guards.model_copy(update={"account": "DU999"})) is None
+        assert await service._consume_matching_approval_mandate(request, guards.model_copy(update={"base_currency": "ILS"})) is None
+        record = service._runtime.approval_mandates[mandate.mandate_id]
+        stored_scope = record.request_context.copy()
+        record.request_context.pop("risk_currency")
+        assert await service._consume_matching_approval_mandate(request, guards) is None
+        record.request_context = stored_scope
 
         submission = await service.submit_order(
             OrderPreviewRequest(
