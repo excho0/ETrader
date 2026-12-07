@@ -297,3 +297,11 @@ broker call, the matching durable intent is recorded as `not_sent`. That request
 ID remains consumed, while a new request ID may be evaluated normally. If the
 journal update fails, or the broker call was entered, the intent remains
 unresolved and continues to block new submissions pending reconciliation.
+
+The position-limit estimate considers each visible buy and sell order as
+independently fillable, including the proposed order. It can therefore block a
+reduction when existing exposure already exceeds policy. Still-open orders with
+zero or unavailable remaining quantity are conservatively counted at their full
+size. The gross check includes visible same-contract orders at the reference
+price; it does not cover all pending orders, external clients, execution-price
+changes or actual daily turnover. LIVE remains blocked pending reconciliation.

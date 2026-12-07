@@ -1,0 +1,41 @@
+from types import SimpleNamespace
+
+import pytest
+from ib_async import Contract, Order, OrderStatus, Position, Trade
+
+from app.core.config import Settings
+from app.core.errors import TradingValidationError
+from app.services.trading import TradingService
+
+
+def open_order(action='BUY', total=10, remaining=0):
+    return Trade(contract=Contract(conId=123, symbol='ABC'), order=Order(action=action, totalQuantity=total, account='DU123'),
+                 orderStatus=OrderStatus(status='PendingSubmit', remaining=remaining))
+
+
+async def exposure_for(*, positions=None, orders=None):
+    service = TradingService(Settings(env='test'))
+    async def accounts(): return ['DU123']
+    async def qualify(_): return Contract(conId=123, symbol='ABC')
+    async def positions_fn(): return positions or []
+    async def trades(): return orders or []
+    service._client = SimpleNamespace(managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, open_trades=trades)
+    return await service.get_symbol_exposure(symbol='ABC', exchange='SMART', currency='USD', primary_exchange=None)
+
+
+async def test_pending_submit_zero_remaining_uses_full_quantity_and_partial_fills_use_remaining():
+    result = await exposure_for(orders=[open_order(total=10, remaining=0), open_order(action='SELL', total=8, remaining=3)])
+    assert result.open_buy_quantity == 10 and result.open_sell_quantity == 3 and result.open_order_count == 2
+
+
+@pytest.mark.parametrize('order', [open_order(total=float('nan')), open_order(total=-1),
+                                   open_order(action='UNKNOWN'), open_order(total=3, remaining=4)])
+async def test_invalid_pending_order_quantity_or_side_fails_closed(order):
+    with pytest.raises(TradingValidationError, match='Cannot assess exposure'):
+        await exposure_for(orders=[order])
+
+
+async def test_invalid_position_quantity_fails_closed():
+    bad = Position(account='DU123', contract=Contract(conId=123), position=float('nan'), avgCost=1)
+    with pytest.raises(TradingValidationError, match='position quantity is invalid'):
+        await exposure_for(positions=[bad])
