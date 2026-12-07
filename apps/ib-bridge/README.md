@@ -230,4 +230,24 @@ submissions; inspect broker state before recovery. Replacement is blocked until
 modification acknowledgement and risk checks are implemented. Existing
 unresolved intents are not cleared by these observations.
 
-Paper order submission, reduction, close, OCA and cancellation acquire a durable execution guard before broker-dependent checks. The guard coordinates only cooperating updated processes using one reliable SQLite database; it does not cover external clients or prove broker-state freshness. A crash can strand the guard; do not delete it before investigating broker activity and unresolved intents. LIVE remains blocked.
+Order submission, reduction, close, OCA and cancellation paths
+acquire a durable execution guard before broker-dependent checks. Cooperating
+updated processes sharing one reliable SQLite file cannot evaluate and submit
+concurrently. A process crash leaves the guard in place. Operators can inspect
+`GET /api/v1/trading/execution-guard` (diagnostics scope) or the MCP tool
+`trading_execution_guard_status`. The execute-scoped recovery endpoint
+`POST /api/v1/trading/execution-guard/recover-pre-effect` accepts the displayed
+`guard_id` and an `actor` label; MCP exposes `trading_recover_pre_effect_guard`.
+The actor is a self-reported audit label, not a verified human identity. Recovery
+is audited atomically and succeeds only if the original owner no longer holds
+the POSIX lock, the guard is provably pre-effect, the original lock file is
+intact, and no submission intent remains unresolved. It cannot recover legacy,
+effect-possible, or otherwise ambiguous guards. Investigate broker orders, fills,
+pending intents and partial cancellations in those cases; do not delete the guard
+or lock file as a shortcut. Keep the SQLite database and its `.execution.lock`
+file on the same reliable filesystem shared by cooperating processes; POSIX lock
+semantics on network filesystems require independent verification. Migration 011
+marks existing guards unknown, and older bridge versions fail closed when they
+try to create a guard after migration. Upgrade all processes together. The guard
+does not coordinate separate databases or external broker clients, or guarantee
+fresh broker state; LIVE remains blocked.

@@ -43,7 +43,7 @@ with hold("child"):
     try:
         assert select.select([proc.stdout], [], [], 10)[0], 'Child failed to acquire guard within 10 seconds'
         assert proc.stdout.readline().strip() == 'held'
-        with pytest.raises(TradingValidationError, match='unresolved guard'):
+        with pytest.raises(TradingValidationError, match='liveness lock'):
             with execution_guard.hold('parent'):
                 pass
         proc.kill()
@@ -121,7 +121,7 @@ async def test_independent_service_runtimes_cannot_check_risk_concurrently(db):
         return OrderPreviewRequest(symbol='ABC', action='BUY', quantity=1, order_type='LMT', limit_price=10, client_request_id=key)
     task = asyncio.create_task(first.submit_order(req('first')))
     await entered.wait()
-    with pytest.raises(TradingValidationError, match='unresolved guard'):
+    with pytest.raises(TradingValidationError, match='liveness lock'):
         await second.submit_order(req('second'))
     assert checked == ['first']
     release.set()
