@@ -33,6 +33,9 @@ from app.models.trading import (
     GenericContractQuoteResponse,
     GenericHistoryRequest,
     GenericHistoryResponse,
+
+    OptionChainRequest,
+    OptionChainsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -173,6 +176,14 @@ async def generic_contract_history(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> GenericHistoryResponse:
     return await trading_service.get_generic_history(query)
+
+@router.post("/contracts/option-chains", response_model=OptionChainsResponse)
+async def option_chains(
+    query: OptionChainRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> OptionChainsResponse:
+    return await trading_service.get_option_chains(query)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)

@@ -245,6 +245,38 @@ class GenericContractQuoteResponse(BaseModel):
     notice: str = "A market-data quote does not indicate execution or risk support."
 
 
+class OptionChainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    underlying_con_id: int = Field(gt=0)
+    underlying_exchange: str = Field(min_length=1, max_length=64)
+    futures_options_exchange: str = Field(default="", max_length=64)
+    max_chains: int = Field(default=25, ge=1, le=100)
+    max_expirations: int = Field(default=100, ge=1, le=500)
+    max_strikes: int = Field(default=250, ge=1, le=1000)
+
+
+class OptionChainItem(BaseModel):
+    exchange: str
+    underlying_con_id: int
+    trading_class: str
+    multiplier: str
+    expirations: list[str]
+    strikes: list[float]
+    total_expirations: int
+    total_strikes: int
+    truncated: bool
+
+
+class OptionChainsResponse(BaseModel):
+    underlying_con_id: int
+    underlying_symbol: str
+    underlying_sec_type: str
+    chains: list[OptionChainItem]
+    total_chains: int
+    truncated: bool
+    notice: str = "Expirations and strikes are broker-provided sets, not a guarantee that every combination exists or is tradable."
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType

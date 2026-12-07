@@ -66,6 +66,10 @@ from app.models.trading import (
     OptionModelSensitivity,
     GenericHistoryRequest,
     GenericHistoryResponse,
+
+    OptionChainRequest,
+    OptionChainItem,
+    OptionChainsResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -443,6 +447,27 @@ class TradingService:
             total_bars=len(bars), truncated=len(bars) > len(selected),
             bars=[self._normalize_historical_bar(bar) for bar in selected],
         )
+
+    async def get_option_chains(self, query: OptionChainRequest) -> OptionChainsResponse:
+        try:
+            async with self._request_lock:
+                underlying, chains = await self._client.option_chains(query)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        items = []
+        for chain in chains[:query.max_chains]:
+            expirations = sorted(set(chain.expirations))
+            strikes = sorted({float(value) for value in chain.strikes if math.isfinite(float(value))})
+            items.append(OptionChainItem(
+                exchange=chain.exchange, underlying_con_id=chain.underlyingConId,
+                trading_class=chain.tradingClass, multiplier=chain.multiplier,
+                expirations=expirations[:query.max_expirations], strikes=strikes[:query.max_strikes],
+                total_expirations=len(expirations), total_strikes=len(strikes),
+                truncated=len(expirations) > query.max_expirations or len(strikes) > query.max_strikes,
+            ))
+        return OptionChainsResponse(underlying_con_id=underlying.conId, underlying_symbol=underlying.symbol,
+            underlying_sec_type=underlying.secType, chains=items, total_chains=len(chains),
+            truncated=len(chains) > query.max_chains or any(item.truncated for item in items))
 
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()

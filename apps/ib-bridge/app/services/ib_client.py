@@ -9,7 +9,7 @@ from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeu
 from app.core.config import Settings
 from app.core.errors import PreSendQuoteRejected, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec
+from app.models.trading import ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.quote_values import generic_quote_values
 from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
@@ -564,6 +564,21 @@ class IBGatewayClient:
         if not self.is_connected() or self._session_generation != generation:
             raise TradingValidationError("Broker session changed during historical request")
         return contract, bars
+
+    async def option_chains(self, query: OptionChainRequest):
+        details = await self.discover_contracts(ContractDiscoveryRequest(
+            con_id=query.underlying_con_id, exchange=query.underlying_exchange))
+        contracts = [item.contract for item in details if item.contract is not None
+                     and item.contract.conId == query.underlying_con_id]
+        if len(contracts) != 1:
+            raise ValueError("Underlying ID did not resolve to exactly one broker contract")
+        underlying = contracts[0]
+        if underlying.secType == "FUT" and not query.futures_options_exchange:
+            raise ValueError("Futures options require futures_options_exchange")
+        chains = await asyncio.wait_for(self._ib.reqSecDefOptParamsAsync(
+            underlying.symbol, query.futures_options_exchange.upper(),
+            underlying.secType, underlying.conId), timeout=self._settings.ib_request_timeout_seconds)
+        return underlying, list(chains)
 
     async def request_historical_bars(
         self,
