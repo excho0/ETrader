@@ -7,7 +7,7 @@ from ib_async import PortfolioItem
 
 from app.core.config import Settings
 from app.core.instrument_types import InstrumentType
-from app.models.trading import ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
+from app.models.trading import BrokerMarginPreviewRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.registry import get_product_adapter
 from ib_async import ComboLeg
 
@@ -400,6 +400,29 @@ class IBGatewayClient:
         return list(await asyncio.wait_for(
             self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
         ))
+
+    async def broker_margin_preview(self, query: BrokerMarginPreviewRequest):
+        details = await self.discover_contracts(ContractDiscoveryRequest(con_id=query.con_id, exchange=query.exchange))
+        matches = [item for item in details if item.contract is not None and item.contract.conId == query.con_id]
+        if len(matches) != 1:
+            raise ValueError("Contract ID did not resolve to exactly one broker contract")
+        contract = matches[0].contract
+        if not contract.secType or contract.secType in {"BAG", "CONTFUT", "IND", "NEWS"}:
+            raise ValueError("This contract type is not supported for margin preview")
+        accounts = await self.managed_accounts()
+        if query.account not in accounts:
+            raise ValueError("Selected account is not managed by this broker session")
+        venues = {venue.strip().upper() for venue in matches[0].validExchanges.split(",") if venue.strip()}
+        if venues and query.exchange.upper() not in venues:
+            raise ValueError("Requested exchange is not listed in broker contract details")
+        contract.exchange = query.exchange.upper()
+        # ib_async's whatIfOrderAsync makes a copy and sets whatIf=True before sending.
+        # Never pass caller-supplied Order objects or fall back to ordinary placement.
+        order = Order(action=query.action, totalQuantity=query.quantity, orderType="LMT",
+                      lmtPrice=query.limit_price, account=query.account, whatIf=True, transmit=True)
+        state = await asyncio.wait_for(self._ib.whatIfOrderAsync(contract, order),
+                                       timeout=self._settings.ib_request_timeout_seconds)
+        return contract, state
 
     async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str, str | None]:
         details = await self.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))

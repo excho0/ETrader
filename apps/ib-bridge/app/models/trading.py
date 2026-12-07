@@ -262,6 +262,7 @@ class ContractCapability(BaseModel):
     portfolio_read: str = "conditional"
     open_orders_read: str = "conditional"
     option_greeks: str = "unsupported"
+    broker_margin_preview: str = "conditional"
     guarded_execution: str = "unsupported"
     notes: list[str] = Field(default_factory=list)
 
@@ -270,6 +271,30 @@ class ContractCapabilitiesResponse(BaseModel):
     products: list[ContractCapability]
     notice: str = ("Conditional means a software path exists, not that IBKR, the account, market data, "
                    "exchange or live execution is enabled or verified. Unlisted security types are not guaranteed.")
+
+
+class BrokerMarginPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    con_id: int = Field(gt=0)
+    exchange: str = Field(min_length=1, max_length=64)
+    account: str = Field(min_length=1, max_length=64)
+    action: str = Field(pattern=r"^(BUY|SELL)$")
+    quantity: float = Field(gt=0, allow_inf_nan=False)
+    limit_price: float = Field(gt=0, allow_inf_nan=False)
+
+
+class BrokerMarginPreviewResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    account: str
+    initial_margin_change: str | None = None
+    maintenance_margin_change: str | None = None
+    equity_with_loan_change: str | None = None
+    commission: float | None = None
+    commission_currency: str | None = None
+    warning: str | None = None
+    notice: str = ("Broker what-if estimate only: not an order, risk approval, execution authorization, "
+                   "or guarantee of final margin, commission, account currency, or permissions.")
 
 
 class PriceIncrementItem(BaseModel):

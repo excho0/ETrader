@@ -26,6 +26,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    BrokerMarginPreviewRequest,
+    BrokerMarginPreviewResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     OptionChainRequest,
@@ -188,6 +190,15 @@ async def generic_contract_capabilities(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ContractCapabilitiesResponse:
     return contract_capabilities()
+
+
+@router.post("/contracts/margin-preview", response_model=BrokerMarginPreviewResponse)
+async def broker_margin_preview(
+    request: BrokerMarginPreviewRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
+) -> BrokerMarginPreviewResponse:
+    return await trading_service.broker_margin_preview(request)
 
 
 @router.get("/contracts/market-rules/{market_rule_id}", response_model=MarketRuleResponse)

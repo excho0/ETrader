@@ -26,10 +26,14 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
             item.notes.append("Greeks are returned only if supplied by IBKR during the quote request.")
         if sec_type == "CONTFUT":
             item.generic_quote = "unsupported"
+            item.broker_margin_preview = "unsupported"
             item.notes.append("History requires an explicit continuous-future security type.")
         if sec_type == "BAG":
             item.generic_quote = "unsupported"
             item.generic_history = "unsupported"
+            item.broker_margin_preview = "unsupported"
             item.notes.append("BAG contract IDs are shared; leg-aware identity and risk remain incomplete.")
+        if sec_type in {"IND", "NEWS"}:
+            item.broker_margin_preview = "unsupported"
         result.append(item)
     return ContractCapabilitiesResponse(products=result)
