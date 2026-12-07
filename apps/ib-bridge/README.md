@@ -382,3 +382,11 @@ units, block new submission rather than contributing zero. The estimate can
 use an order field or a matching portfolio mark; neither proves freshness or
 bounds execution price. It does not prove complete broker visibility or daily
 exposure accounting, and can conservatively block a reducing order.
+
+For an `OPT` or `FOP` generic quote, `model_sensitivity` is available only when
+IBKR supplies a usable multiplier and model delta. It reports the estimated
+premium change for one long contract per one unit of underlying price movement
+in the option quote currency. It is not maximum loss, margin, portfolio delta,
+assignment risk or execution approval. Greek timestamps are not established by
+the generic quote time; live data may require subscriptions for both option and
+underlying. Derivative execution remains disabled.
