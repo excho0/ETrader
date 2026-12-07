@@ -172,7 +172,7 @@ async def discover_contracts(query: ContractDiscoveryRequest) -> ContractDiscove
 @mcp.tool(
     name="trading_search_stock_symbols",
     title="Search stock symbols",
-    description="Search IBKR stock symbols and security names; derivative types are hints, not qualified contracts.",
+    description="Search IBKR stock symbols and security names; results may include other security types and derivative types are hints, not qualified contracts.",
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
     structured_output=True,
 )

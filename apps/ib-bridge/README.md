@@ -443,19 +443,22 @@ Signed bid/ask values, including zero and -1, are retained only when their
 reported size is positive; a missing size is not treated as a usable side.
 The result does not establish quote freshness, entitlement, fillability, risk
 limits or permission to trade. Availability depends on IBKR, venue and account
-subscriptions; this path has not been verified with a live broker subscription.
+subscriptions; a delayed stock-combo quote was observed on a read-only Paper
+connection, but other products and real-time subscriptions remain unverified.
 See [IBKR spread contracts](https://interactivebrokers.github.io/tws-api/spread_contracts.html)
 and [market-data requests](https://interactivebrokers.github.io/tws-api/md_request.html).
 `POST /api/v1/trading/contracts/combo-history` and
 `trading_combo_contract_history` accept the same explicit legs plus historical
 bar parameters. IBKR derives combination historical data from leg data rather
 than storing separate combination history; availability depends on venue,
-instrument, subscriptions and retention. The returned data mode is unknown,
-and broker-backed testing is still required. See [IBKR historical data](https://interactivebrokers.github.io/tws-api/historical_bars.html)
+instrument, subscriptions and retention. The returned data mode is unknown. A
+read-only Paper request for one stock combination returned bars; this does not
+establish availability for other instruments or venues. See [IBKR historical data](https://interactivebrokers.github.io/tws-api/historical_bars.html)
 and [spread restrictions](https://interactivebrokers.github.io/tws-api/spread_contracts.html).
 
 `POST /api/v1/trading/contracts/stock-symbol-search` and
-`trading_search_stock_symbols` search IBKR stock symbols or security names.
+`trading_search_stock_symbols` search IBKR stock symbols or security names;
+the broker can also return other security types, so inspect `sec_type`.
 IBKR returns at most 16 matches; the response indicates local truncation and
 when the broker's result cap may hide additional matches. Derivative security
 types are hints, not qualified contracts. Requests are paced per bridge broker

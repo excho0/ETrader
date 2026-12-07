@@ -55,3 +55,15 @@ def test_stock_search_rejects_empty_and_control_characters():
         StockSymbolSearchRequest(pattern='A\nB')
     with pytest.raises(ValidationError):
         StockSymbolSearchRequest(pattern='A', limit=17)
+
+
+@pytest.mark.asyncio
+async def test_stock_search_preserves_other_broker_security_types():
+    service = TradingService(Settings(env='test'))
+    async def search(pattern):
+        return [ContractDescription(contract=Contract(conId=123, symbol='ABC.IND', secType='IND'),
+                                    derivativeSecTypes=[])]
+    service._client = SimpleNamespace(search_stock_symbols=search)
+    result = await service.search_stock_symbols(StockSymbolSearchRequest(pattern='ABC'))
+    assert result.matches[0].sec_type == 'IND'
+    assert 'other security types' in result.notice
