@@ -429,6 +429,8 @@ class IBGatewayClient:
         contract = contracts[0]
         if contract.secType == "BAG":
             raise ValueError("Generic history does not yet support combination contracts")
+        if query.contract.sec_type and contract.secType != query.contract.sec_type.upper():
+            raise ValueError("Resolved contract security type does not match the requested type")
         if contract.secType == "CONTFUT" and query.contract.sec_type.upper() != "CONTFUT":
             raise ValueError("Continuous futures history requires explicit CONTFUT security type")
         bars = await self.request_historical_bars(

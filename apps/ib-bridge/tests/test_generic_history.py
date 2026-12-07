@@ -36,3 +36,8 @@ async def test_history_rejects_ambiguous_and_combo_results():
     client.discover_contracts = combo
     with pytest.raises(ValueError, match="combination"):
         await client.generic_contract_history(query)
+    async def future(query): return [ContractDetails(contract=Contract(secType="FUT", conId=1))]
+    client.discover_contracts = future
+    continuous = GenericHistoryRequest(contract=ContractDiscoveryRequest(con_id=1, sec_type="CONTFUT"))
+    with pytest.raises(ValueError, match="security type"):
+        await client.generic_contract_history(continuous)
