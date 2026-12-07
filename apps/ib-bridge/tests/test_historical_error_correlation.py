@@ -1,0 +1,77 @@
+from types import SimpleNamespace
+
+import pytest
+from ib_async import Contract
+
+from app.core.config import Settings
+from app.services.ib_client import IBGatewayClient
+
+
+class Event:
+    def __init__(self): self.handlers = []
+    def connect(self, handler): self.handlers.append(handler)
+    def disconnect(self, handler): self.handlers.remove(handler)
+    def emit(self, *args):
+        for handler in list(self.handlers):
+            handler(*args)
+
+
+class Bars(list):
+    def __init__(self, request_id, values=()):
+        super().__init__(values)
+        self.reqId = request_id
+
+
+async def setup_client(handler):
+    client = IBGatewayClient(Settings(env='test'))
+    event = Event()
+    modes = []
+    async def connected(): pass
+    async def historical(contract, **kwargs): return await handler(event, len(modes))
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(errorEvent=event, reqMarketDataType=modes.append, reqHistoricalDataAsync=historical)
+    return client, modes, event
+
+
+async def request(client):
+    return await client.request_historical_bars(Contract(symbol='ABC', exchange='SMART'), symbol='ABC',
+        timeframe='1 day', duration='1 D', what_to_show='TRADES', use_rth=True)
+
+
+@pytest.mark.asyncio
+async def test_only_matching_request_errors_are_reported_without_broker_payload():
+    async def handler(event, call):
+        event.emit(999, 162, 'unrelated private account', None)
+        event.emit(call, 200, 'sensitive broker payload', None)
+        return Bars(call)
+    client, modes, event = await setup_client(handler)
+    with pytest.raises(ValueError) as error:
+        await request(client)
+    assert 'code 200' in str(error.value) and '162' not in str(error.value)
+    assert 'sensitive' not in str(error.value) and 'account' not in str(error.value)
+    assert modes == [1, 3] and not event.handlers
+
+
+@pytest.mark.asyncio
+async def test_unrelated_error_does_not_explain_empty_request_and_delayed_is_attempted_once():
+    async def handler(event, call):
+        event.emit(999, 162, 'Trading TWS session is connected from a different IP address', None)
+        if call == 1:
+            raise RuntimeError('private broker error')
+        return Bars(call)
+    client, modes, event = await setup_client(handler)
+    with pytest.raises(ValueError) as error:
+        await request(client)
+    assert 'different-IP' not in str(error.value) and 'private' not in str(error.value)
+    assert modes == [1, 3] and not event.handlers
+
+
+@pytest.mark.asyncio
+async def test_delayed_bars_succeed_after_a_broker_rejection():
+    async def handler(event, call):
+        if call == 1:
+            event.emit(call, 200, 'details', None)
+            return Bars(call)
+        return Bars(call, ['bar'])
+    client, modes, _ = await setup_client(handler)
+    assert await request(client) == ['bar'] and modes == [1, 3]
