@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -59,6 +60,8 @@ from app.models.trading import (
     ComboQuoteResponse,
     ComboHistoryRequest,
     ComboHistoryResponse,
+    ComboLegHistoryItem,
+    ComboLegHistoryResponse,
     DeltaNeutralFields,
     SecurityIdentifier,
     BondContractDetails,
@@ -534,6 +537,65 @@ class TradingService:
             timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show.upper(),
             use_rth=query.use_rth, total_bars=len(bars), truncated=len(bars) > len(selected),
             bars=[self._normalize_historical_bar(bar) for bar in selected],
+        )
+
+    async def get_combo_leg_history(self, query: ComboHistoryRequest) -> ComboLegHistoryResponse:
+        results: list[ComboLegHistoryItem] = []
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            generation = self._client._session_generation
+            session_consistent = self._client.is_connected()
+            for leg in query.legs:
+                normalized_leg = leg.model_copy(update={"exchange": leg.exchange.upper()})
+                if not session_consistent:
+                    results.append(ComboLegHistoryItem(leg=normalized_leg, error="Broker session changed; request not attempted"))
+                    continue
+                try:
+                    details = await self._client.discover_contracts(ContractDiscoveryRequest(con_id=leg.con_id, exchange=leg.exchange))
+                    matches = [item.contract for item in details if item.contract is not None and item.contract.conId == leg.con_id]
+                    if len(matches) != 1 or matches[0].secType in {"BAG", "CONTFUT"}:
+                        raise ValueError("Leg did not resolve to exactly one supported individual contract")
+                    contract = matches[0]
+                except Exception:
+                    results.append(ComboLegHistoryItem(leg=normalized_leg, error="Leg qualification failed or was ambiguous"))
+                else:
+                    if not self._client.is_connected() or self._client._session_generation != generation:
+                        session_consistent = False
+                        results.append(ComboLegHistoryItem(leg=normalized_leg, error="Broker session changed during qualification"))
+                        continue
+                    try:
+                        bars = await self._client.request_historical_bars(
+                            contract, symbol=contract.symbol, timeframe=query.timeframe, duration=query.duration,
+                            what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+                        )
+                        if not bars:
+                            raise ValueError("Unable to load historical bars: broker returned no historical bars")
+                        selected = bars[-query.max_bars:]
+                        item = ComboLegHistoryItem(leg=normalized_leg, sec_type=contract.secType,
+                            symbol=contract.symbol, currency=contract.currency, total_bars=len(bars),
+                            truncated=len(bars) > len(selected), bars=[self._normalize_historical_bar(bar) for bar in selected])
+                    except Exception as exc:
+                        # Only codes from our sanitized history error are exposed, never raw broker text.
+                        message = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("Unable to load historical bars:") else ""
+                        codes = sorted({int(code) for code in re.findall(r"\bcode (\d{1,6})\b", message)})
+                        item = ComboLegHistoryItem(leg=normalized_leg, sec_type=contract.secType,
+                            symbol=contract.symbol, currency=contract.currency,
+                            error="Historical data unavailable for this leg", broker_error_codes=codes)
+                    results.append(item)
+                if not self._client.is_connected() or self._client._session_generation != generation:
+                    session_consistent = False
+            if not session_consistent:
+                # A reconnect invalidates the combined observation, even if some requests succeeded.
+                for item in results:
+                    item.bars = []
+                    item.total_bars = 0
+                    item.truncated = False
+                    item.error = "Broker session changed; retry the entire request"
+        return ComboLegHistoryResponse(
+            symbol=query.symbol.upper(), currency=query.currency.upper(), exchange=query.exchange.upper(),
+            timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show.upper(),
+            use_rth=query.use_rth, complete=session_consistent and all(item.error is None and item.total_bars > 0 for item in results),
+            session_consistent=session_consistent, legs=results,
         )
 
     async def get_generic_history(self, query: GenericHistoryRequest) -> GenericHistoryResponse:

@@ -508,6 +508,16 @@ establish availability for other instruments or venues. A later request for the
 same combination returned IBKR error 200, so this observation is not a
 reliability guarantee. See [IBKR historical data](https://interactivebrokers.github.io/tws-api/historical_bars.html)
 and [spread restrictions](https://interactivebrokers.github.io/tws-api/spread_contracts.html).
+For inspection when combo history is unavailable, use
+`POST /api/v1/trading/contracts/combo-leg-history` or
+`trading_combo_leg_history` with the same input. Each leg is qualified and
+requested independently, with partial failures and bounded per-leg results.
+If the broker session changes, all collected bars are discarded. `complete`
+means each leg returned bars during the same session; it does not establish
+timestamp alignment, equal currency, data freshness, a combo price, or trading
+support. Do not add or subtract leg OHLC values as if they were observed combo
+trades. One read-only Paper test returned history for both stock legs when the
+direct combo history was unavailable; this does not guarantee other products.
 
 `POST /api/v1/trading/contracts/stock-symbol-search` and
 `trading_search_stock_symbols` search IBKR stock symbols or security names;

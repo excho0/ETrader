@@ -32,6 +32,7 @@ from app.models.trading import (
     ComboQuoteResponse,
     ComboHistoryRequest,
     ComboHistoryResponse,
+    ComboLegHistoryResponse,
     BrokerMarginPreviewRequest,
     BrokerMarginPreviewResponse,
     GenericContractQuoteRequest,
@@ -197,6 +198,15 @@ async def combo_contract_history(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ComboHistoryResponse:
     return await trading_service.get_combo_history(query)
+
+
+@router.post("/contracts/combo-leg-history", response_model=ComboLegHistoryResponse)
+async def combo_leg_history(
+    query: ComboHistoryRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> ComboLegHistoryResponse:
+    return await trading_service.get_combo_leg_history(query)
 
 
 @router.post("/contracts/option-chains", response_model=OptionChainsResponse)
