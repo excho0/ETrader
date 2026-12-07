@@ -684,12 +684,42 @@ class IBGatewayClient:
             broker_reference=broker_reference,
         )
 
-    async def cancel_order(self, *, order_id: int) -> Trade:
-        await self.ensure_connected()
-        for trade in self._ib.openTrades():
-            if trade.order.orderId == order_id:
-                return self._ib.cancelOrder(trade.order)
-        raise ValueError(f"Unable to find open order_id={order_id}")
+    async def cancel_paper_orders(self, *, binding: tuple[int, str], order_id: int | None = None) -> list[Trade]:
+        """Request cancellations only for unambiguously owned paper-session orders.
+
+        A successful call means requests were sent, not that IB confirmed them.
+        If a later request fails, earlier requests cannot be rolled back.
+        """
+        await self._require_paper_order_binding(binding)
+        trades = list(self._ib.openTrades())
+        if order_id is not None:
+            trades = [trade for trade in trades if trade.order.orderId == order_id]
+            if len(trades) != 1:
+                raise ValueError("Order ID did not resolve to exactly one visible open order")
+        if any(not trade.order.account or trade.order.account != binding[1] for trade in trades):
+            raise TradingValidationError("Open orders include missing or mismatched account identity; no cancellation requested")
+        if len({trade.order.orderId for trade in trades}) != len(trades):
+            raise TradingValidationError("Open orders have ambiguous IDs; no cancellation requested")
+        results = []
+        for trade in trades:
+            try:
+                current_binding = self._paper_order_binding()
+            except TradingValidationError as exc:
+                raise TradingValidationError(
+                    "Broker session unavailable during cancellation; earlier requests may have been sent"
+                ) from exc
+            if current_binding != binding:
+                raise TradingValidationError("Broker session changed during cancellation; earlier requests may have been sent")
+            try:
+                result = self._ib.cancelOrder(trade.order)
+            except Exception as exc:
+                raise TradingValidationError(
+                    "Cancellation request failed; earlier requests may have been sent, check broker state"
+                ) from exc
+            if result is None:
+                raise TradingValidationError("Cancellation was sent but outcome is unknown; check broker state")
+            results.append(result)
+        return results
 
     async def replace_order(
         self,
