@@ -165,6 +165,11 @@ identity for cached portfolio items. They compare the cache with the positions
 snapshot and flag missing or ambiguous identities; this is not a guarantee of
 price freshness. When several managed accounts are available, an explicit account
 is required. Product support for execution remains separate.
+`GET /api/v1/trading/contracts/open-orders` and MCP
+`trading_generic_open_orders` expose orders visible to the bridge session with
+native contract type, derivative identity, legs and filled/remaining quantity.
+The broker may have orders outside this session's visibility. Account-less
+orders in a multi-account session are rejected as ambiguous.
 
 Examples:
 

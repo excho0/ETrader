@@ -45,6 +45,7 @@ from app.models.trading import (
     GenericHistoryRequest,
     GenericHistoryResponse,
     GenericPortfolioResponse,
+    GenericOpenOrdersResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -183,6 +184,19 @@ async def generic_portfolio(account: str | None = None) -> GenericPortfolioRespo
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_generic_portfolio(account)
+
+
+@mcp.tool(
+    name="trading_generic_open_orders",
+    title="Read open broker orders across contract types",
+    description="Read open orders visible to this broker session while preserving contract type, derivative identity, legs and order state.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def generic_open_orders(account: str | None = None) -> GenericOpenOrdersResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_open_orders(account)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
