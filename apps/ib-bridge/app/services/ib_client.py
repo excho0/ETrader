@@ -8,7 +8,7 @@ from ib_async import AccountValue, Contract, ContractDetails, DeltaNeutralContra
 from ib_async import PortfolioItem
 
 from app.core.config import Settings
-from app.core.errors import TradingValidationError
+from app.core.errors import PreSendQuoteRejected, TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import BrokerMarginPreviewRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.registry import get_product_adapter
@@ -276,18 +276,23 @@ class IBGatewayClient:
             raise TradingValidationError("Order account does not match the verified broker session")
         if order.orderType == "MKT":
             if market_quote_times is None or len(market_quote_times) != 2:
-                raise TradingValidationError("Market order is missing quote receipt times at submission")
+                raise PreSendQuoteRejected("Market order is missing quote receipt times at submission")
             now = datetime.now(UTC)
             for stamp in market_quote_times:
                 if stamp is None or stamp.tzinfo is None or stamp.utcoffset() is None:
-                    raise TradingValidationError("Market order has invalid quote receipt time at submission")
+                    raise PreSendQuoteRejected("Market order has invalid quote receipt time at submission")
                 age = (now - stamp.astimezone(UTC)).total_seconds()
                 if age < 0 or age > self._settings.risk_quote_max_age_seconds:
-                    raise TradingValidationError("Market order quote expired before submission")
+                    raise PreSendQuoteRejected("Market order quote expired before submission")
         order.account = binding[1]
         if order_reference is not None:
             order.orderRef = order_reference
-        return self._ib.placeOrder(contract, order)
+        try:
+            return self._ib.placeOrder(contract, order)
+        except PreSendQuoteRejected as exc:
+            # Once placeOrder is entered, even an unexpectedly typed exception
+            # cannot prove that the broker did not receive the order.
+            raise TradingValidationError("Broker submission outcome is uncertain") from exc
 
     @staticmethod
     def _assert_expected_contract(contract: Contract, expected_con_id: int) -> None:

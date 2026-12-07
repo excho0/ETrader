@@ -27,7 +27,7 @@ from app.db import (
     dump_json,
     initialize_database,
 )
-from app.core.errors import TradingConnectionError, TradingValidationError
+from app.core.errors import PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.models.health import ReadinessResponse
 from app.models.trading import (
     AccountRiskSnapshotResponse,
@@ -2918,8 +2918,16 @@ class TradingService:
             reference = submission_journal.broker_reference(_journal_operation, _journal_request)
             if reference is None:
                 raise TradingValidationError("Missing broker correlation reference")
-            submission = await self._submit_normalized_order(request, binding, guardrails.con_id, reference,
-                market_quote_times=(guardrails.bid_received_at, guardrails.ask_received_at) if request.order_type == "MKT" else None)
+            try:
+                submission = await self._submit_normalized_order(request, binding, guardrails.con_id, reference,
+                    market_quote_times=(guardrails.bid_received_at, guardrails.ask_received_at) if request.order_type == "MKT" else None)
+            except PreSendQuoteRejected:
+                # This exception is emitted solely by the synchronous quote
+                # check before the single MKT placeOrder side effect.
+                if request.order_type != "MKT":
+                    raise
+                submission_journal.record_pre_send_quote_rejection(_journal_operation, _journal_request, account=binding[1])
+                raise
             submission_journal.complete(_journal_operation, _journal_request, submission)
             await self._write_audit_event(
                 "order_submitted",
