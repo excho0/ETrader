@@ -215,6 +215,13 @@ of data requested from IBKR. Discovery is read-only and does **not** indicate
 that a contract is supported by ETrader's quote, history, risk or execution
 paths. Those paths currently support stocks and forex only. In particular, the
 broker's shared combo contract ID is not a unique identity for a combination.
+Additional broker-supplied fields include security identifiers, underlying and
+expiration metadata, price magnifiers, optional delta-neutral components and
+bond details. Bond flags with the library's default false and a zero coupon are
+reported unknown because absence cannot be distinguished from an actual value.
+IBKR may omit fields or require entitlements; discovery does not validate order
+eligibility, pricing, contract risk or execution. See the [IBKR contract details
+reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
 
 Examples:
 
