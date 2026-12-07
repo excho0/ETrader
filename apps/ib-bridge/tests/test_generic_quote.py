@@ -44,3 +44,21 @@ async def test_generic_quote_rejects_ambiguous_and_combo_contracts():
     client.discover_contracts = combo
     with pytest.raises(ValueError, match="BAG"):
         await client.generic_contract_quote(con_id=123, exchange="SMART")
+
+
+@pytest.mark.asyncio
+async def test_generic_quote_reports_broker_entitlement_error():
+    client = IBGatewayClient(Settings(env="test"))
+    contract = Contract(secType="STK", conId=123, symbol="INTC", exchange="SMART", currency="USD")
+    async def discover(query): return [ContractDetails(contract=contract)]
+    async def data(contract, *, market_data_type):
+        ticker = Ticker()
+        ticker._etrader_market_data_errors = [(10089, "Market data subscription required")]
+        return ticker
+    client.discover_contracts = discover
+    client.request_market_data = data
+    service = TradingService(Settings(env="test"))
+    service._client = client
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange="SMART"))
+    assert not result.quote_available and result.data_mode == "unavailable"
+    assert "10089" in result.availability_note and "subscription" in result.availability_note

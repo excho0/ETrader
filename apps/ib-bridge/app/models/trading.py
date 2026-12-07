@@ -150,6 +150,7 @@ class GenericContractQuoteResponse(BaseModel):
     ask_greeks: OptionGreeks | None = None
     last_greeks: OptionGreeks | None = None
     quote_available: bool
+    availability_note: str | None = None
     notice: str = "A market-data quote does not indicate execution or risk support."
 
 
