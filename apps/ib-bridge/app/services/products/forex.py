@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from uuid import uuid4
 
 from ib_async import Contract, Forex, Order
@@ -109,6 +111,7 @@ class ForexProductAdapter(ProductAdapter):
         binding: tuple[int, str],
         expected_con_id: int,
         broker_reference: str,
+        market_quote_times: tuple[datetime | None, datetime | None] | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id)
@@ -124,7 +127,7 @@ class ForexProductAdapter(ProductAdapter):
         if order_type == "STP LMT":
             order.lmtPrice = limit_price
             order.auxPrice = stop_price
-        return client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-0")
+        return client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-0", market_quote_times=market_quote_times)
 
     async def place_bracket_order(
         self,
