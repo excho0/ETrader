@@ -4,7 +4,6 @@ import ipaddress
 import logging
 from typing import Literal
 
-import anyio
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -78,7 +77,7 @@ from app.models.trading import (
     SymbolExposureResponse,
     TradeCandidateEvaluationResponse,
 )
-from app.services.trading import TradingService, trading_service_lifespan
+from app.services.trading import TradingService
 
 settings = get_settings()
 _active_trading_service: TradingService | None = None
