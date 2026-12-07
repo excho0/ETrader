@@ -1,0 +1,21 @@
+'area:broker':
+  - changed-files:
+      - any-glob-to-any-file: ['apps/ib-bridge/app/services/ib_client.py', 'apps/ib-bridge/app/services/products/**']
+'area:risk':
+  - changed-files:
+      - any-glob-to-any-file: ['apps/ib-bridge/app/services/trading.py', 'apps/ib-bridge/app/models/trading.py']
+'area:contracts':
+  - changed-files:
+      - any-glob-to-any-file: ['apps/ib-bridge/app/core/instrument_types.py', 'apps/ib-bridge/app/services/products/**']
+'area:security':
+  - changed-files:
+      - any-glob-to-any-file: ['apps/ib-bridge/app/core/security.py', 'apps/ib-bridge/app/core/config.py', 'SECURITY.md']
+'area:ci':
+  - changed-files:
+      - any-glob-to-any-file: ['.github/**', 'apps/ib-bridge/Dockerfile', 'docker-compose.yml']
+'testing':
+  - changed-files:
+      - any-glob-to-any-file: ['apps/ib-bridge/tests/**']
+'documentation':
+  - changed-files:
+      - any-glob-to-any-file: ['**/*.md', 'docs/**']

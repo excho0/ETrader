@@ -1,0 +1,43 @@
+name: Issue triage
+on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  triage:
+    if: github.event.issue.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Classify, enrich and assign
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const issue = context.payload.issue;
+            const text = `${issue.title}\n${issue.body || ''}`.toLowerCase();
+            const labels = [];
+            if (/risk|exposure|margin|position|order/.test(text)) labels.push('area:risk');
+            if (/contract|option|future|forex|bond|crypto/.test(text)) labels.push('area:contracts');
+            if (/security|auth|token|credential/.test(text)) labels.push('area:security');
+            if (/broker|gateway|interactive brokers|ibkr/.test(text)) labels.push('area:broker');
+            if (/workflow|github actions|\bci\b|release|dependabot/.test(text)) labels.push('area:ci');
+            if (/deploy|monitor|backup|recovery/.test(text)) labels.push('area:operations');
+            if (labels.length) await github.rest.issues.addLabels({owner, repo, issue_number: issue.number, labels});
+            if (!issue.assignees.length) {
+              const assignee = issue.user.login;
+              try {
+                await github.rest.issues.checkUserCanBeAssigned({owner, repo, assignee});
+                await github.rest.issues.addAssignees({owner, repo, issue_number: issue.number, assignees: [assignee]});
+              } catch (error) {
+                core.info(`Author cannot be assigned: ${error.message}`);
+              }
+            }
+            const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: issue.number, per_page: 100});
+            if (!comments.some(comment => comment.body?.includes('<!-- etrader-triage-v1 -->'))) {
+              const checklist = labels.includes('area:risk') || labels.includes('area:contracts')
+                ? '- [ ] Specify account mode, instrument and currency\n- [ ] Describe expected behavior and relevant broker state\n- [ ] Add tests for failure cases and paper-account verification'
+                : '- [ ] Describe the expected behavior and reproduction or acceptance criteria\n- [ ] Identify relevant configuration and verification steps';
+              await github.rest.issues.createComment({owner, repo, issue_number: issue.number,
+                body: `<!-- etrader-triage-v1 -->\n### Triage checklist\n${checklist}\n\nPlease remove account numbers, credentials and tokens from reports.`});
+            }
