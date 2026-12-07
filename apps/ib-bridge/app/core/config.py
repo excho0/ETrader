@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     ib_tws_paper_port: int = 7497
     ib_tws_live_port: int = 7496
     ib_client_id: int = 11
+    ib_paper_account: str | None = None
     ib_read_only: bool = True
     ib_connect_timeout_seconds: float = 10.0
     ib_request_timeout_seconds: float = 30.0
