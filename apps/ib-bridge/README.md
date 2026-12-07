@@ -115,6 +115,13 @@ and `IB_READ_ONLY=true` until the outstanding risk, reconciliation and
 operational blockers have been resolved and independently reviewed. A live
 connection or successful preview does not establish that execution is safe.
 
+Configured trade, position, gross exposure and approval-notional limits are in
+the verified account's base currency. Guardrail responses retain the original
+instrument-currency estimates and also show converted base-currency estimates and
+the exchange rate used. Missing account identity or FX blocks comparison rather
+than treating an unconverted number as safe. Existing approval mandates that lack
+an account and base-currency scope cannot be used and must be recreated.
+
 Paper order creation requires an explicit `IB_PAPER_ACCOUNT` that
 matches the sole managed account in the connected paper-target session. The
 bridge captures that session before order risk evaluation or OCA position checks,

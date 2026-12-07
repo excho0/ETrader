@@ -5,6 +5,15 @@ import pytest
 from app.core.config import Settings
 from app.models.trading import InstrumentContractSpec
 from app.services.trading import TradingService
+from app.services.ib_client import IBGatewayClient
+
+
+def test_unset_and_nonpositive_ticker_prices_do_not_count_as_quotes() -> None:
+    ticker = SimpleNamespace(bid=-1, ask=0, last=float("nan"), close=-1)
+    assert not IBGatewayClient.ticker_has_value(ticker)
+    ticker.ask = 10
+    assert IBGatewayClient.ticker_has_value(ticker)
+    assert TradingService._normalize_positive_price(-1) is None
 
 
 @pytest.mark.asyncio
