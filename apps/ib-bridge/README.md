@@ -329,3 +329,8 @@ The check applies even if delayed market orders are otherwise enabled. Receipt
 times are local application observations, not exchange timestamps or guarantees
 of executable prices. Missing, stale, future or mismatched timestamps fail
 closed. These checks do not establish LIVE readiness.
+
+The market-order bid and ask receipt times are checked again after contract
+qualification, immediately before the broker submission call. If either side
+has expired during order preparation, submission fails closed. Receipt time
+still does not guarantee exchange freshness or bound the execution price.

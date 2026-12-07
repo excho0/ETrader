@@ -2613,6 +2613,8 @@ class TradingService:
             estimated_resulting_position_notional_base=estimated_resulting_position_notional_base,
             concentration_after_trade_percent=concentration_after_trade_percent,
             execution_quality=execution_quality,
+            bid_received_at=snapshot.bid_received_at if request.order_type == "MKT" else None,
+            ask_received_at=snapshot.ask_received_at if request.order_type == "MKT" else None,
         )
         if blockers:
             self._remember_policy_block(response)
@@ -2916,7 +2918,8 @@ class TradingService:
             reference = submission_journal.broker_reference(_journal_operation, _journal_request)
             if reference is None:
                 raise TradingValidationError("Missing broker correlation reference")
-            submission = await self._submit_normalized_order(request, binding, guardrails.con_id, reference)
+            submission = await self._submit_normalized_order(request, binding, guardrails.con_id, reference,
+                market_quote_times=(guardrails.bid_received_at, guardrails.ask_received_at) if request.order_type == "MKT" else None)
             submission_journal.complete(_journal_operation, _journal_request, submission)
             await self._write_audit_event(
                 "order_submitted",
@@ -3364,7 +3367,7 @@ class TradingService:
         return observation
 
     async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int,
-                                       broker_reference: str) -> OrderSubmissionResponse:
+                                       broker_reference: str, *, market_quote_times: tuple[datetime | None, datetime | None] | None = None) -> OrderSubmissionResponse:
         async with self._request_lock:
             with PaperAcknowledgements(self._client, binding) as ack:
                 if request.order_type == "BRACKET":
@@ -3406,6 +3409,7 @@ class TradingService:
                         expected_binding=binding,
                         expected_con_id=con_id,
                         broker_reference=broker_reference,
+                        market_quote_times=market_quote_times,
                     )
                     order_id = str(trade.order.orderId)
                     status = str(trade.orderStatus.status)

@@ -268,11 +268,22 @@ class IBGatewayClient:
             raise TradingValidationError("Broker session changed since the risk evaluation")
 
     def _place_bound_paper_order(self, contract: Contract, order: Order, binding: tuple[int, str],
-                                 order_reference: str | None = None) -> Trade:
+                                 order_reference: str | None = None, *,
+                                 market_quote_times: tuple[datetime | None, datetime | None] | None = None) -> Trade:
         if self._paper_order_binding() != binding:
             raise TradingValidationError("Broker session changed during order preparation")
         if order.account and order.account != binding[1]:
             raise TradingValidationError("Order account does not match the verified broker session")
+        if order.orderType == "MKT":
+            if market_quote_times is None or len(market_quote_times) != 2:
+                raise TradingValidationError("Market order is missing quote receipt times at submission")
+            now = datetime.now(UTC)
+            for stamp in market_quote_times:
+                if stamp is None or stamp.tzinfo is None or stamp.utcoffset() is None:
+                    raise TradingValidationError("Market order has invalid quote receipt time at submission")
+                age = (now - stamp.astimezone(UTC)).total_seconds()
+                if age < 0 or age > self._settings.risk_quote_max_age_seconds:
+                    raise TradingValidationError("Market order quote expired before submission")
         order.account = binding[1]
         if order_reference is not None:
             order.orderRef = order_reference
@@ -704,6 +715,7 @@ class IBGatewayClient:
         expected_binding: tuple[int, str],
         expected_con_id: int,
         broker_reference: str,
+        market_quote_times: tuple[datetime | None, datetime | None] | None = None,
     ) -> Trade:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -725,6 +737,7 @@ class IBGatewayClient:
             binding=binding,
             expected_con_id=expected_con_id,
             broker_reference=broker_reference,
+            market_quote_times=market_quote_times,
         )
 
     async def place_bracket_order(

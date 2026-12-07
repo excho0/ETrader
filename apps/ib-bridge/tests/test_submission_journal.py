@@ -81,7 +81,7 @@ async def test_exception_after_broker_attempt_blocks_retry_and_other_ids(journal
     service._runtime = TradingRuntime()
     async def binding(): return (1, "DU123")
     async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision="allowed", con_id=1)
-    async def submit(*args): raise ConnectionError("broker response lost")
+    async def submit(*args, **kwargs): raise ConnectionError("broker response lost")
     service._capture_paper_order_binding = binding
     service.get_execution_guardrails = guardrails
     service._submit_normalized_order = submit
@@ -98,7 +98,7 @@ async def test_failed_intent_persistence_prevents_broker_submission(journal_db, 
     sent = []
     async def binding(): return (1, "DU123")
     async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision="allowed", con_id=1)
-    async def submit(*args): sent.append(True)
+    async def submit(*args, **kwargs): sent.append(True)
     def fail(*args, **kwargs): raise OSError("database unavailable")
     service._capture_paper_order_binding = binding
     service.get_execution_guardrails = guardrails
@@ -115,7 +115,7 @@ async def test_cancelled_task_after_attempt_remains_unresolved(journal_db):
     entered = asyncio.Event()
     async def binding(): return (1, "DU123")
     async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision="allowed", con_id=1)
-    async def submit(*args):
+    async def submit(*args, **kwargs):
         entered.set()
         await asyncio.Event().wait()
     service._capture_paper_order_binding = binding
