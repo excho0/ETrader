@@ -90,3 +90,9 @@ async def test_service_uses_execution_lock_and_returns_pending_notice():
     service._record_order_lifecycle = lambda **kwargs: None
     result = await service.cancel_order('4')
     assert active == [4] and result.status == 'PendingCancel' and 'confirm' in result.notice
+
+
+@pytest.fixture(autouse=True)
+def isolated_guard_boundary(monkeypatch):
+    from app.services import execution_guard
+    monkeypatch.setattr(execution_guard, "assert_owned", lambda: None)

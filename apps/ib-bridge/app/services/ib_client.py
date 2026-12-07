@@ -10,6 +10,7 @@ from app.core.errors import TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
+from app.services import execution_guard
 
 
 class QuoteResult(TypedDict):
@@ -271,6 +272,7 @@ class IBGatewayClient:
         order.account = binding[1]
         if order_reference is not None:
             order.orderRef = order_reference
+        execution_guard.assert_owned()
         return self._ib.placeOrder(contract, order)
 
     @staticmethod
@@ -678,6 +680,7 @@ class IBGatewayClient:
                 ) from exc
             if current_binding != binding:
                 raise TradingValidationError("Broker session changed during cancellation; earlier requests may have been sent")
+            execution_guard.assert_owned()
             try:
                 result = self._ib.cancelOrder(trade.order)
             except Exception as exc:
