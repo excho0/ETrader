@@ -1,0 +1,53 @@
+from types import SimpleNamespace
+
+import pytest
+from ib_async import Contract, ContractDetails
+from pydantic import ValidationError
+
+from app.core.config import Settings
+from app.models.trading import ContractComboLeg, ContractDiscoveryRequest
+from app.services.ib_client import IBGatewayClient
+from app.services.trading import TradingService
+
+
+@pytest.mark.parametrize("sec_type", ["STK", "OPT", "FUT", "FOP", "CONTFUT", "IND", "CFD", "BOND", "CMDTY", "FUND", "WAR", "CRYPTO", "EVENT", "BAG"])
+async def test_discovery_preserves_security_type_and_contract_fields(sec_type):
+    service = TradingService(Settings(env="test"))
+    contract = Contract(secType=sec_type, conId=123, symbol="XYZ", exchange="SMART", currency="USD",
+                        lastTradeDateOrContractMonth="202712", strike=100, right="C", multiplier="100")
+    item = ContractDetails(contract=contract, minTick=0.01, minSize=1, sizeIncrement=1, underConId=456)
+
+    async def discover(query): return [item, item]
+    service._client.discover_contracts = discover
+    response = await service.discover_contracts(ContractDiscoveryRequest(con_id=123, limit=1))
+    assert response.total_matches == 2 and response.truncated
+    assert response.results[0].sec_type == sec_type
+    assert response.results[0].multiplier == "100"
+    assert response.results[0].underlying_con_id == 456
+
+
+async def test_client_forwards_contract_identity_to_broker():
+    client = IBGatewayClient(Settings(env="test"))
+    seen = []
+    async def connected(): pass
+    async def request(contract):
+        seen.append(contract)
+        return []
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(reqContractDetailsAsync=request)
+    await client.discover_contracts(ContractDiscoveryRequest(sec_type="OPT", symbol="SPY", expiry="20271217",
+                                                              right="C", strike=500, exchange="SMART"))
+    assert seen[0].secType == "OPT" and seen[0].lastTradeDateOrContractMonth == "20271217"
+    assert seen[0].strike == 500 and seen[0].right == "C"
+    await client.discover_contracts(ContractDiscoveryRequest(sec_type="BAG", exchange="SMART", combo_legs=[
+        ContractComboLeg(con_id=101, ratio=1, action="BUY", exchange="SMART"),
+        ContractComboLeg(con_id=102, ratio=2, action="SELL", exchange="SMART"),
+    ]))
+    assert [(leg.conId, leg.ratio, leg.action) for leg in seen[1].comboLegs] == [(101, 1, "BUY"), (102, 2, "SELL")]
+
+
+def test_discovery_rejects_unbounded_derivative_search():
+    with pytest.raises(ValidationError):
+        ContractDiscoveryRequest(sec_type="OPT", symbol="SPY")
+    with pytest.raises(ValidationError):
+        ContractDiscoveryRequest()

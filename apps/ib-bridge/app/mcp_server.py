@@ -36,6 +36,8 @@ from app.models.trading import (
     CancelAllOrdersResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
+    ContractDiscoveryRequest,
+    ContractDiscoveryResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -133,6 +135,19 @@ async def recover_pre_effect_guard(request: PreEffectGuardRecoveryRequest) -> Ex
     async with current_trading_service():
         execution_guard.recover_pre_effect(request.guard_id, request.actor)
         return ExecutionGuardStatus(**execution_guard.status())
+
+
+@mcp.tool(
+    name="trading_discover_contracts",
+    title="Discover broker contracts",
+    description="Search IB contract details by security type and identifying fields. Read-only discovery does not imply market-data or trading support.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def discover_contracts(query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.discover_contracts(query)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
