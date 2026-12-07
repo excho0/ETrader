@@ -993,7 +993,7 @@ class IBGatewayClient:
     @staticmethod
     def ticker_has_value(ticker: Ticker) -> bool:
         for value in (ticker.bid, ticker.ask, ticker.last, ticker.close):
-            if isinstance(value, (int, float)) and math.isfinite(float(value)) and value != -1:
+            if isinstance(value, (int, float)) and math.isfinite(float(value)) and value > 0:
                 return True
         return False
 
