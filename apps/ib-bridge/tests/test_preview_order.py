@@ -401,6 +401,15 @@ async def test_position_exit_oca_requires_long_position() -> None:
 
 
 @pytest.mark.asyncio
+async def test_live_oca_exit_is_blocked_even_if_live_submission_enabled() -> None:
+    service = StubTradingService(Settings(env="test", ib_target_mode="live", allow_paper_orders=True,
+                                          allow_live_orders=True, ib_read_only=False))
+    with pytest.raises(TradingValidationError, match="OCA submission requires an explicit paper target"):
+        await service.submit_position_exit_oca(PositionExitOcaRequest(
+            symbol="AAPL", quantity=1, take_profit_price=102, stop_loss_price=99))
+
+
+@pytest.mark.asyncio
 async def test_submit_order_blocks_live_when_live_orders_disabled() -> None:
     service = StubTradingService(
         Settings(
