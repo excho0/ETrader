@@ -636,7 +636,7 @@ class IBGatewayClient:
         self._ib.reqMarketDataType(market_data_type)
         try:
             ticker = self._ib.reqMktData(contract, "", False, False)
-        except Exception as exc:
+        except Exception:
             self._logger.exception(
                 "reqMktData failed symbol=%s exchange=%s primary_exchange=%s market_data_type=%s",
                 symbol,
