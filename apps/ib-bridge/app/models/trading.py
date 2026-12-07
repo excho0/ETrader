@@ -983,6 +983,23 @@ class UnresolvedSubmissionIntentsResponse(BaseModel):
     notice: str = "An unresolved attempt is not proof an order was or was not accepted; verify it with the broker."
 
 
+class ExecutionGuardStatus(BaseModel):
+    held: bool
+    guard_id: str | None = None
+    operation: str | None = None
+    created_at: str | None = None
+    phase: str | None = None
+    unresolved_intents: int
+    notice: str = ("A pre-effect phase is only a recovery candidate; the owner lock and journal must also be checked. "
+                   "Any possible broker side effect or legacy guard requires separate investigation.")
+
+
+class PreEffectGuardRecoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    guard_id: str = Field(pattern=r"^[a-f0-9]{24}$")
+    actor: str = Field(min_length=1, max_length=128)
+
+
 class ObservedSubmissionOrder(BaseModel):
     order_id: str
     order_reference: str

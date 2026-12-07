@@ -290,6 +290,7 @@ class IBGatewayClient:
         if order_reference is not None:
             order.orderRef = order_reference
         execution_guard.assert_owned()
+        execution_guard.mark_effect_possible()
         try:
             return self._ib.placeOrder(contract, order)
         except PreSendQuoteRejected as exc:
@@ -889,6 +890,7 @@ class IBGatewayClient:
             if current_binding != binding:
                 raise TradingValidationError("Broker session changed during cancellation; earlier requests may have been sent")
             execution_guard.assert_owned()
+            execution_guard.mark_effect_possible()
             try:
                 result = self._ib.cancelOrder(trade.order)
             except Exception as exc:

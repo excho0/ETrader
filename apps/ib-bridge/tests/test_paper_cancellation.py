@@ -110,3 +110,4 @@ def isolated_guard_boundary(monkeypatch):
     # covered by dedicated process and service integration tests.
     from app.services import execution_guard
     monkeypatch.setattr(execution_guard, "assert_owned", lambda: None)
+    monkeypatch.setattr(execution_guard, "mark_effect_possible", lambda: None)

@@ -402,8 +402,21 @@ creating another approval.
 Order submission, reduction, close, OCA, cancellation and replacement paths
 acquire a durable execution guard before broker-dependent checks. Cooperating
 updated processes sharing one reliable SQLite file cannot evaluate and submit
-concurrently. A process crash leaves the guard in place; do not delete it until
-broker orders, fills, pending intents and partial cancellations have been
-investigated. There is not yet an in-app recovery procedure. The guard does not
-coordinate separate databases, old code, external broker clients or guarantee
+concurrently. A process crash leaves the guard in place. Operators can inspect
+`GET /api/v1/trading/execution-guard` (diagnostics scope) or the MCP tool
+`trading_execution_guard_status`. The execute-scoped recovery endpoint
+`POST /api/v1/trading/execution-guard/recover-pre-effect` accepts the displayed
+`guard_id` and an `actor` label; MCP exposes `trading_recover_pre_effect_guard`.
+The actor is a self-reported audit label, not a verified human identity. Recovery
+is audited atomically and succeeds only if the original owner no longer holds
+the POSIX lock, the guard is provably pre-effect, the original lock file is
+intact, and no submission intent remains unresolved. It cannot recover legacy,
+effect-possible, or otherwise ambiguous guards. Investigate broker orders, fills,
+pending intents and partial cancellations in those cases; do not delete the guard
+or lock file as a shortcut. Keep the SQLite database and its `.execution.lock`
+file on the same reliable filesystem shared by cooperating processes; POSIX lock
+semantics on network filesystems require independent verification. Migration 011
+marks existing guards unknown, and older bridge versions fail closed when they
+try to create a guard after migration. Upgrade all processes together. The guard
+does not coordinate separate databases or external broker clients, or guarantee
 fresh broker state; LIVE remains blocked.

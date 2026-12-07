@@ -87,6 +87,8 @@ from app.models.trading import (
     ReducePositionRequest,
     BrokerReconciliationResponse,
     UnresolvedSubmissionIntentsResponse,
+    ExecutionGuardStatus,
+    PreEffectGuardRecoveryRequest,
     SubmissionBrokerObservation,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
@@ -95,7 +97,7 @@ from app.models.trading import (
 )
 from app.services.trading import TradingService
 from app.services.products.capabilities import contract_capabilities
-from app.services import submission_journal
+from app.services import execution_guard, submission_journal
 
 settings = get_settings()
 _active_trading_service: TradingService | None = None
@@ -127,6 +129,25 @@ mcp = FastMCP(
     auth=auth_settings,
     token_verifier=build_token_verifier(settings) if settings.auth_enabled else None,
 )
+
+
+@mcp.tool(name='trading_execution_guard_status', title='Execution guard status',
+          description='Inspect execution guard state without exposing its secret token.',
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False), structured_output=True)
+async def execution_guard_status() -> ExecutionGuardStatus:
+    require_mcp_scopes(DIAGNOSTICS_SCOPE)
+    async with current_trading_service():
+        return ExecutionGuardStatus(**execution_guard.status())
+
+
+@mcp.tool(name='trading_recover_pre_effect_guard', title='Recover pre-effect guard',
+          description='Recover only a stopped guard proven to precede broker side effects and with no unresolved intents.',
+          annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True), structured_output=True)
+async def recover_pre_effect_guard(request: PreEffectGuardRecoveryRequest) -> ExecutionGuardStatus:
+    require_mcp_scopes(EXECUTE_SCOPE)
+    async with current_trading_service():
+        execution_guard.recover_pre_effect(request.guard_id, request.actor)
+        return ExecutionGuardStatus(**execution_guard.status())
 
 
 @mcp.tool(
