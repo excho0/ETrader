@@ -790,3 +790,37 @@ async def test_market_order_requires_recent_independent_live_side_receipts(bid_o
     guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT'))
     freshness_blockers = [b for b in guard.blockers if 'receipt time' in b or 'independently timed' in b]
     assert not freshness_blockers if expected else freshness_blockers
+
+
+@pytest.mark.parametrize(('position', 'open_buy', 'open_sell', 'action', 'qty', 'expected_units'), [
+    (0, 80, 0, 'BUY', 80, 160),
+    (0, 80, 80, 'BUY', 10, 90),
+    (20, 0, 35, 'SELL', 10, 25),
+    (-20, 35, 0, 'BUY', 10, 25),
+])
+async def test_pending_orders_do_not_net_away_worst_case_position(position, open_buy, open_sell, action, qty, expected_units):
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False,
+                                          risk_max_position_notional=1_000_000, risk_max_daily_new_exposure=1_000_000))
+    original = service.get_symbol_exposure
+    async def exposure(**kwargs):
+        result = await original(**kwargs)
+        return result.model_copy(update={'current_position': position, 'open_buy_quantity': open_buy,
+            'open_sell_quantity': open_sell, 'open_order_count': int(bool(open_buy or open_sell))})
+    service.get_symbol_exposure = exposure
+    request = OrderPreviewRequest(symbol='AAPL', action=action, quantity=qty, order_type='LMT',
+                                  limit_price=100, position_intent='open_short' if action == 'SELL' else 'auto')
+    guard = await service.get_execution_guardrails(request)
+    assert guard.estimated_resulting_position_notional == pytest.approx(expected_units * 100.1)
+
+
+async def test_pending_buy_orders_can_breach_position_or_gross_limits():
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False,
+                                          risk_max_position_notional=8500, risk_max_daily_new_exposure=8500))
+    original = service.get_symbol_exposure
+    async def exposure(**kwargs):
+        return (await original(**kwargs)).model_copy(update={'open_buy_quantity': 80, 'open_order_count': 1})
+    service.get_symbol_exposure = exposure
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=10,
+                                                                        order_type='LMT', limit_price=100))
+    assert any('max_position_notional' in b for b in guard.blockers)
+    assert any('max_daily_new_exposure' in b for b in guard.blockers)
