@@ -1,0 +1,29 @@
+name: Publish bridge image
+on:
+  workflow_run:
+    workflows: ['Bridge CI']
+    types: [completed]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    # Only rebuild a successful push to dev; never run pull request artifacts.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'dev' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Build and publish immutable image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/ib-bridge"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --tag "$image:$COMMIT_SHA" apps/ib-bridge
+          docker push "$image:$COMMIT_SHA"
+          docker logout ghcr.io

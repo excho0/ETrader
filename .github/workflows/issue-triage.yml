@@ -1,0 +1,62 @@
+name: Issue triage
+on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  triage:
+    if: github.event.issue.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Classify, enrich and assign
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const issue = context.payload.issue;
+            const text = `${issue.title}\n${issue.body || ''}`.toLowerCase();
+            const labels = [];
+            if (/risk|exposure|margin|position|order|סיכון|חשיפה|פקוד|פוזיצ/.test(text)) labels.push('area:risk');
+            if (/contract|option|future|forex|bond|crypto|חוזה|חוזים|אופצי|עתיד|מטבע/.test(text)) labels.push('area:contracts');
+            if (/security|auth|token|credential|אבטח|הרשא|טוקן|סיסמ/.test(text)) labels.push('area:security');
+            if (/broker|gateway|interactive brokers|ibkr|ברוקר|אינטראקטיב/.test(text)) labels.push('area:broker');
+            if (/workflow|github actions|\bci\b|release|dependabot|אוטומצי|בילד/.test(text)) labels.push('area:ci');
+            if (/deploy|monitor|backup|recovery|פריסה|ניטור|גיבוי|שחזור/.test(text)) labels.push('area:operations');
+            if (labels.length) await github.rest.issues.addLabels({owner, repo, issue_number: issue.number, labels});
+            if (!issue.milestone && labels.length) {
+              const milestonePrefix = labels.includes('area:security') || labels.includes('area:ci') ? '01'
+                : labels.includes('area:contracts') ? '03'
+                : labels.includes('area:risk') ? '02'
+                : labels.includes('area:operations') ? '04' : null;
+              if (milestonePrefix) {
+                const milestones = await github.paginate(github.rest.issues.listMilestones, {owner, repo, state: 'open', per_page: 100});
+                const target = milestones.find(m => m.title.startsWith(milestonePrefix));
+                if (target) await github.rest.issues.update({owner, repo, issue_number: issue.number, milestone: target.number});
+              }
+            }
+            if (!issue.assignees.length) {
+              const assignee = issue.user.login;
+              try {
+                await github.rest.issues.checkUserCanBeAssigned({owner, repo, assignee});
+                await github.rest.issues.addAssignees({owner, repo, issue_number: issue.number, assignees: [assignee]});
+              } catch (error) {
+                core.info(`Author cannot be assigned: ${error.message}`);
+              }
+            }
+            const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: issue.number, per_page: 100});
+            if (!comments.some(comment => comment.body?.includes('<!-- etrader-triage-v1 -->'))) {
+              const hebrew = /[\u0590-\u05ff]/.test(text);
+              const checklist = [hebrew ? '- [ ] לתאר התנהגות רצויה וקריטריוני השלמה' : '- [ ] Describe expected behavior and acceptance criteria'];
+              if (labels.includes('area:risk') || labels.includes('area:contracts'))
+                checklist.push(hebrew ? '- [ ] לציין מצב חשבון, מכשיר, מטבע ומצב הברוקר הרלוונטי' : '- [ ] Specify account mode, instrument, currency and relevant broker state',
+                  hebrew ? '- [ ] לכסות כשלי מערכת ובדיקות בחשבון דמו' : '- [ ] Cover failure cases and paper-account verification');
+              if (labels.includes('area:security'))
+                checklist.push(hebrew ? '- [ ] לזהות גבולות גישה ולבדוק דחיית גישה לא מורשית' : '- [ ] Identify affected access boundaries and verify authorization failures');
+              if (labels.includes('area:operations') || labels.includes('area:ci'))
+                checklist.push(hebrew ? '- [ ] לתעד השפעה על פריסה, בדיקות ואפשרות שחזור' : '- [ ] Document deployment impact, verification and rollback');
+              const title = hebrew ? 'רשימת בדיקה ראשונית' : 'Triage checklist';
+              const reminder = hebrew ? 'יש להסיר מספרי חשבון, סיסמאות וטוקנים מהדיווח.' : 'Please remove account numbers, credentials and tokens from reports.';
+              await github.rest.issues.createComment({owner, repo, issue_number: issue.number,
+                body: `<!-- etrader-triage-v1 -->\n### ${title}\n${checklist.join('\n')}\n\n[Roadmap](https://github.com/${owner}/${repo}/blob/dev/ROADMAP.md). ${reminder}`});
+            }

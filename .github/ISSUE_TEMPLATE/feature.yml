@@ -1,0 +1,16 @@
+name: Feature request
+description: Propose a change and its expected behavior.
+labels: ['enhancement']
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What should change?
+      description: Describe the use case, expected behavior and acceptance criteria.
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: Broker, risk or operational considerations
+      description: Include applicable product types, account mode, failure cases and validation needs.
