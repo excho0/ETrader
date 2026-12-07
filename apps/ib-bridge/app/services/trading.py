@@ -61,6 +61,8 @@ from app.models.trading import (
     GenericPortfolioResponse,
     GenericOpenOrderItem,
     GenericOpenOrdersResponse,
+    PriceIncrementItem,
+    MarketRuleResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -456,6 +458,21 @@ class TradingService:
                 time_in_force=order.tif, parent_id=order.parentId, oca_group=order.ocaGroup,
             ))
         return GenericOpenOrdersResponse(account=account, orders=orders, warnings=warnings)
+
+    async def get_market_rule(self, market_rule_id: int) -> MarketRuleResponse:
+        if market_rule_id <= 0:
+            raise TradingValidationError("Market rule ID must be positive")
+        async with self._request_lock:
+            increments = await self._client.market_rule(market_rule_id)
+        values = []
+        for item in increments or []:
+            edge = self._normalize_optional_float(item.lowEdge)
+            increment = self._normalize_optional_float(item.increment)
+            if edge is None or increment is None or increment <= 0:
+                raise TradingValidationError("Broker returned an invalid market rule increment")
+            values.append(PriceIncrementItem(low_edge=edge, increment=increment))
+        return MarketRuleResponse(market_rule_id=market_rule_id, available=bool(values),
+                                  increments=sorted(values, key=lambda item: item.low_edge))
 
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()

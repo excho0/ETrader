@@ -174,6 +174,10 @@ orders in a multi-account session are rejected as ambiguous.
 `trading_contract_capabilities` describe the implemented software paths and
 known limitations by IBKR security type. Conditional capability does not assert
 broker entitlement, market-data availability or permission to submit orders.
+`GET /api/v1/trading/contracts/market-rules/{id}` and MCP
+`trading_market_rule` retrieve price-band increments for a broker market-rule
+ID. Choose the rule associated with the intended venue from contract details;
+missing rules are reported unavailable and do not validate an order.
 
 Examples:
 
