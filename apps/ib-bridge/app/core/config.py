@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -77,6 +77,22 @@ class Settings(BaseSettings):
     log_backup_count: int = Field(default=5, ge=1)
     database_path_paper: str | None = None
     database_path_live: str | None = None
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        if self.env != "prod":
+            return self
+        if not self.auth_enabled:
+            raise ValueError("Production requires authentication")
+        if self.mcp_http_localhost_auth_bypass or self.mcp_stdio_auth_bypass:
+            raise ValueError("Production does not permit MCP authentication bypasses")
+        if (not self.auth_agent_token or len(self.auth_agent_token) < 24
+                or not self.auth_execute_token or len(self.auth_execute_token) < 24
+                or self.auth_agent_token == self.auth_execute_token):
+            raise ValueError("Production requires separate agent and execute tokens of at least 24 characters")
+        if self.ib_target_mode == "auto":
+            raise ValueError("Production requires an explicit paper or live broker target")
+        return self
 
     @field_validator(
         "database_path_paper",
