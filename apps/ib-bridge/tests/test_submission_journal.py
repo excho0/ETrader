@@ -204,3 +204,39 @@ def test_reference_collision_fails_before_broker_use(journal_db, monkeypatch):
     journal.complete("order", request(), response())
     with pytest.raises(IntegrityError):
         journal.begin("order", request("another-id"), account="DU123")
+
+
+async def test_refreshed_observation_reports_each_source_without_clearing(journal_db):
+    journal.begin("order", request(), account="DU123")
+    reference = journal.broker_reference("order", request()) + "-0"
+    trade = SimpleNamespace(order=SimpleNamespace(account="DU123", orderRef=reference, orderId=7),
+                            orderStatus=SimpleNamespace(status="Filled"), contract=SimpleNamespace(conId=99))
+    async def accounts(): return ["DU123"]
+    async def refresh(account):
+        assert account == "DU123"
+        return ({"open_orders": [], "completed_orders": [trade], "executions": []},
+                {"open_orders": "received", "completed_orders": "received", "executions": "error"})
+    service = TradingService(Settings(env="test"))
+    service._client = SimpleNamespace(managed_accounts=accounts, refresh_submission_observations=refresh,
+                                       _session_generation=1, is_connected=lambda: True)
+    result = await service.observe_unresolved_submission("req-1", refresh=True)
+    assert result.orders[0].source == "completed_orders"
+    assert result.source_status["executions"] == "error"
+    assert "not proof of completeness" in result.notice
+    with pytest.raises(TradingValidationError, match="unresolved"):
+        journal.replay("order", request())
+
+
+async def test_observation_rejects_account_disappearing_during_read(journal_db):
+    journal.begin("order", request(), account="DU123")
+    calls = 0
+    async def accounts():
+        nonlocal calls
+        calls += 1
+        return ["DU123"] if calls == 1 else []
+    async def empty(): return []
+    service = TradingService(Settings(env="test"))
+    service._client = SimpleNamespace(managed_accounts=accounts, open_trades=empty, fills=empty,
+                                      _session_generation=1, is_connected=lambda: True)
+    with pytest.raises(TradingValidationError, match="account disappeared"):
+        await service.observe_unresolved_submission("req-1")

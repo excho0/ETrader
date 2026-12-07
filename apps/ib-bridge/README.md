@@ -131,6 +131,14 @@ reference and account are stored with the intent; older intents without an accou
 need manual verification. A missing cached match does not prove non-submission.
 Replacements keep their original order reference and are not matched by this tool.
 These observations cannot clear an intent or establish broker-history completeness.
+Pass `refresh=true` to request all visible open orders, completed orders and
+account-filtered executions from IBKR instead of using cached session records.
+Each source reports whether a response was received, timed out, failed or was not
+attempted. A response can still be incomplete: execution history is limited by the
+broker session and trade-log settings. A timeout or interruption disables further
+refresh requests on that connection to avoid confusing late singleton responses;
+reconnect before retrying. Cached inspection remains available. See
+[IBKR execution-history documentation](https://interactivebrokers.github.io/tws-api/executions_commissions.html).
 
 Live order creation is blocked by default even if the bridge is connected to a live broker session.
 Live order submission through the ordinary guardrail path is additionally blocked until

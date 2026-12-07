@@ -1933,14 +1933,14 @@ async def replace_order(
 @mcp.tool(
     name="trading_observe_unresolved_submission",
     title="Observe an unresolved submission",
-    description="Look for matching cached broker orders and fills; absence is not proof and this cannot clear the attempt.",
+    description="Look for matching broker orders and fills, optionally requesting fresh snapshots; absence is not proof and this cannot clear the attempt.",
     annotations=DIAGNOSTIC,
     structured_output=True,
 )
-async def observe_unresolved_submission(request_id: str) -> SubmissionBrokerObservation:
+async def observe_unresolved_submission(request_id: str, refresh: bool = False) -> SubmissionBrokerObservation:
     require_mcp_scopes(DIAGNOSTICS_SCOPE)
     async with current_trading_service() as service:
-        return await service.observe_unresolved_submission(request_id)
+        return await service.observe_unresolved_submission(request_id, refresh=refresh)
 
 
 @mcp.tool(

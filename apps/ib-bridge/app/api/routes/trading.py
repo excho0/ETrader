@@ -819,7 +819,8 @@ async def unresolved_submissions(
 @router.get("/broker/unresolved-submissions/{request_id}/observations", response_model=SubmissionBrokerObservation)
 async def observe_unresolved_submission(
     request_id: str,
+    refresh: bool = False,
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE)),
 ) -> SubmissionBrokerObservation:
-    return await trading_service.observe_unresolved_submission(request_id)
+    return await trading_service.observe_unresolved_submission(request_id, refresh=refresh)

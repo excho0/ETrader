@@ -3,7 +3,7 @@ import copy
 import logging
 import math
 from typing import Literal, TypedDict
-from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
+from ib_async import AccountValue, Contract, ContractDetails, ExecutionFilter, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
 from ib_async import PortfolioItem
 
 from app.core.config import Settings
@@ -40,6 +40,8 @@ class IBGatewayClient:
         self._connected_port: int | None = None
         self._connect_task: asyncio.Task[None] | None = None
         self._session_generation = 0
+        self._observation_poisoned_generation: int | None = None
+        self._observation_lock = asyncio.Lock()
 
     @property
     def ib(self) -> IB:
@@ -303,6 +305,36 @@ class IBGatewayClient:
     async def fills(self) -> list[Fill]:
         await self.ensure_connected()
         return list(self._ib.fills())
+
+    async def refresh_submission_observations(self, account: str):
+        """Request broker snapshots; a timed-out singleton cannot safely be reused on this connection."""
+        async with self._observation_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            if self._observation_poisoned_generation == generation:
+                raise TradingValidationError("Broker observation refresh timed out or was interrupted; reconnect before retrying")
+            status = {"open_orders": "not_attempted", "completed_orders": "not_attempted", "executions": "not_attempted"}
+            results = {"open_orders": [], "completed_orders": [], "executions": []}
+            requests = (
+                ("open_orders", lambda: self._ib.reqAllOpenOrdersAsync()),
+                ("completed_orders", lambda: self._ib.reqCompletedOrdersAsync(False)),
+                ("executions", lambda: self._ib.reqExecutionsAsync(ExecutionFilter(acctCode=account))),
+            )
+            for name, call in requests:
+                try:
+                    data = await asyncio.wait_for(call(), timeout=self._settings.ib_request_timeout_seconds)
+                    if data is None:
+                        raise ValueError("Broker returned no response")
+                    results[name] = list(data)
+                    status[name] = "received"
+                except asyncio.CancelledError:
+                    self._observation_poisoned_generation = generation
+                    raise
+                except Exception as exc:
+                    self._observation_poisoned_generation = generation
+                    status[name] = "timeout" if isinstance(exc, TimeoutError) else "error"
+                    break
+            return results, status
 
     async def account_pnl(self, *, account: str, model_code: str = "") -> PnL:
         await self.ensure_connected()
