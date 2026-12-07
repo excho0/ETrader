@@ -148,6 +148,11 @@ generic path. Quote availability and freshness depend on IBKR permissions and
 reported data mode; a quote does not imply risk or order-execution support.
 Option model, bid, ask and last Greeks are returned separately when IBKR has
 already supplied them; they may be absent even when a price is available.
+`POST /api/v1/trading/contracts/option-chains` and MCP
+`trading_discover_option_chains` return IBKR option-chain parameters for a
+qualified underlying. A reported strike and expiry do not guarantee that their
+combination exists; qualify the individual option before using it. Response
+limits do not limit the upstream broker response.
 
 Examples:
 
