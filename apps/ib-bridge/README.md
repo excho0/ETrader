@@ -509,3 +509,13 @@ limits or permission to trade. Availability depends on IBKR, venue and account
 subscriptions; this path has not been verified with a live broker subscription.
 See [IBKR spread contracts](https://interactivebrokers.github.io/tws-api/spread_contracts.html)
 and [market-data requests](https://interactivebrokers.github.io/tws-api/md_request.html).
+For inspection when combo history is unavailable, use
+`POST /api/v1/trading/contracts/combo-leg-history` or
+`trading_combo_leg_history` with the same input. Each leg is qualified and
+requested independently, with partial failures and bounded per-leg results.
+If the broker session changes, all collected bars are discarded. `complete`
+means each leg returned bars during the same session; it does not establish
+timestamp alignment, equal currency, data freshness, a combo price, or trading
+support. Do not add or subtract leg OHLC values as if they were observed combo
+trades. Availability must be verified per product and venue.
+

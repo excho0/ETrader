@@ -51,6 +51,7 @@ from app.models.trading import (
     ComboQuoteResponse,
     ComboHistoryRequest,
     ComboHistoryResponse,
+    ComboLegHistoryResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     GenericContractPnLRequest,
@@ -218,6 +219,19 @@ async def generic_contract_history(query: GenericHistoryRequest) -> GenericHisto
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_generic_history(query)
+
+
+@mcp.tool(
+    name="trading_combo_leg_history",
+    title="Read combination leg histories",
+    description="Read independent historical bars for explicit combo legs; results are not a synthesized combo price or execution quote.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def combo_leg_history(query: ComboHistoryRequest) -> ComboLegHistoryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_combo_leg_history(query)
 
 
 @mcp.tool(

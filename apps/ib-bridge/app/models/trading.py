@@ -620,6 +620,35 @@ class ComboHistoryResponse(BaseModel):
                    "Availability depends on contract, venue, entitlements and broker retention; not execution approval.")
 
 
+class ComboLegHistoryItem(BaseModel):
+    leg: ContractComboLeg
+    sec_type: str | None = None
+    symbol: str | None = None
+    currency: str | None = None
+    total_bars: int = 0
+    truncated: bool = False
+    bars: list[HistoricalBarResponse] = Field(default_factory=list)
+    error: str | None = None
+    broker_error_codes: list[int] = Field(default_factory=list)
+
+
+class ComboLegHistoryResponse(BaseModel):
+    symbol: str
+    currency: str
+    exchange: str
+    timeframe: str
+    duration: str
+    what_to_show: str
+    use_rth: bool
+    complete: bool
+    session_consistent: bool
+    legs: list[ComboLegHistoryItem]
+    data_mode: str = "unknown"
+    notice: str = ("Each leg is an independent broker history request, not a combo price or synchronized "
+                   "execution quote. Bar timestamps, currencies and data availability can differ. "
+                   "Results do not establish product risk, entitlement or execution support.")
+
+
 class GenericHistoryResponse(BaseModel):
     con_id: int
     sec_type: str
