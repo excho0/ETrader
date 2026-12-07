@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from typing import Protocol, TYPE_CHECKING
 
 from ib_async import Contract, Trade
@@ -50,6 +52,7 @@ class ProductAdapter(Protocol):
         binding: tuple[int, str],
         expected_con_id: int,
         broker_reference: str,
+        market_quote_times: tuple[datetime | None, datetime | None] | None = None,
     ) -> Trade: ...
 
     async def place_bracket_order(

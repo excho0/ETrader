@@ -152,7 +152,7 @@ class StubTradingService(TradingService):
     async def _capture_paper_order_binding(self) -> tuple[int, str]:
         return (1, "DU123")
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int, broker_reference: str) -> OrderSubmissionResponse:
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int, broker_reference: str, *, market_quote_times=None) -> OrderSubmissionResponse:
         return OrderSubmissionResponse(
             instrument_type=request.instrument_type,
             order_id="stub-1",
