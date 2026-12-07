@@ -220,3 +220,12 @@ legacy `canceled_order_ids` field lists requests, not broker confirmations.
 If a request fails partway through, some cancellations may already have been
 sent; inspect the broker directly. LIVE cancellation is blocked until a
 protective-order and emergency policy has been reviewed.
+
+A paper submission remains unresolved until a matching broker status callback
+is observed for every leg, with the expected account, contract and order
+reference in the same session. A callback acknowledges receipt; it does not
+prove a fill or a final order state. Timeout, disconnect, or partial leg
+acknowledgement leaves the durable intent unresolved and blocks subsequent
+submissions; inspect broker state before recovery. Replacement is blocked until
+modification acknowledgement and risk checks are implemented. Existing
+unresolved intents are not cleared by these observations.
