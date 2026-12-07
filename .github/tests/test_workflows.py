@@ -60,5 +60,11 @@ def test_issue_triage_is_idempotent_and_selects_milestone() -> None:
         await run(github, context, core); await run(github, context, core);
         if (!labels.includes('area:risk') || !labels.includes('area:security') || milestones[0] !== 2 ||
             assignees[0] !== 'owner' || comments.length !== 1) throw Error('triage failed');
+        context.payload.issue.title = 'בעיית סיכון ואבטחה בחוזים';
+        comments = [];
+        await run(github, context, core);
+        if (!labels.includes('area:risk') || !labels.includes('area:security') || !labels.includes('area:contracts'))
+          throw Error('Hebrew triage failed');
+        if (!comments[0]?.body.includes('רשימת בדיקה ראשונית')) throw Error('Hebrew checklist missing');
       })().catch(e => { console.error(e); process.exit(1); });
     """)
