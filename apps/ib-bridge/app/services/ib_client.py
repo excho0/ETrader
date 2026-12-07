@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import logging
 import math
 from typing import Literal, TypedDict
@@ -6,6 +7,7 @@ from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, P
 from ib_async import PortfolioItem
 
 from app.core.config import Settings
+from app.core.errors import TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import BrokerMarginPreviewRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.registry import get_product_adapter
@@ -37,6 +39,7 @@ class IBGatewayClient:
         self._connected_host: str | None = None
         self._connected_port: int | None = None
         self._connect_task: asyncio.Task[None] | None = None
+        self._session_generation = 0
 
     @property
     def ib(self) -> IB:
@@ -157,6 +160,7 @@ class IBGatewayClient:
                 self._connected_host = candidate["host"]
                 self._connected_mode = candidate["mode"]
                 self._connected_port = candidate["port"]
+                self._session_generation += 1
                 self._logger.info(
                     "Connected to IB target backend=%s mode=%s host=%s port=%s",
                     candidate["backend"],
@@ -240,6 +244,24 @@ class IBGatewayClient:
     async def managed_accounts(self) -> list[str]:
         await self.ensure_connected()
         return list(self._ib.managedAccounts())
+
+    def _paper_order_binding(self) -> tuple[int, str]:
+        account = self._settings.ib_paper_account
+        if (self._settings.ib_target_mode != "paper" or self._connected_mode != "paper"
+                or not self._ib.isConnected() or not account or self._settings.ib_read_only
+                or not self._settings.allow_paper_orders):
+            raise TradingValidationError("Paper order requires enabled submission, a writable paper target and explicit IB_PAPER_ACCOUNT")
+        if list(self._ib.managedAccounts()) != [account]:
+            raise TradingValidationError("Paper account does not match the sole account in the broker session")
+        return self._session_generation, account
+
+    def _place_bound_paper_order(self, contract: Contract, order: Order, binding: tuple[int, str]) -> Trade:
+        if self._paper_order_binding() != binding:
+            raise TradingValidationError("Broker session changed during order preparation")
+        if order.account and order.account != binding[1]:
+            raise TradingValidationError("Order account does not match the verified broker session")
+        order.account = binding[1]
+        return self._ib.placeOrder(contract, order)
 
     async def account_summary(self) -> list[AccountValue]:
         await self.ensure_connected()
@@ -625,6 +647,8 @@ class IBGatewayClient:
         stop_price: float | None,
         time_in_force: str,
     ) -> Trade:
+        await self.ensure_connected()
+        binding = self._paper_order_binding()
         return await get_product_adapter(instrument_type).place_order(
             self,
             InstrumentContractSpec(
@@ -640,6 +664,7 @@ class IBGatewayClient:
             limit_price=limit_price,
             stop_price=stop_price,
             time_in_force=time_in_force,
+            binding=binding,
         )
 
     async def place_bracket_order(
@@ -657,6 +682,8 @@ class IBGatewayClient:
         stop_loss_price: float,
         time_in_force: str,
     ) -> list[Trade]:
+        await self.ensure_connected()
+        binding = self._paper_order_binding()
         return await get_product_adapter(instrument_type).place_bracket_order(
             self,
             InstrumentContractSpec(
@@ -672,6 +699,7 @@ class IBGatewayClient:
             take_profit_price=take_profit_price,
             stop_loss_price=stop_loss_price,
             time_in_force=time_in_force,
+            binding=binding,
         )
 
     async def place_position_exit_oca(
@@ -687,6 +715,8 @@ class IBGatewayClient:
         stop_loss_price: float,
         time_in_force: str,
     ) -> tuple[str, Trade, Trade]:
+        await self.ensure_connected()
+        binding = self._paper_order_binding()
         return await get_product_adapter(instrument_type).place_position_exit_oca(
             self,
             InstrumentContractSpec(
@@ -700,6 +730,7 @@ class IBGatewayClient:
             take_profit_price=take_profit_price,
             stop_loss_price=stop_loss_price,
             time_in_force=time_in_force,
+            binding=binding,
         )
 
     async def cancel_order(self, *, order_id: int) -> Trade:
@@ -719,10 +750,13 @@ class IBGatewayClient:
         time_in_force: str | None,
     ) -> Trade:
         await self.ensure_connected()
+        binding = self._paper_order_binding()
         for trade in self._ib.openTrades():
             if trade.order.orderId != order_id:
                 continue
-            order = trade.order
+            if trade.order.account != binding[1]:
+                raise TradingValidationError("Open order account does not match the verified broker session")
+            order = copy.copy(trade.order)
             if quantity is not None:
                 order.totalQuantity = quantity
             if limit_price is not None:
@@ -731,7 +765,7 @@ class IBGatewayClient:
                 order.auxPrice = stop_price
             if time_in_force is not None:
                 order.tif = time_in_force
-            return self._ib.placeOrder(trade.contract, order)
+            return self._place_bound_paper_order(trade.contract, order, binding)
         raise ValueError(f"Unable to find open order_id={order_id}")
 
     async def request_market_data(self, contract: Contract, *, market_data_type: int) -> Ticker:

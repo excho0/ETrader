@@ -1,0 +1,120 @@
+from types import SimpleNamespace
+
+import pytest
+from ib_async import Contract, Order
+
+from app.core.config import Settings
+from app.core.errors import TradingValidationError
+from app.core.instrument_types import InstrumentType
+from app.services.ib_client import IBGatewayClient
+from app.services.products.forex import ForexProductAdapter
+from app.services.products.stocks import StockProductAdapter
+
+
+class FakeIB:
+    def __init__(self, accounts=("DU123",)):
+        self.accounts = list(accounts)
+        self.connected = True
+        self.sent = []
+        self.trades = []
+
+    def isConnected(self): return self.connected
+    def managedAccounts(self): return self.accounts
+    def openTrades(self): return self.trades
+    def placeOrder(self, contract, order):
+        self.sent.append((contract, order))
+        return SimpleNamespace(contract=contract, order=order)
+
+
+def make_client(**overrides):
+    settings = dict(env="test", ib_target_mode="paper", ib_paper_account="DU123", ib_read_only=False, allow_paper_orders=True)
+    settings.update(overrides)
+    client = IBGatewayClient(Settings(**settings))
+    client._ib = FakeIB()
+    client._connected_mode = "paper"
+    client._session_generation = 1
+    return client
+
+
+def test_requires_connected_explicit_single_account():
+    client = make_client()
+    binding = client._paper_order_binding()
+    for accounts in ([], ["DU999"], ["DU123", "DU999"]):
+        client._ib.accounts = accounts
+        with pytest.raises(TradingValidationError):
+            client._place_bound_paper_order(Contract(), Order(), binding)
+    client._ib.accounts = ["DU123"]
+    client._ib.connected = False
+    with pytest.raises(TradingValidationError):
+        client._place_bound_paper_order(Contract(), Order(), binding)
+    assert client._ib.sent == []
+
+
+def test_reconnect_and_wrong_account_fail_before_submission():
+    client = make_client()
+    binding = client._paper_order_binding()
+    client._session_generation += 1
+    with pytest.raises(TradingValidationError):
+        client._place_bound_paper_order(Contract(), Order(), binding)
+    binding = client._paper_order_binding()
+    with pytest.raises(TradingValidationError):
+        client._place_bound_paper_order(Contract(), Order(account="DU999"), binding)
+    assert client._ib.sent == []
+
+
+@pytest.mark.parametrize("settings", [dict(ib_paper_account=None), dict(ib_target_mode="auto"), dict(ib_target_mode="live"),
+                                      dict(ib_read_only=True), dict(allow_paper_orders=False)])
+def test_unsupported_settings_fail_closed(settings):
+    with pytest.raises(TradingValidationError):
+        make_client(**settings)._paper_order_binding()
+
+
+async def test_reconnect_during_contract_qualification_is_blocked(monkeypatch):
+    client = make_client()
+    async def qualification(adapter, bound_client, spec):
+        bound_client._session_generation += 1
+        return Contract(conId=1, secType="STK", symbol="AAPL")
+    monkeypatch.setattr(StockProductAdapter, "qualify_contract", qualification)
+    with pytest.raises(TradingValidationError):
+        await client.place_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
+                                 exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
+                                 limit_price=1, stop_price=None, time_in_force="DAY")
+    assert client._ib.sent == []
+
+
+@pytest.mark.parametrize("instrument,adapter", [(InstrumentType.STOCK, StockProductAdapter),
+                                                 (InstrumentType.FOREX, ForexProductAdapter)])
+async def test_order_bound_to_exact_account(monkeypatch, instrument, adapter):
+    client = make_client()
+    async def qualification(adapter, bound_client, spec):
+        return Contract(conId=1, secType="STK", symbol="AAPL")
+    monkeypatch.setattr(adapter, "qualify_contract", qualification)
+    await client.place_order(instrument_type=instrument, symbol="AAPL", action="BUY", quantity=1,
+                             exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
+                             limit_price=1, stop_price=None, time_in_force="DAY")
+    assert len(client._ib.sent) == 1 and client._ib.sent[0][1].account == "DU123"
+
+
+async def test_replace_rejects_different_account_without_mutating_cached_order():
+    client = make_client()
+    order = Order(orderId=42, account="DU999", totalQuantity=1)
+    client._ib.trades = [SimpleNamespace(order=order, contract=Contract(conId=1))]
+    with pytest.raises(TradingValidationError):
+        await client.replace_order(order_id=42, quantity=2, limit_price=None, stop_price=None, time_in_force=None)
+    assert order.totalQuantity == 1 and client._ib.sent == []
+
+
+async def test_bracket_and_oca_bind_every_leg(monkeypatch):
+    client = make_client()
+    client._ib.bracketOrder = lambda **kwargs: [Order(), Order(), Order()]
+    async def qualification(adapter, bound_client, spec):
+        return Contract(conId=1, secType="STK", symbol="AAPL")
+    monkeypatch.setattr(StockProductAdapter, "qualify_contract", qualification)
+    await client.place_bracket_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
+        exchange="SMART", currency="USD", primary_exchange=None, entry_limit_price=1, take_profit_price=2,
+        stop_loss_price=0.5, time_in_force="DAY")
+    await client.place_position_exit_oca(instrument_type=InstrumentType.STOCK, symbol="AAPL", quantity=1,
+        exchange="SMART", currency="USD", primary_exchange=None, take_profit_price=2, stop_loss_price=0.5,
+        time_in_force="DAY")
+    assert len(client._ib.sent) == 5
+    assert all(order.account == "DU123" for _, order in client._ib.sent)
