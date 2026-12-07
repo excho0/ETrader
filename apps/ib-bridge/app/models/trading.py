@@ -133,6 +133,7 @@ class QualifiedStockContractResponse(InstrumentTypeAwareModel):
 class MarketQuoteResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
     exchange: str
     currency: str
     data_mode: str
@@ -147,6 +148,7 @@ class MarketQuoteResponse(InstrumentTypeAwareModel):
 class MarketSnapshotResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
     exchange: str
     currency: str
     primary_exchange: str | None = None
@@ -323,6 +325,7 @@ class AccountRiskSnapshotResponse(BaseModel):
 class SymbolExposureResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
     exchange: str
     currency: str
     primary_exchange: str | None = None
@@ -340,6 +343,7 @@ class SymbolExposureResponse(InstrumentTypeAwareModel):
 class SymbolConflictResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
     conflict_detected: bool
     severity: str
     reasons: list[str] = []
@@ -414,6 +418,7 @@ class PolicyProfileResponse(BaseModel):
 class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
     action: str
     quantity: float
     order_type: str

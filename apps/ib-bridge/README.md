@@ -106,6 +106,9 @@ binds each order to that account, and rejects a changed session before submissio
 This checks configured target and session identity; a port alone does not prove
 the account is simulated, so verify the account in IBKR too. This does not make
 concurrent risk decisions atomic or make partial multi-leg submissions recoverable.
+For paper submissions the resolved contract ID must agree across the position,
+conflict, available quote and final order qualification. Reductions also recheck
+the position direction and remaining quantity before submission.
 
 Live order creation is blocked by default even if the bridge is connected to a live broker session.
 Live order submission through the ordinary guardrail path is additionally blocked until

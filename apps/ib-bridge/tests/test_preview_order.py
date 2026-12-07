@@ -28,6 +28,7 @@ class StubTradingService(TradingService):
         return MarketSnapshotResponse(
             instrument_type=spec.instrument_type,
             symbol=spec.symbol,
+            con_id=123,
             exchange=spec.exchange,
             currency=spec.currency,
             primary_exchange=spec.primary_exchange,
@@ -83,6 +84,7 @@ class StubTradingService(TradingService):
     ) -> SymbolExposureResponse:
         return SymbolExposureResponse(
             symbol=symbol,
+            con_id=123,
             exchange=exchange,
             currency=currency,
             primary_exchange=primary_exchange,
@@ -109,6 +111,7 @@ class StubTradingService(TradingService):
     ) -> SymbolConflictResponse:
         return SymbolConflictResponse(
             symbol=symbol,
+            con_id=123,
             conflict_detected=False,
             severity="ok",
             reasons=[],
@@ -138,7 +141,7 @@ class StubTradingService(TradingService):
     async def _capture_paper_order_binding(self) -> tuple[int, str]:
         return (1, "DU123")
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str]) -> OrderSubmissionResponse:
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int) -> OrderSubmissionResponse:
         return OrderSubmissionResponse(
             instrument_type=request.instrument_type,
             order_id="stub-1",
@@ -228,6 +231,56 @@ async def test_guardrails_require_approval_for_large_paper_order() -> None:
     assert guardrails.allowed is True
     assert guardrails.policy_decision == "allowed_with_approval"
     assert guardrails.approval_required is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position,open_buys,quantity,allowed", [(-10, 2, 8, True), (-10, 2, 9, False),
+                                                                  (0, 0, 1, False), (5, 0, 1, False)])
+async def test_short_reduction_never_flips_position(position, open_buys, quantity, allowed) -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    original = service.get_symbol_exposure
+    async def exposure(**kwargs):
+        result = await original(**kwargs)
+        result.current_position = position
+        result.open_buy_quantity = open_buys
+        return result
+    service.get_symbol_exposure = exposure
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=quantity, position_intent="reduce",
+                            order_type="LMT", limit_price=100))
+    assert result.allowed is allowed
+
+
+@pytest.mark.asyncio
+async def test_guardrails_reject_conflict_check_from_different_contract() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    original = service.get_order_conflicts
+    async def conflicts(**kwargs):
+        result = await original(**kwargs)
+        result.con_id = 999
+        return result
+    service.get_order_conflicts = conflicts
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100),
+        expected_account="DU123")
+    assert not result.allowed
+    assert any("Order conflict check contract does not match" in blocker for blocker in result.blockers)
+
+
+@pytest.mark.asyncio
+async def test_guardrails_reject_quote_from_different_contract() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    original = service.get_instrument_snapshot
+    async def snapshot(spec):
+        result = await original(spec)
+        result.con_id = 999
+        return result
+    service.get_instrument_snapshot = snapshot
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100),
+        expected_account="DU123")
+    assert not result.allowed
+    assert any("Market quote contract does not match" in blocker for blocker in result.blockers)
 
 
 @pytest.mark.asyncio
