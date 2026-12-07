@@ -26,5 +26,7 @@ jobs:
         run: uv run ruff check .
       - name: Test
         run: uv run python -m pytest -q
+      - name: Test repository automation
+        run: uv run python -m pytest -q ../../.github/tests
       - name: Build container
         run: docker build -t etrader-bridge-ci .

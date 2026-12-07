@@ -1,5 +1,5 @@
 import pytest
-from ib_async import Contract, ContractDetails, Ticker
+from ib_async import Contract, ContractDetails, OptionComputation, Ticker
 
 from app.core.config import Settings
 from app.models.trading import GenericContractQuoteRequest
@@ -19,6 +19,7 @@ async def test_generic_quote_falls_back_to_delayed_and_preserves_product():
         ticker.marketDataType = market_data_type
         if market_data_type == 3:
             ticker.bid, ticker.ask, ticker.last = 4.5, 4.7, 4.6
+            ticker.modelGreeks = OptionComputation(tickAttrib=0, impliedVol=0.25, delta=0.4, vega=-2)
         return ticker
     client.discover_contracts = discover
     client.request_market_data = data
@@ -28,6 +29,8 @@ async def test_generic_quote_falls_back_to_delayed_and_preserves_product():
     assert requested == [1, 3]
     assert result.sec_type == "OPT" and result.data_mode == "delayed"
     assert result.bid == 4.5 and result.ask == 4.7
+    assert result.model_greeks.delta == 0.4 and result.model_greeks.implied_volatility == 0.25
+    assert result.model_greeks.vega is None
 
 
 @pytest.mark.asyncio

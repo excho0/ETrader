@@ -122,6 +122,17 @@ class GenericContractQuoteRequest(BaseModel):
     exchange: str = Field(min_length=1, max_length=64)
 
 
+class OptionGreeks(BaseModel):
+    implied_volatility: float | None = None
+    delta: float | None = None
+    gamma: float | None = None
+    vega: float | None = None
+    theta: float | None = None
+    option_price: float | None = None
+    underlying_price: float | None = None
+    present_value_dividends: float | None = None
+
+
 class GenericContractQuoteResponse(BaseModel):
     con_id: int
     sec_type: str
@@ -133,8 +144,45 @@ class GenericContractQuoteResponse(BaseModel):
     ask: float | None = None
     last: float | None = None
     close: float | None = None
+    quote_time: str | None = None
+    model_greeks: OptionGreeks | None = None
+    bid_greeks: OptionGreeks | None = None
+    ask_greeks: OptionGreeks | None = None
+    last_greeks: OptionGreeks | None = None
     quote_available: bool
     notice: str = "A market-data quote does not indicate execution or risk support."
+
+
+class OptionChainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    underlying_con_id: int = Field(gt=0)
+    underlying_exchange: str = Field(min_length=1, max_length=64)
+    futures_options_exchange: str = Field(default="", max_length=64)
+    max_chains: int = Field(default=25, ge=1, le=100)
+    max_expirations: int = Field(default=100, ge=1, le=500)
+    max_strikes: int = Field(default=250, ge=1, le=1000)
+
+
+class OptionChainItem(BaseModel):
+    exchange: str
+    underlying_con_id: int
+    trading_class: str
+    multiplier: str
+    expirations: list[str]
+    strikes: list[float]
+    total_expirations: int
+    total_strikes: int
+    truncated: bool
+
+
+class OptionChainsResponse(BaseModel):
+    underlying_con_id: int
+    underlying_symbol: str
+    underlying_sec_type: str
+    chains: list[OptionChainItem]
+    total_chains: int
+    truncated: bool
+    notice: str = "Expirations and strikes are broker-provided sets, not a guarantee that every combination exists or is tradable."
 
 
 class SupportedInstrumentTypesResponse(BaseModel):
@@ -278,6 +326,33 @@ class HistoricalBarResponse(BaseModel):
     volume: float | None = None
     average: float | None = None
     bar_count: int | None = None
+
+
+class GenericHistoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    contract: ContractDiscoveryRequest
+    timeframe: str = Field(default="1 day", min_length=1, max_length=32)
+    duration: str = Field(default="1 M", min_length=1, max_length=32)
+    what_to_show: str = Field(default="TRADES", min_length=1, max_length=32)
+    use_rth: bool = True
+    max_bars: int = Field(default=500, ge=1, le=5000)
+
+
+class GenericHistoryResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    timeframe: str
+    duration: str
+    what_to_show: str
+    use_rth: bool
+    total_bars: int
+    truncated: bool
+    bars: list[HistoricalBarResponse]
+    data_mode: str = "unknown"
+    notice: str = "Historical data availability and permissions depend on IBKR and the product."
 
 
 class HistoricalBarsResponse(InstrumentTypeAwareModel):

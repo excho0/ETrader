@@ -51,6 +51,12 @@ from app.models.trading import (
     DiscoveredContract,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    OptionGreeks,
+    OptionChainRequest,
+    OptionChainItem,
+    OptionChainsResponse,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -298,12 +304,66 @@ class TradingService:
         def price(value: object) -> float | None:
             number = self._normalize_optional_float(value)
             return None if number == -1 else number
+        def greeks(value: object) -> OptionGreeks | None:
+            if value is None:
+                return None
+            def field(name: str, sentinel: int) -> float | None:
+                number = self._normalize_optional_float(getattr(value, name, None))
+                return None if number == sentinel else number
+            return OptionGreeks(
+                implied_volatility=field("impliedVol", -1), delta=field("delta", -2),
+                gamma=field("gamma", -2), vega=field("vega", -2), theta=field("theta", -2),
+                option_price=field("optPrice", -1), underlying_price=field("undPrice", -1),
+                present_value_dividends=field("pvDividend", -1),
+            )
         bid, ask, last, close = (price(getattr(ticker, field, None)) for field in ("bid", "ask", "last", "close"))
+        quote_time = getattr(ticker, "time", None)
         return GenericContractQuoteResponse(
             con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
             currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
             bid=bid, ask=ask, last=last, close=close,
+            quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
+            model_greeks=greeks(getattr(ticker, "modelGreeks", None)),
+            bid_greeks=greeks(getattr(ticker, "bidGreeks", None)),
+            ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
+            last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
             quote_available=any(value is not None for value in (bid, ask, last, close)),
+        )
+
+    async def get_option_chains(self, query: OptionChainRequest) -> OptionChainsResponse:
+        try:
+            async with self._request_lock:
+                underlying, chains = await self._client.option_chains(query)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        items = []
+        for chain in chains[:query.max_chains]:
+            expirations = sorted(set(chain.expirations))
+            strikes = sorted({float(value) for value in chain.strikes if math.isfinite(float(value))})
+            items.append(OptionChainItem(
+                exchange=chain.exchange, underlying_con_id=chain.underlyingConId,
+                trading_class=chain.tradingClass, multiplier=chain.multiplier,
+                expirations=expirations[:query.max_expirations], strikes=strikes[:query.max_strikes],
+                total_expirations=len(expirations), total_strikes=len(strikes),
+                truncated=len(expirations) > query.max_expirations or len(strikes) > query.max_strikes,
+            ))
+        return OptionChainsResponse(underlying_con_id=underlying.conId, underlying_symbol=underlying.symbol,
+            underlying_sec_type=underlying.secType, chains=items, total_chains=len(chains),
+            truncated=len(chains) > query.max_chains or any(item.truncated for item in items))
+
+    async def get_generic_history(self, query: GenericHistoryRequest) -> GenericHistoryResponse:
+        try:
+            async with self._request_lock:
+                contract, bars = await self._client.generic_contract_history(query)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        selected = bars[-query.max_bars:]
+        return GenericHistoryResponse(
+            con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
+            currency=contract.currency, exchange=contract.exchange, timeframe=query.timeframe,
+            duration=query.duration, what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+            total_bars=len(bars), truncated=len(bars) > len(selected),
+            bars=[self._normalize_historical_bar(bar) for bar in selected],
         )
 
     async def startup(self) -> None:

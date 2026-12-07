@@ -7,7 +7,7 @@ from ib_async import PortfolioItem
 
 from app.core.config import Settings
 from app.core.instrument_types import InstrumentType
-from app.models.trading import ContractDiscoveryRequest, InstrumentContractSpec
+from app.models.trading import ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.registry import get_product_adapter
 from ib_async import ComboLeg
 
@@ -411,6 +411,39 @@ class IBGatewayClient:
         if not has_quote(ticker):
             ticker = await self.request_market_data(contract, market_data_type=3)
         return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
+
+    async def option_chains(self, query: OptionChainRequest):
+        details = await self.discover_contracts(ContractDiscoveryRequest(
+            con_id=query.underlying_con_id, exchange=query.underlying_exchange))
+        contracts = [item.contract for item in details if item.contract is not None
+                     and item.contract.conId == query.underlying_con_id]
+        if len(contracts) != 1:
+            raise ValueError("Underlying ID did not resolve to exactly one broker contract")
+        underlying = contracts[0]
+        if underlying.secType == "FUT" and not query.futures_options_exchange:
+            raise ValueError("Futures options require futures_options_exchange")
+        chains = await asyncio.wait_for(self._ib.reqSecDefOptParamsAsync(
+            underlying.symbol, query.futures_options_exchange.upper(),
+            underlying.secType, underlying.conId), timeout=self._settings.ib_request_timeout_seconds)
+        return underlying, list(chains)
+
+    async def generic_contract_history(self, query: GenericHistoryRequest):
+        details = await self.discover_contracts(query.contract)
+        contracts = [item.contract for item in details if item.contract is not None]
+        if len(contracts) != 1:
+            raise ValueError("Historical request must resolve to exactly one broker contract")
+        contract = contracts[0]
+        if contract.secType == "BAG":
+            raise ValueError("Generic history does not yet support combination contracts")
+        if query.contract.sec_type and contract.secType != query.contract.sec_type.upper():
+            raise ValueError("Resolved contract security type does not match the requested type")
+        if contract.secType == "CONTFUT" and query.contract.sec_type.upper() != "CONTFUT":
+            raise ValueError("Continuous futures history requires explicit CONTFUT security type")
+        bars = await self.request_historical_bars(
+            contract, symbol=contract.symbol, timeframe=query.timeframe, duration=query.duration,
+            what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+        )
+        return contract, bars
 
     async def request_historical_bars(
         self,
