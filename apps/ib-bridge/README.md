@@ -186,6 +186,13 @@ The command exits 1 for blockers and 2 if Docker inspection fails. A clean repor
 does not establish firewall coverage, credential strength, broker account mode,
 order safety, or readiness for live trading. This command does not change settings.
 
+The configured bridge log handlers suppress routine broker payloads, redact
+broker and trading diagnostics, and omit access-log URLs and client addresses.
+Known numeric IBKR error codes remain visible when available. This limits detail
+in logs and does not sanitize other containers, third-party handlers or historical
+log files. The separate audit database can contain sensitive trading details and
+must have its own access and retention controls.
+
 The service uses a simplified scoped token model:
 
 - `AUTH_AGENT_TOKEN`
