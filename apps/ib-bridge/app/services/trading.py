@@ -2516,19 +2516,31 @@ class TradingService:
         if request.order_type == "MKT" and profile.block_delayed_market_orders and snapshot.data_mode != "live":
             blockers.append("Market orders are blocked when only delayed market data is available")
 
-        if request.order_type == "MKT" and snapshot.spread_bps is not None and snapshot.spread_bps > profile.max_market_spread_bps:
+        market_spread_bps = None
+        if request.order_type == "MKT":
+            bid, ask = snapshot.bid, snapshot.ask
+            if (bid is None or ask is None or not math.isfinite(bid) or not math.isfinite(ask)
+                    or bid <= 0 or ask <= 0 or bid > ask):
+                blockers.append("Market orders require a valid, uncrossed two-sided bid and ask")
+            else:
+                market_spread_bps = ((ask - bid) / (bid + (ask - bid) / 2)) * 10000
+                if not math.isfinite(market_spread_bps):
+                    market_spread_bps = None
+                    blockers.append("Market order spread cannot be calculated reliably")
+
+        if request.order_type == "MKT" and market_spread_bps is not None and market_spread_bps > profile.max_market_spread_bps:
             blockers.append(
-                f"Market order blocked because spread {snapshot.spread_bps:.1f} bps exceeds policy max_market_spread_bps={profile.max_market_spread_bps:.1f}"
+                f"Market order blocked because spread {market_spread_bps:.1f} bps exceeds policy max_market_spread_bps={profile.max_market_spread_bps:.1f}"
             )
 
         if (
             request.order_type == "MKT"
             and profile.require_limit_for_wide_spread
-            and snapshot.spread_bps is not None
-            and snapshot.spread_bps > profile.wide_spread_bps
+            and market_spread_bps is not None
+            and market_spread_bps > profile.wide_spread_bps
         ):
             blockers.append(
-                f"Market order blocked because spread {snapshot.spread_bps:.1f} bps exceeds policy wide_spread_bps={profile.wide_spread_bps:.1f}; use a limit order"
+                f"Market order blocked because spread {market_spread_bps:.1f} bps exceeds policy wide_spread_bps={profile.wide_spread_bps:.1f}; use a limit order"
             )
 
         if request.approval_mode == "force_approval":

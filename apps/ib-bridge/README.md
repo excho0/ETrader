@@ -317,3 +317,8 @@ acknowledgement leaves the durable intent unresolved and blocks subsequent
 submissions; inspect broker state before recovery. Replacement is blocked until
 modification acknowledgement and risk checks are implemented. Existing
 unresolved intents are not cleared by these observations.
+
+Paper market-order risk checks require a valid, positive, uncrossed bid and ask
+and compute the spread from those prices even if a prior close is available.
+This check does not establish per-side quote freshness or bound the eventual
+execution price; live execution remains blocked pending stronger controls.
