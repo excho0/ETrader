@@ -273,3 +273,9 @@ currency. Conflicting duplicate fields or exchange rates are unavailable rather
 than guessed. The unique NetLiquidation currency is used when IBKR does not
 provide an explicit base currency; this inference and account-summary freshness
 require broker validation before LIVE use.
+
+
+Paper market-order risk checks require a valid, positive, uncrossed bid and ask
+and compute the spread from those prices even if a prior close is available.
+This check does not establish per-side quote freshness or bound the eventual
+execution price; live execution remains blocked pending stronger controls.
