@@ -20,6 +20,15 @@ from app.models.trading import (
 from app.services.trading import TradingService
 
 
+@pytest.fixture(autouse=True)
+def journal_database(tmp_path):
+    from app.db import database, initialize_database
+    initialize_database(str(tmp_path / "journal.sqlite"))
+    yield
+    if not database.is_closed():
+        database.close()
+
+
 class StubTradingService(TradingService):
     async def get_instrument_snapshot(
         self,
@@ -444,7 +453,7 @@ async def test_position_exit_oca_requires_long_position() -> None:
                 symbol="AAPL",
                 quantity=1,
                 take_profit_price=102,
-                stop_loss_price=99,
+                stop_loss_price=99, client_request_id="oca-test",
             )
         )
 
@@ -455,7 +464,7 @@ async def test_live_oca_exit_is_blocked_even_if_live_submission_enabled() -> Non
                                           allow_live_orders=True, ib_read_only=False))
     with pytest.raises(TradingValidationError, match="OCA submission requires an explicit paper target"):
         await service.submit_position_exit_oca(PositionExitOcaRequest(
-            symbol="AAPL", quantity=1, take_profit_price=102, stop_loss_price=99))
+            symbol="AAPL", quantity=1, take_profit_price=102, stop_loss_price=99, client_request_id="oca-live"))
 
 
 @pytest.mark.asyncio
@@ -464,7 +473,7 @@ async def test_replace_order_respects_disabled_and_read_only_settings() -> None:
                      Settings(env="test", allow_paper_orders=True, ib_read_only=True)):
         service = StubTradingService(settings)
         with pytest.raises(TradingValidationError, match="replacement is blocked"):
-            await service.replace_order(OrderReplaceRequest(order_id="1", quantity=2))
+            await service.replace_order(OrderReplaceRequest(order_id="1", quantity=2, client_request_id="replace-test"))
 
 
 @pytest.mark.asyncio
@@ -486,7 +495,7 @@ async def test_submit_order_blocks_live_when_live_orders_disabled() -> None:
                 action="BUY",
                 quantity=1,
                 order_type="LMT",
-                limit_price=100,
+                limit_price=100, client_request_id="live-test",
             )
         )
 
