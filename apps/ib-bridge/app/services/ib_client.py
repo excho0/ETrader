@@ -387,7 +387,7 @@ class IBGatewayClient:
             self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
         ))
 
-    async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
+    async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str, str | None]:
         details = await self.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
         contracts = [item.contract for item in details if item.contract is not None and item.contract.conId == con_id]
         if len(contracts) != 1:
@@ -402,9 +402,15 @@ class IBGatewayClient:
                        for v in (ticker.bid, ticker.ask, ticker.last, ticker.close))
 
         ticker = await self.request_market_data(contract, market_data_type=1)
+        errors = list(getattr(ticker, "_etrader_market_data_errors", []))
         if not has_quote(ticker):
             ticker = await self.request_market_data(contract, market_data_type=3)
-        return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
+            errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
+        if has_quote(ticker):
+            return contract, ticker, self.ticker_data_mode(ticker), None
+        note = (f"IB market data error {errors[-1][0]}: {errors[-1][1]}" if errors
+                else "IB did not return a usable live or delayed quote before timeout")
+        return contract, ticker, "unavailable", note
 
     async def request_historical_bars(
         self,

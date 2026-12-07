@@ -292,7 +292,7 @@ class TradingService:
     async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
         try:
             async with self._request_lock:
-                contract, ticker, data_mode = await self._client.generic_contract_quote(
+                contract, ticker, data_mode, availability_note = await self._client.generic_contract_quote(
                     con_id=query.con_id, exchange=query.exchange)
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
@@ -323,6 +323,7 @@ class TradingService:
             ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
             last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
             quote_available=any(value is not None for value in (bid, ask, last, close)),
+            availability_note=availability_note,
         )
 
     async def startup(self) -> None:
