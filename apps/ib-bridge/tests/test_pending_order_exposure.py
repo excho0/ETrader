@@ -19,7 +19,9 @@ async def exposure_for(*, positions=None, orders=None):
     async def qualify(_): return Contract(conId=123, symbol='ABC')
     async def positions_fn(): return positions or []
     async def trades(): return orders or []
-    service._client = SimpleNamespace(managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, risk_open_trades=trades, _session_generation=1, is_connected=lambda: True)
+    async def summary(): return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="USD", value="10000")]
+    async def portfolio(): return []
+    service._client = SimpleNamespace(account_summary=summary, portfolio=portfolio, managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, risk_open_trades=trades, _session_generation=1, is_connected=lambda: True)
     return await service.get_symbol_exposure(symbol='ABC', exchange='SMART', currency='USD', primary_exchange=None)
 
 
@@ -54,3 +56,18 @@ async def test_order_price_fields_ignore_sentinels_and_other_contracts():
     result = await exposure_for(orders=[high, unknown, unrelated])
     assert result.highest_known_open_order_price == 1000
     assert result.open_orders_without_known_price == 1
+
+
+async def test_other_contract_orders_are_reported_and_other_accounts_ignored():
+    other = open_order(total=2, remaining=0)
+    other.contract = Contract(conId=999, secType='STK', currency='USD')
+    other.order.lmtPrice = 100
+    foreign = open_order(total=100, remaining=0)
+    foreign.contract = Contract(conId=998, secType='STK', currency='USD')
+    foreign.order.account = 'DU999'
+    foreign.order.lmtPrice = 1000
+    result = await exposure_for(orders=[other, foreign])
+    assert result.other_open_order_count == 1
+    assert result.other_open_orders_unvalued == 0
+    assert result.other_open_order_base_currency == 'USD'
+    assert result.other_open_order_estimated_base_notional == 200
