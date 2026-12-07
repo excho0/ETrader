@@ -35,12 +35,14 @@ def _replay_or_check(request_id: str, fingerprint: str) -> OrderSubmissionRespon
     if prior is not None:
         if prior.fingerprint != fingerprint:
             raise TradingValidationError("client_request_id was already used for a different request")
+        if prior.state == "not_sent":
+            raise TradingValidationError("This request was rejected before submission; use a new client_request_id")
         if prior.state != "completed" or not prior.response_json:
             raise TradingValidationError("A broker submission outcome is unresolved; reconcile broker state before retrying")
         return OrderSubmissionResponse.model_validate_json(prior.response_json).model_copy(update={"idempotent_replay": True})
     if IdempotencyRecord.get_or_none(IdempotencyRecord.client_request_id == request_id):
         raise TradingValidationError("Legacy request ID has no verifiable request fingerprint; use broker reconciliation")
-    if SubmissionIntent.select().where(SubmissionIntent.state != "completed").exists():
+    if SubmissionIntent.select().where(SubmissionIntent.state.not_in(("completed", "not_sent"))).exists():
         raise TradingValidationError("A broker submission outcome is unresolved; reconcile broker state before another submission")
     return None
 
@@ -76,8 +78,20 @@ def complete(operation: str, request: BaseModel, response: OrderSubmissionRespon
             raise TradingValidationError("Submission journal changed unexpectedly; broker reconciliation required")
 
 
+def record_pre_send_quote_rejection(operation: str, request: BaseModel, *, account: str) -> None:
+    """Called only for the single-order synchronous quote guard before placeOrder."""
+    request_id, fingerprint = _identity(operation, request)
+    with database.atomic("IMMEDIATE"):
+        count = (SubmissionIntent.update(state="not_sent", response_json='{"reason":"quote_rejected_before_send"}')
+                 .where((SubmissionIntent.request_id == request_id) & (SubmissionIntent.fingerprint == fingerprint)
+                        & (SubmissionIntent.operation == operation) & (SubmissionIntent.account == account)
+                        & (SubmissionIntent.state == "pending")).execute())
+        if count != 1:
+            raise TradingValidationError("Submission journal changed unexpectedly; broker reconciliation required")
+
+
 def unresolved() -> UnresolvedSubmissionIntentsResponse:
-    rows = SubmissionIntent.select().where(SubmissionIntent.state != "completed").order_by(SubmissionIntent.created_at).limit(100)
+    rows = SubmissionIntent.select().where(SubmissionIntent.state.not_in(("completed", "not_sent"))).order_by(SubmissionIntent.created_at).limit(100)
     return UnresolvedSubmissionIntentsResponse(intents=[UnresolvedSubmissionIntent(
         request_id=row.request_id, operation=row.operation, account=row.account, created_at=row.created_at.isoformat(),
         request=json.loads(row.request_json), broker_reference=row.broker_reference) for row in rows])

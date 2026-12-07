@@ -66,3 +66,16 @@ def test_fresh_market_and_limit_orders_reach_fake_broker():
     broker._place_bound_paper_order(Contract(conId=10), Order(orderType='MKT'), (1, 'DU123'), market_quote_times=(now, now))
     broker._place_bound_paper_order(Contract(conId=10), Order(orderType='LMT'), (1, 'DU123'))
     assert len(broker._ib.sent) == 2
+
+
+def test_exception_from_entered_broker_call_is_not_treated_as_provably_unsent():
+    from ib_async import Order
+    from app.core.errors import PreSendQuoteRejected
+    broker = client()
+    def broker_failure(*_):
+        raise PreSendQuoteRejected('unexpected broker error')
+    broker._ib.placeOrder = broker_failure
+    now = datetime.now(UTC)
+    with pytest.raises(TradingValidationError, match='outcome is uncertain') as exc:
+        broker._place_bound_paper_order(Contract(conId=10), Order(orderType='MKT'), (1, 'DU123'), market_quote_times=(now, now))
+    assert not isinstance(exc.value, PreSendQuoteRejected)
