@@ -101,9 +101,11 @@ MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 
 Paper order creation and replacement require an explicit `IB_PAPER_ACCOUNT` that
 matches the sole managed account in the connected paper-target session. The
-bridge binds each order to that account and rejects a changed session before
-submission. This checks configured target and session identity; a port alone
-does not prove the account is simulated, so verify the account in IBKR too.
+bridge captures that session before order risk evaluation or OCA position checks,
+binds each order to that account, and rejects a changed session before submission.
+This checks configured target and session identity; a port alone does not prove
+the account is simulated, so verify the account in IBKR too. This does not make
+concurrent risk decisions atomic or make partial multi-leg submissions recoverable.
 
 Live order creation is blocked by default even if the bridge is connected to a live broker session.
 Live order submission through the ordinary guardrail path is additionally blocked until

@@ -135,7 +135,10 @@ class StubTradingService(TradingService):
             policy_mode="paper",
         )
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
+    async def _capture_paper_order_binding(self) -> tuple[int, str]:
+        return (1, "DU123")
+
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str]) -> OrderSubmissionResponse:
         return OrderSubmissionResponse(
             instrument_type=request.instrument_type,
             order_id="stub-1",
@@ -225,6 +228,17 @@ async def test_guardrails_require_approval_for_large_paper_order() -> None:
     assert guardrails.allowed is True
     assert guardrails.policy_decision == "allowed_with_approval"
     assert guardrails.approval_required is True
+
+
+@pytest.mark.asyncio
+async def test_guardrails_reject_mismatched_risk_account() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100),
+        expected_account="DU999",
+    )
+    assert not result.allowed
+    assert any("Risk account does not match" in blocker for blocker in result.blockers)
 
 
 @pytest.mark.asyncio
