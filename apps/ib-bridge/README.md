@@ -348,3 +348,10 @@ zero or unavailable remaining quantity are conservatively counted at their full
 size. The gross check includes visible same-contract orders at the reference
 price; it does not cover all pending orders, external clients, execution-price
 changes or actual daily turnover. LIVE remains blocked pending reconciliation.
+
+Account risk and percentage sizing require one identifiable account and an
+unambiguous base currency; monetary fields are read only from that account and
+currency. Conflicting duplicate fields or exchange rates are unavailable rather
+than guessed. The unique NetLiquidation currency is used when IBKR does not
+provide an explicit base currency; this inference and account-summary freshness
+require broker validation before LIVE use.
