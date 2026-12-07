@@ -1,10 +1,12 @@
 import pytest
+from types import SimpleNamespace
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import (
     AccountRiskSnapshotResponse,
+    CashSizingRequest,
     ApprovalDecisionRequest,
     ApprovalMandateRequest,
     MarketSnapshotResponse,
@@ -222,6 +224,62 @@ async def test_guardrails_require_approval_for_large_paper_order() -> None:
     assert guardrails.allowed is True
     assert guardrails.policy_decision == "allowed_with_approval"
     assert guardrails.approval_required is True
+
+
+@pytest.mark.asyncio
+async def test_guardrails_convert_exposure_and_fail_closed_without_fx() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    original = service.get_account_risk_snapshot
+
+    async def account():
+        result = await original()
+        result.base_currency = "ILS"
+        return result
+
+    async def summary():
+        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="1000000"),
+                SimpleNamespace(account="All", tag="ExchangeRate", currency="USD", value="3.3")]
+
+    service.get_account_risk_snapshot = account
+    service._client.account_summary = summary
+    request = OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=10, order_type="LMT", limit_price=100)
+    guardrails = await service.get_execution_guardrails(request)
+    assert guardrails.concentration_after_trade_percent == pytest.approx(0.33)
+
+    async def missing_summary():
+        return []
+
+    service._client.account_summary = missing_summary
+    missing = await service.get_execution_guardrails(request)
+    assert not missing.allowed
+    assert missing.concentration_after_trade_percent is None
+    assert any("exchange rate" in blocker for blocker in missing.blockers)
+
+
+@pytest.mark.asyncio
+async def test_live_guardrails_block_unimplemented_daily_limit() -> None:
+    service = StubTradingService(Settings(env="test", ib_target_mode="live", allow_paper_orders=True,
+                                          allow_live_orders=True, ib_read_only=False))
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100)
+    )
+    assert not result.allowed
+    assert any("daily exposure accounting" in blocker for blocker in result.blockers)
+
+
+@pytest.mark.asyncio
+async def test_percentage_sizing_converts_base_currency() -> None:
+    service = StubTradingService(Settings(env="test"))
+
+    async def summary():
+        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="3300"),
+                SimpleNamespace(account="All", tag="ExchangeRate", currency="USD", value="3.3")]
+
+    service._client.account_summary = summary
+    result = await service.get_cash_sizing(CashSizingRequest(symbol="AAPL", currency="USD", reference_price=10,
+        budget_type="net_liquidation_percent", budget_value=10))
+    assert result.notional_budget == pytest.approx(100)
+    assert result.max_whole_shares == 10
 
 
 @pytest.mark.asyncio
