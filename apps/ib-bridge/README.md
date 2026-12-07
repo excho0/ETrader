@@ -322,3 +322,10 @@ Paper market-order risk checks require a valid, positive, uncrossed bid and ask
 and compute the spread from those prices even if a prior close is available.
 This check does not establish per-side quote freshness or bound the eventual
 execution price; live execution remains blocked pending stronger controls.
+
+Market orders require recent, independently received live bid and ask price
+updates; `RISK_QUOTE_MAX_AGE_SECONDS` defaults to 5 seconds (maximum 60).
+The check applies even if delayed market orders are otherwise enabled. Receipt
+times are local application observations, not exchange timestamps or guarantees
+of executable prices. Missing, stale, future or mismatched timestamps fail
+closed. These checks do not establish LIVE readiness.

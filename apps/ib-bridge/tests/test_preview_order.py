@@ -764,3 +764,29 @@ async def test_valid_narrow_market_has_no_two_sided_or_spread_blocker():
     service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
     guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT'))
     assert not any('two-sided' in blocker or 'spread' in blocker for blocker in guard.blockers)
+
+
+@pytest.mark.parametrize(('bid_offset', 'ask_offset', 'mode', 'expected'), [
+    (-1, -1, 'live', True),
+    (None, -1, 'live', False),
+    (-6, -1, 'live', False),
+    (-1, -6, 'live', False),
+    (1, -1, 'live', False),
+    (-1, -1, 'delayed', False),
+])
+async def test_market_order_requires_recent_independent_live_side_receipts(bid_offset, ask_offset, mode, expected):
+    from datetime import UTC, datetime, timedelta
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True,
+                                          ib_read_only=False, risk_block_delayed_market_orders=False))
+    original = service.get_instrument_snapshot
+    async def snapshot(spec):
+        result = await original(spec)
+        now = datetime.now(UTC)
+        result.bid_received_at = now + timedelta(seconds=bid_offset) if bid_offset is not None else None
+        result.ask_received_at = now + timedelta(seconds=ask_offset) if ask_offset is not None else None
+        result.data_mode = mode
+        return result
+    service.get_instrument_snapshot = snapshot
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT'))
+    freshness_blockers = [b for b in guard.blockers if 'receipt time' in b or 'independently timed' in b]
+    assert not freshness_blockers if expected else freshness_blockers
