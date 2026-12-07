@@ -355,11 +355,15 @@ class PortfolioRiskItem(InstrumentTypeAwareModel):
     average_cost: float
     estimated_mark_price: float | None = None
     estimated_notional: float | None = None
+    notional_base_currency: float | None = None
     concentration_percent: float | None = None
 
 
 class PortfolioRiskSnapshotResponse(BaseModel):
     account: str | None = None
+    base_currency: str | None = None
+    valuation_complete: bool = False
+    warnings: list[str] = []
     net_liquidation: float | None = None
     total_gross_notional: float | None = None
     largest_position_symbol: str | None = None

@@ -1714,26 +1714,47 @@ class TradingService:
         async with self._request_lock:
             positions = await self._client.positions()
             summary = await self._client.account_summary()
+            portfolio = await self._client.portfolio()
 
-        net_liquidation = self._summary_float(summary, "NetLiquidation", account=self._preferred_account(summary))
+        account = self._preferred_account(summary)
+        net_liquidation = self._summary_float(summary, "NetLiquidation", account=account)
+        base_currency = self._summary_value(summary, "RealCurrency", account="All", currency="BASE")
+        if base_currency == "BASE" or not base_currency:
+            base_currency = next((item.currency for item in summary if item.account == account and item.tag == "NetLiquidation" and item.currency != "BASE"), None)
+        accounts = {item.account for item in summary if item.account and item.account != "All"}
+        warnings: list[str] = []
+        if account is None:
+            warnings.append("Account is unavailable; portfolio valuation cannot be determined.")
+        if base_currency is None:
+            warnings.append("Account base currency is unavailable.")
         items: list[PortfolioRiskItem] = []
         largest_position_symbol: str | None = None
         largest_position_notional: float | None = None
         total_gross_notional = 0.0
 
         for position in positions:
-            estimated_mark_price = self._normalize_optional_float(getattr(position.contract, "strike", None))
-            if estimated_mark_price in (None, 0):
-                estimated_mark_price = float(position.avgCost) if float(position.avgCost) > 0 else None
-            estimated_notional = abs(float(position.position)) * estimated_mark_price if estimated_mark_price else None
-            total_gross_notional += estimated_notional or 0.0
+            if position.account != account or not position.position:
+                continue
+            matches = [item for item in portfolio if item.account == account and item.contract.conId and item.contract.conId == position.contract.conId and item.position == position.position]
+            broker_item = matches[0] if len(matches) == 1 else None
+            estimated_mark_price = self._normalize_optional_float(broker_item.marketPrice) if broker_item else None
+            market_value = self._normalize_optional_float(broker_item.marketValue) if broker_item else None
+            estimated_notional = abs(market_value) if market_value is not None else None
+            currency = position.contract.currency
+            rate = 1.0 if currency == base_currency else self._summary_float(summary, "ExchangeRate", account=account, currency=currency)
+            if rate is None and len(accounts) == 1:
+                rate = self._summary_float(summary, "ExchangeRate", account="All", currency=currency)
+            base_notional = estimated_notional * rate if estimated_notional is not None and rate is not None and rate > 0 else None
+            if base_notional is None:
+                warnings.append(f"No matching broker valuation or base-currency exchange rate for {position.contract.symbol} ({currency}).")
+            total_gross_notional += base_notional or 0.0
             concentration_percent = (
-                (estimated_notional / net_liquidation) * 100
-                if estimated_notional is not None and net_liquidation not in (None, 0)
+                (base_notional / net_liquidation) * 100
+                if base_notional is not None and net_liquidation is not None and net_liquidation > 0
                 else None
             )
-            if estimated_notional is not None and (largest_position_notional is None or estimated_notional > largest_position_notional):
-                largest_position_notional = estimated_notional
+            if base_notional is not None and (largest_position_notional is None or base_notional > largest_position_notional):
+                largest_position_notional = base_notional
                 largest_position_symbol = position.contract.symbol
             items.append(
                 PortfolioRiskItem(
@@ -1744,22 +1765,26 @@ class TradingService:
                     average_cost=float(position.avgCost),
                     estimated_mark_price=estimated_mark_price,
                     estimated_notional=estimated_notional,
+                    notional_base_currency=base_notional,
                     concentration_percent=concentration_percent,
                 )
             )
 
         largest_position_concentration_percent = (
             (largest_position_notional / net_liquidation) * 100
-            if largest_position_notional is not None and net_liquidation not in (None, 0)
+            if largest_position_notional is not None and net_liquidation is not None and net_liquidation > 0
             else None
         )
         return PortfolioRiskSnapshotResponse(
-            account=self._preferred_account(summary),
+            account=account,
+            base_currency=base_currency,
+            valuation_complete=not warnings,
+            warnings=warnings,
             net_liquidation=net_liquidation,
-            total_gross_notional=total_gross_notional,
-            largest_position_symbol=largest_position_symbol,
-            largest_position_notional=largest_position_notional,
-            largest_position_concentration_percent=largest_position_concentration_percent,
+            total_gross_notional=total_gross_notional if not warnings else None,
+            largest_position_symbol=largest_position_symbol if not warnings else None,
+            largest_position_notional=largest_position_notional if not warnings else None,
+            largest_position_concentration_percent=largest_position_concentration_percent if not warnings else None,
             items=items,
         )
 
