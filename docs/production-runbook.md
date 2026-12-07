@@ -1,0 +1,72 @@
+# Production readiness and broker connection runbook
+
+ETrader is under active development. A healthy connection does not establish that
+the trading controls are correct. **Do not enable real-money order submission**
+until the open execution-risk and deployment-security issues are resolved, the
+changes are reviewed, and the checks below have been completed. Never assume a
+paper account's balances or positions describe a live account.
+
+## Secure the deployment
+
+- Bind the bridge, broker API and remote desktop ports to loopback or an explicitly
+  trusted private network. Restrict host access and never expose the broker API or
+  desktop directly to the public internet.
+- Set `AUTH_ENABLED=true`; use different, long random values for
+  `AUTH_AGENT_TOKEN` and `AUTH_EXECUTE_TOKEN`. Disable
+  `MCP_HTTP_LOCALHOST_AUTH_BYPASS` and `MCP_STDIO_AUTH_BYPASS` on shared or
+  network-accessible hosts. Store secrets in protected runtime files, not Git,
+  logs, screenshots, shell history, issues or PRs.
+- Update clients with the correct token before enforcing authentication. Confirm
+  unauthenticated requests fail, the agent token cannot execute, and only the
+  intended execution client has the execute token. Test from outside the host as
+  well as locally; proxies and container networks affect the observed client IP.
+- Record the image version and configuration, maintain a rollback procedure, and
+  validate backups and restore of the paper and live databases separately. SQLite
+  backups must be consistent, including any WAL data; use SQLite's backup API or
+  stop the writer before copying. Keep backups encrypted and access-controlled.
+
+## Test before connecting a live account
+
+1. Run the automated tests and lint, then complete a paper-account smoke test of
+   reads, approvals, submissions, modifications, cancellations, fills, exits,
+   reconnection and restart recovery. Reconcile local state with the broker.
+2. Confirm market data permissions and whether quotes are live or delayed. Verify
+   portfolio values, currency conversion, position sizing and every configured
+   limit against the broker using representative multi-currency cases.
+3. Review daily exposure, concurrent submissions, order modifications and all
+   bypass paths. Test failure cases, missing data and restart recovery. Establish
+   monitoring and alerting for disconnects, errors, orders, fills and risk blocks.
+4. Verify account permissions and identify the exact live account in IBKR. Have an
+   operator available at TWS or Gateway to inspect and cancel orders if needed.
+
+## Connect live in read-only mode
+
+The following is for observing the account, not enabling real orders:
+
+1. Log in to the **live** IBKR session in the selected TWS or Gateway backend and
+   enable its API in read-only mode. Complete any IBKR authentication prompts in
+   the broker UI; never share passwords or authentication codes with an agent.
+2. In the bridge runtime environment set `IB_TARGET_MODE=live`,
+   `IB_READ_ONLY=true`, `ALLOW_LIVE_ORDERS=false`, and
+   `ALLOW_PAPER_ORDERS=false`. Use an explicit live target, not `auto`. Configure
+   the correct host and live port for the chosen backend. For a host TWS session,
+   the usual configured live port is 7496; verify the actual TWS API setting and
+   Docker port mapping. Do not run the paper and live broker backends together
+   unless their routing is deliberately isolated and verified.
+3. Restart only after coordinating the connection change. Check readiness reports
+   `connected=true` and `connected_mode=live`, then independently verify the
+   account identifier in the IBKR UI. Check account currency, balances, positions
+   and open orders against the broker. Do not treat a configured port alone as
+   proof of the account identity or mode.
+4. Resolve any mismatch, missing valuation or unclear quote freshness before
+   proceeding. Live submission remains disabled until the risk-control and
+   operational reviews above are complete and a separate deliberate enablement is
+   made by the operator.
+
+## Incident response
+
+If connectivity, order state or account identity is uncertain, stop issuing new
+orders. Inspect and, when necessary, cancel orders in the broker UI; the bridge
+may be disconnected or lack visibility of orders from another session. Confirm
+the broker's positions and order states before restarting automation. Preserve
+logs and relevant database backups for investigation without publishing secrets.

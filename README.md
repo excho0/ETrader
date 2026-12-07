@@ -84,7 +84,7 @@ For running the bridge directly on the host, install `uv`. Node.js and pnpm `10.
    docker compose down --remove-orphans
    ```
 
-The Compose service publishes the bridge on port `8040`, Gateway API on `4002`, and Gateway VNC on `5900`. The current Compose file binds published ports on all host interfaces, so configure host firewall rules and do not expose broker or VNC ports to the public internet.
+The Compose service publishes the bridge on port `8040`, Gateway API on `4002`, and Gateway VNC on `5900`, bound to host loopback. Protect the host and do not expose broker or VNC ports to the public internet.
 
 ## Run the bridge without Compose
 
@@ -147,6 +147,9 @@ Compose stores broker settings and bridge state under `data/` by default. The ro
 
 ## API and MCP
 
+For deployment checks, account verification, and a read-only live connection, see
+the [production readiness runbook](docs/production-runbook.md).
+
 The bridge serves both interfaces from one application process:
 
 - REST: `http://localhost:8040/api/v1`
@@ -154,7 +157,7 @@ The bridge serves both interfaces from one application process:
 - OpenAPI UI: `http://localhost:8040/docs`
 - MCP over HTTP: `http://localhost:8040/mcp/`
 
-Authentication uses separate scoped tokens. `AUTH_AGENT_TOKEN` is for read, diagnostics, and preview operations; `AUTH_EXECUTE_TOKEN` also grants execution authority. Keep both secret. The local MCP auth bypass is intended only for loopback clients; review its settings before exposing the service beyond the host.
+Authentication uses separate scoped tokens. `AUTH_AGENT_TOKEN` is for read, diagnostics, and preview operations; `AUTH_EXECUTE_TOKEN` also grants execution authority. Keep both secret. MCP authentication bypasses are disabled by default; enabling them grants trusted local callers the configured privileges and is unsuitable for shared hosts or untrusted proxies.
 
 Order submission is disabled by default. Paper order submission requires deliberate configuration changes, and live orders have additional mode, permission, token, preview, and approval checks. Keep live trading disabled while evaluating the project. Risk limits are safeguards, not a guarantee against loss.
 
