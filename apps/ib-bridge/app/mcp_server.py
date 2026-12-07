@@ -1076,6 +1076,7 @@ async def cash_sizing_advisor(
     budget_value: float,
     instrument_type: InstrumentType = InstrumentType.STOCK,
     current_position: float = 0,
+    currency: str = "USD",
 ) -> CashSizingResponse:
     """Convert a sizing budget into a maximum whole-share quantity using current account metrics."""
     require_mcp_scopes(READ_SCOPE)
@@ -1084,6 +1085,7 @@ async def cash_sizing_advisor(
             CashSizingRequest(
                 instrument_type=instrument_type,
                 symbol=symbol,
+                currency=currency,
                 reference_price=reference_price,
                 budget_type=budget_type,
                 budget_value=budget_value,

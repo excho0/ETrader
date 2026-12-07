@@ -1693,8 +1693,8 @@ class TradingService:
 
         account = self._preferred_account(summary)
         base_currency = self._summary_value(summary, "RealCurrency", account=account, currency="BASE")
-        if base_currency is None:
-            base_currency = self._summary_value(summary, "Currency", account="All", currency="BASE")
+        if base_currency in (None, "BASE"):
+            base_currency = next((item.currency for item in summary if item.account == account and item.tag == "NetLiquidation" and item.currency != "BASE"), None)
         profile = self._policy_profile()
 
         return AccountRiskSnapshotResponse(
@@ -1868,8 +1868,19 @@ class TradingService:
             summary = await self._client.account_summary()
 
         warnings: list[str] = []
-        buying_power = self._summary_float(summary, "BuyingPower")
-        net_liquidation = self._summary_float(summary, "NetLiquidation")
+        account = self._preferred_account(summary)
+        buying_power = self._summary_float(summary, "BuyingPower", account=account)
+        net_liquidation = self._summary_float(summary, "NetLiquidation", account=account)
+        if request.budget_type != "cash":
+            base_currency = next((item.currency for item in summary if item.account == account and item.tag == "NetLiquidation" and item.currency != "BASE"), None)
+            rate = 1.0 if base_currency and request.currency == base_currency else self._summary_float(summary, "ExchangeRate", account=account, currency=request.currency)
+            accounts = {item.account for item in summary if item.account and item.account != "All"}
+            if rate is None and account and base_currency and len(accounts) == 1:
+                rate = self._summary_float(summary, "ExchangeRate", account="All", currency=request.currency)
+            if not account or not base_currency or rate is None or rate <= 0:
+                raise TradingValidationError("Account currency or exchange rate is unavailable for sizing")
+            buying_power = buying_power / rate if buying_power is not None else None
+            net_liquidation = net_liquidation / rate if net_liquidation is not None else None
 
         if request.budget_type == "cash":
             notional_budget = request.budget_value
@@ -1935,6 +1946,11 @@ class TradingService:
         )
         account_risk = await self.get_account_risk_snapshot()
         profile = self._policy_profile()
+
+        # The current daily limit uses gross holdings, not today's accumulated
+        # exposure. Never claim that it protects a live account.
+        if profile.name == "live":
+            blockers.append("Live execution is blocked until daily exposure accounting is implemented and verified")
 
         if request.quantity > self._settings.max_order_quantity:
             blockers.append(
@@ -2010,11 +2026,20 @@ class TradingService:
             signed_quantity = request.quantity if request.action == "BUY" else -request.quantity
             projected_position = exposure.current_position + signed_quantity
             estimated_resulting_position_notional = abs(projected_position) * reference_price
-            concentration_after_trade_percent = (
-                (estimated_resulting_position_notional / account_risk.net_liquidation) * 100
-                if account_risk.net_liquidation not in (None, 0)
-                else None
-            )
+            fx_rate = None
+            if account_risk.base_currency and request.currency == account_risk.base_currency:
+                fx_rate = 1.0
+            elif account_risk.account and account_risk.base_currency:
+                async with self._request_lock:
+                    summary = await self._client.account_summary()
+                fx_rate = self._summary_float(summary, "ExchangeRate", account=account_risk.account, currency=request.currency)
+                accounts = {item.account for item in summary if item.account and item.account != "All"}
+                if fx_rate is None and len(accounts) == 1:
+                    fx_rate = self._summary_float(summary, "ExchangeRate", account="All", currency=request.currency)
+            if fx_rate is None or fx_rate <= 0 or account_risk.net_liquidation is None or account_risk.net_liquidation <= 0:
+                blockers.append("Cannot calculate concentration: account currency, exchange rate, or net liquidation is unavailable")
+            else:
+                concentration_after_trade_percent = estimated_resulting_position_notional * fx_rate / account_risk.net_liquidation * 100
 
             if estimated_notional > profile.max_trade_notional:
                 blockers.append(
@@ -2039,16 +2064,18 @@ class TradingService:
                     "Estimated symbol concentration after trade "
                     f"{concentration_after_trade_percent:.2f}% exceeds {profile.name} max_symbol_concentration_pct={profile.max_symbol_concentration_pct:.2f}%"
                 )
-            else:
+            elif concentration_after_trade_percent is not None:
                 checks.append("Estimated symbol concentration is within policy limit")
 
-            gross_position_value = account_risk.gross_position_value or 0.0
-            if gross_position_value + estimated_notional > profile.max_daily_new_exposure:
+            gross_position_value = account_risk.gross_position_value
+            if gross_position_value is None or fx_rate is None or fx_rate <= 0:
+                blockers.append("Cannot calculate gross exposure: account value or exchange rate is unavailable")
+            elif gross_position_value + estimated_notional * fx_rate > profile.max_daily_new_exposure:
                 blockers.append(
                     f"Estimated new exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}"
                 )
             else:
-                checks.append("Estimated new exposure is within policy limit")
+                warnings.append("Gross exposure is below the configured threshold; this is not a daily exposure calculation")
 
         open_order_count_symbol = int(exposure.open_buy_quantity > 0) + int(exposure.open_sell_quantity > 0)
         if open_order_count_symbol >= profile.max_open_orders_per_symbol:
@@ -2744,6 +2771,8 @@ class TradingService:
 
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
+        if self._execution_mode() == "live":
+            raise TradingValidationError("Live order replacement is blocked until modification risk checks are implemented")
         try:
             async with self._request_lock:
                 trade = await self._client.replace_order(

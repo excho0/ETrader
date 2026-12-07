@@ -113,6 +113,10 @@ Real-money order submission is **not ready**. Keep `ALLOW_LIVE_ORDERS=false`
 and `IB_READ_ONLY=true` until the outstanding risk, reconciliation and
 operational blockers have been resolved and independently reviewed. A live
 connection or successful preview does not establish that execution is safe.
+Live order submission through the ordinary guardrail path is additionally blocked until
+the system can measure and verify cumulative daily exposure. Live order replacement is
+also blocked until it has equivalent risk checks. A gross-position snapshot is not a
+daily exposure counter. Treat this as a production blocker, not a configurable limit.
 
 For read-only live-account observation and the required review, see the
 [production runbook](../../docs/production-runbook.md). If order state or
