@@ -123,6 +123,11 @@ class ContractDiscoveryRequest(BaseModel):
         return self
 
 
+class VenueMarketRule(BaseModel):
+    exchange: str
+    market_rule_id: int | None
+
+
 class DiscoveredContract(BaseModel):
     con_id: int
     sec_type: str
@@ -150,6 +155,8 @@ class DiscoveredContract(BaseModel):
     order_types: str
     valid_exchanges: str
     market_rule_ids: str
+    venue_market_rules: list[VenueMarketRule] = Field(default_factory=list)
+    venue_rule_warning: str | None = None
     time_zone: str
     trading_hours: str
     liquid_hours: str
