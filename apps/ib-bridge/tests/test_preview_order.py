@@ -828,3 +828,43 @@ async def test_pending_buy_orders_can_breach_position_or_gross_limits():
                                                                         order_type='LMT', limit_price=100))
     assert any('max_position_notional' in b for b in guard.blockers)
     assert any('max_daily_new_exposure' in b for b in guard.blockers)
+
+
+async def test_high_pending_limit_increases_position_and_gross_estimates_without_inflating_new_trade():
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False,
+                                          risk_max_position_notional=5000, risk_max_daily_new_exposure=5000))
+    original = service.get_symbol_exposure
+    async def exposure(**kwargs):
+        result = await original(**kwargs)
+        return result.model_copy(update={'open_buy_quantity': 10, 'open_order_count': 2,
+            'highest_known_open_order_price': 1000, 'open_orders_without_known_price': 1})
+    service.get_symbol_exposure = exposure
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                        order_type='LMT', limit_price=100))
+    assert guard.estimated_notional == pytest.approx(100.1)
+    assert guard.estimated_resulting_position_notional == pytest.approx(11000)
+    assert any('max_position_notional' in b for b in guard.blockers)
+    assert any('max_daily_new_exposure' in b for b in guard.blockers)
+    assert any('no usable limit or stop price' in w for w in guard.warnings)
+
+
+async def test_pending_limit_uses_account_base_exchange_rate():
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False,
+                                          risk_max_position_notional=50000, risk_max_daily_new_exposure=50000))
+    original_exposure = service.get_symbol_exposure
+    original_account = service.get_account_risk_snapshot
+    async def exposure(**kwargs):
+        return (await original_exposure(**kwargs)).model_copy(update={'open_buy_quantity': 10,
+            'open_order_count': 1, 'highest_known_open_order_price': 1000})
+    async def account(): return (await original_account()).model_copy(update={'base_currency': 'ILS'})
+    async def summary():
+        return [SimpleNamespace(account='DU123', tag='NetLiquidation', currency='ILS', value='1000000'),
+                SimpleNamespace(account='All', tag='ExchangeRate', currency='USD', value='3.3')]
+    service.get_symbol_exposure = exposure
+    service.get_account_risk_snapshot = account
+    service._client.account_summary = summary
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                        order_type='LMT', limit_price=100))
+    assert guard.estimated_resulting_position_notional == pytest.approx(11000)
+    assert guard.estimated_resulting_position_notional_base == pytest.approx(36300)
+    assert guard.estimated_notional_base == pytest.approx(330.33)

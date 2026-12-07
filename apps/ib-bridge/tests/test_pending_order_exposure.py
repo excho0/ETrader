@@ -39,3 +39,18 @@ async def test_invalid_position_quantity_fails_closed():
     bad = Position(account='DU123', contract=Contract(conId=123), position=float('nan'), avgCost=1)
     with pytest.raises(TradingValidationError, match='position quantity is invalid'):
         await exposure_for(positions=[bad])
+
+
+async def test_order_price_fields_ignore_sentinels_and_other_contracts():
+    high = open_order(total=2, remaining=2)
+    high.order.lmtPrice = 1000
+    high.order.auxPrice = 200
+    unknown = open_order(action='SELL', total=1, remaining=1)
+    unknown.order.lmtPrice = float('nan')
+    unknown.order.auxPrice = 1.7976931348623157e308
+    unrelated = open_order(total=1, remaining=1)
+    unrelated.contract.conId = 999
+    unrelated.order.lmtPrice = 9999
+    result = await exposure_for(orders=[high, unknown, unrelated])
+    assert result.highest_known_open_order_price == 1000
+    assert result.open_orders_without_known_price == 1

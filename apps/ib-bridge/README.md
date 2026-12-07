@@ -367,3 +367,10 @@ not a subscription, cannot guarantee manual or external order coverage, and can
 be stale immediately. Snapshot timeout or cancellation blocks further snapshot
 requests until reconnect. Cancellation remains limited to orders associated with
 the connected API client; bulk cancellation refuses mixed-client selections.
+
+For visible orders on the same qualified contract, the highest usable reported
+limit or stop field is included in the pending and resulting-position valuation;
+the new order's own notional remains separately estimated. A missing usable
+price is reported as uncertainty. Stop and auxiliary fields may be triggers or
+other parameters; neither they nor sell limits cap future execution prices.
+These estimates do not establish complete cross-symbol or daily risk.

@@ -2167,6 +2167,8 @@ class TradingService:
         open_buy_quantity = 0.0
         open_sell_quantity = 0.0
         open_order_count = 0
+        highest_known_open_order_price = None
+        open_orders_without_known_price = 0
         for trade in trades:
             order_account = getattr(trade.order, "account", "")
             if order_account and order_account != account:
@@ -2176,6 +2178,13 @@ class TradingService:
             if trade.contract.conId != contract.conId:
                 continue
             open_order_count += 1
+            known_prices = [price for field in ("lmtPrice", "auxPrice")
+                            if (price := self._normalize_positive_price(getattr(trade.order, field, None))) is not None]
+            if known_prices:
+                high = max(known_prices)
+                highest_known_open_order_price = max(highest_known_open_order_price or high, high)
+            else:
+                open_orders_without_known_price += 1
             total = self._normalize_optional_float(getattr(trade.order, "totalQuantity", None))
             if total is None or total <= 0:
                 raise TradingValidationError("Cannot assess exposure: open order quantity is invalid")
@@ -2214,6 +2223,8 @@ class TradingService:
             open_buy_quantity=open_buy_quantity,
             open_sell_quantity=open_sell_quantity,
             open_order_count=open_order_count,
+            highest_known_open_order_price=highest_known_open_order_price,
+            open_orders_without_known_price=open_orders_without_known_price,
             net_open_order_quantity=net_open_order_quantity,
             has_position=not math.isclose(current_position, 0.0),
             has_open_orders=open_order_count > 0,
@@ -2438,11 +2449,14 @@ class TradingService:
             blockers.append("Unable to estimate notional because no reliable reference price is available")
         else:
             estimated_notional = abs(request.quantity) * reference_price
+            position_reference_price = max(reference_price, exposure.highest_known_open_order_price or 0)
+            if exposure.open_orders_without_known_price:
+                warnings.append("Some visible open orders have no usable limit or stop price; pending exposure may be understated")
             # Each side can fill independently; opposite orders must not cancel
             # each other out when bounding potential position size.
             potential_long = exposure.current_position + exposure.open_buy_quantity + (request.quantity if request.action == "BUY" else 0)
             potential_short = exposure.current_position - exposure.open_sell_quantity - (request.quantity if request.action == "SELL" else 0)
-            estimated_resulting_position_notional = max(abs(potential_long), abs(potential_short)) * reference_price
+            estimated_resulting_position_notional = max(abs(potential_long), abs(potential_short)) * position_reference_price
             if account_risk.account and account_risk.base_currency not in (None, "", "BASE") and quote_currency == account_risk.base_currency:
                 fx_rate = 1.0
             elif account_risk.account and account_risk.base_currency not in (None, "", "BASE"):
@@ -2489,7 +2503,7 @@ class TradingService:
                 checks.append("Estimated symbol concentration is within policy limit")
 
             gross_position_value = account_risk.gross_position_value
-            pending_notional_base = ((exposure.open_buy_quantity + exposure.open_sell_quantity) * reference_price * fx_rate
+            pending_notional_base = ((exposure.open_buy_quantity + exposure.open_sell_quantity) * position_reference_price * fx_rate
                                      if fx_rate is not None and fx_rate > 0 else None)
             if (gross_position_value is None or estimated_notional_base is None or pending_notional_base is None
                     or not math.isfinite(pending_notional_base)):
