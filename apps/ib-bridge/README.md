@@ -134,6 +134,16 @@ processes, broker UI or other clients, and it does not prove that broker state i
 fresh or that an interrupted submission was not accepted. Use one bridge worker;
 do not treat the lock as a substitute for durable reservations and reconciliation.
 
+All order submissions, close/reduce operations and OCA exits require
+a unique caller-provided `client_request_id`. Persist and reuse the same ID with
+the exact same request when retrying. Before a broker side effect the bridge stores
+a durable intent; an interrupted or otherwise unresolved attempt blocks subsequent
+order submissions, including requests with different IDs. Check the broker's own
+orders and executions before recovery. A stored response is only the last response
+observed by the bridge, not proof that the broker ultimately accepted or filled an
+order. Automatic reconciliation and clearing of unresolved intents are not yet
+implemented; keep LIVE disabled and do not delete the database to bypass a block.
+
 Live order submission through the ordinary guardrail path is additionally blocked until
 the system can measure and verify cumulative daily exposure. Live order replacement is
 also blocked until it has equivalent risk checks. A gross-position snapshot is not a
