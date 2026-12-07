@@ -283,12 +283,20 @@ Examples:
 
 - `GET /api/v1/`
 - `GET /api/v1/health`
+- `GET /api/v1/health/details` (diagnostics scope)
 - `GET /api/v1/trading/account`
 - `GET /api/v1/trading/orders/open`
 - `POST /api/v1/trading/orders/submit`
 - `POST /api/v1/trading/orders/close-position`
 - `POST /api/v1/trading/orders/approval-mandate`
 - `POST /api/v1/trading/orders/approval-mandate/{mandate_id}/approve`
+
+The unauthenticated health endpoint returns only status and connection state and
+does not initiate a broker connection. Detailed account IDs, broker endpoint,
+client ID and policy diagnostics moved to the authenticated details endpoint;
+clients consuming those fields from `/health` must migrate. If authentication
+is deliberately disabled, the details endpoint is also unauthenticated, so do
+not expose that configuration outside a trusted isolated environment.
 
 ## Single-Client Model
 
