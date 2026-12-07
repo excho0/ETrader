@@ -61,11 +61,23 @@ async def test_unmanaged_account_and_invalid_venue_are_rejected():
     assert seen == []
 
 
-@pytest.mark.parametrize("overrides", [dict(quantity=float("nan")), dict(limit_price=0), dict(account=""),
+@pytest.mark.parametrize("overrides", [dict(quantity=float("nan")), dict(limit_price=float("nan")), dict(account=""),
                                       dict(action="SHORT"), dict(quantity=float("inf"))])
 def test_invalid_request_rejected(overrides):
     with pytest.raises(ValidationError):
         request(**overrides)
+
+
+@pytest.mark.parametrize("limit_price", [-37.63, 0])
+async def test_signed_prices_require_a_broker_resolved_future(limit_price):
+    client, seen = await client_with_contract(sec_type="FUT")
+    await client.broker_margin_preview(request(limit_price=limit_price))
+    assert seen[0][1].lmtPrice == limit_price and seen[0][1].whatIf is True
+    for sec_type in ("STK", "OPT", "FOP", "BOND"):
+        client, seen = await client_with_contract(sec_type=sec_type)
+        with pytest.raises(ValueError, match="only for resolved futures"):
+            await client.broker_margin_preview(request(limit_price=limit_price))
+        assert not seen
 
 
 async def test_unavailable_broker_numbers_are_not_presented_as_estimates():

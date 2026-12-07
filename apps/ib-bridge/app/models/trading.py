@@ -50,7 +50,7 @@ class DeltaNeutralFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
     con_id: int = Field(gt=0)
     delta: float = Field(allow_inf_nan=False)
-    price: float = Field(ge=0, allow_inf_nan=False)
+    price: float = Field(allow_inf_nan=False)
 
 
 class SecurityIdentifier(BaseModel):
@@ -90,7 +90,7 @@ class ContractDiscoveryRequest(BaseModel):
     local_symbol: str = Field(default="", max_length=128)
     trading_class: str = Field(default="", max_length=64)
     expiry: str = Field(default="", max_length=8, pattern=r"^([0-9]{6}|[0-9]{8})?$")
-    strike: float = Field(default=0, ge=0, allow_inf_nan=False)
+    strike: float = Field(default=0, allow_inf_nan=False)
     right: str = Field(default="", max_length=4)
     multiplier: str = Field(default="", max_length=24)
     sec_id_type: str = Field(default="", max_length=16)
@@ -346,7 +346,7 @@ class BrokerMarginPreviewRequest(BaseModel):
     account: str = Field(min_length=1, max_length=64)
     action: str = Field(pattern=r"^(BUY|SELL)$")
     quantity: float = Field(gt=0, allow_inf_nan=False)
-    limit_price: float = Field(gt=0, allow_inf_nan=False)
+    limit_price: float = Field(allow_inf_nan=False)
 
 
 class BrokerMarginPreviewResponse(BaseModel):

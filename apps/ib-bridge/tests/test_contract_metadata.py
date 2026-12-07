@@ -52,6 +52,38 @@ async def test_delta_neutral_and_contract_identity_are_forwarded_to_broker():
             contract.deltaNeutralContract.price) == (456, -0.5, 100)
 
 
+async def test_negative_derivative_fields_are_forwarded_and_preserved():
+    client = IBGatewayClient(Settings(env="test"))
+    captured = []
+    async def connected(): pass
+    async def details(contract):
+        captured.append(contract)
+        return [ContractDetails(contract=contract)]
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(reqContractDetailsAsync=details)
+    query = ContractDiscoveryRequest(sec_type="FOP", symbol="CL", expiry="202712", strike=-5)
+    result = await client.discover_contracts(query)
+    assert captured[0].strike == -5 and result[0].contract.strike == -5
+    query = ContractDiscoveryRequest(sec_type="BAG", exchange="SMART", combo_legs=[
+        ContractComboLeg(con_id=123, ratio=1, action="BUY", exchange="SMART")],
+        delta_neutral=DeltaNeutralFields(con_id=456, delta=0.5, price=-37.63))
+    await client.discover_contracts(query)
+    assert captured[1].deltaNeutralContract.price == -37.63
+    service = TradingService(Settings(env="test"))
+    async def discover(_): return [ContractDetails(contract=captured[1])]
+    service._client.discover_contracts = discover
+    response = await service.discover_contracts(query)
+    assert response.results[0].delta_neutral.price == -37.63
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_signed_derivative_fields_still_reject_nonfinite_values(bad):
+    with pytest.raises(ValidationError):
+        ContractDiscoveryRequest(sec_type="FOP", symbol="CL", expiry="202712", strike=bad)
+    with pytest.raises(ValidationError):
+        DeltaNeutralFields(con_id=456, delta=0.5, price=bad)
+
+
 async def test_incomplete_metadata_is_not_presented_as_verified():
     service = TradingService(Settings(env="test"))
     item = ContractDetails(contract=Contract(secType="BAG", conId=123,
