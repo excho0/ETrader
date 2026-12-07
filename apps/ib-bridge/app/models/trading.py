@@ -832,13 +832,17 @@ class SymbolConflictResponse(InstrumentTypeAwareModel):
     open_sell_quantity: float
 
 
-class PortfolioRiskItem(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+class PortfolioRiskItem(BaseModel):
+    instrument_type: InstrumentType | None = None
+    sec_type: str
+    con_id: int
+    multiplier: str = ""
     symbol: str
     currency: str
     position: float
     average_cost: float
     estimated_mark_price: float | None = None
+    broker_market_value: float | None = None
     estimated_notional: float | None = None
     notional_base_currency: float | None = None
     concentration_percent: float | None = None

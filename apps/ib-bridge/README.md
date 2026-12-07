@@ -442,6 +442,12 @@ account, contract and quantity. `valuation_complete` only describes those
 observed rows; both collections come from broker caches and matching or empty
 collections cannot prove freshness or completeness. Accordingly the response
 also reports `broker_snapshot_verified=false`; it is not a trading authorization.
+Portfolio risk rows retain the broker security type, contract ID and multiplier.
+For types other than stocks and forex, `instrument_type` is null and any
+matched `broker_market_value` is shown only as broker-reported value; it is not
+treated as gross exposure or a loss bound. Aggregate valuation stays incomplete
+until product-specific risk is implemented. Combination IDs are not matched by
+ID alone because different leg sets may share the same ID.
 
 For combination market data, `POST /api/v1/trading/contracts/combo-quote` and
 `trading_combo_contract_quote` accept a symbol, currency, exchange and ordered

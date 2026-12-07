@@ -95,3 +95,26 @@ async def test_portfolio_discrepancies_do_not_report_complete_valuation():
     missing_account = await service.get_portfolio_risk_snapshot()
     assert not missing_account.valuation_complete and missing_account.total_gross_notional is None
     assert any('account identity' in warning for warning in missing_account.warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('security_type', ['OPT', 'FUT', 'FOP', 'BOND', 'CRYPTO', 'EVENT', 'BAG', 'UNKNOWN'])
+async def test_risk_snapshot_represents_other_products_without_claiming_exposure(security_type):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType=security_type, multiplier='100')
+    position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=2, marketPrice=11, marketValue=22)
+    summary = [value('NetLiquidation', 1000, 'USD')]
+    class Client:
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return summary
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+    assert len(result.items) == 1
+    item = result.items[0]
+    assert item.instrument_type is None and item.sec_type == security_type and item.con_id == 42
+    assert item.multiplier == '100' and item.estimated_notional is None and item.notional_base_currency is None
+    assert item.broker_market_value == (None if security_type == 'BAG' else 22)
+    assert not result.valuation_complete and result.total_gross_notional is None
+    assert any('not established' in warning for warning in result.warnings)
