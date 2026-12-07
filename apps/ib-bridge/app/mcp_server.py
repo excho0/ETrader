@@ -46,6 +46,7 @@ from app.models.trading import (
     GenericHistoryResponse,
     GenericPortfolioResponse,
     GenericOpenOrdersResponse,
+    ContractCapabilitiesResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -88,6 +89,7 @@ from app.models.trading import (
     TradeCandidateEvaluationResponse,
 )
 from app.services.trading import TradingService
+from app.services.products.capabilities import contract_capabilities
 
 settings = get_settings()
 _active_trading_service: TradingService | None = None
@@ -197,6 +199,18 @@ async def generic_open_orders(account: str | None = None) -> GenericOpenOrdersRe
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_generic_open_orders(account)
+
+
+@mcp.tool(
+    name="trading_contract_capabilities",
+    title="Inspect contract capabilities",
+    description="Inspect implemented and unsupported software paths by broker security type; does not assert account entitlement or live readiness.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def generic_contract_capabilities() -> ContractCapabilitiesResponse:
+    require_mcp_scopes(READ_SCOPE)
+    return contract_capabilities()
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:

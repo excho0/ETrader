@@ -252,6 +252,25 @@ class GenericOpenOrdersResponse(BaseModel):
     notice: str = "Only open orders visible to this broker session are reported; other sessions may have additional orders."
 
 
+class ContractCapability(BaseModel):
+    sec_type: str
+    description: str
+    discovery: str = "conditional"
+    generic_quote: str = "conditional"
+    generic_history: str = "conditional"
+    portfolio_read: str = "conditional"
+    open_orders_read: str = "conditional"
+    option_greeks: str = "unsupported"
+    guarded_execution: str = "unsupported"
+    notes: list[str] = Field(default_factory=list)
+
+
+class ContractCapabilitiesResponse(BaseModel):
+    products: list[ContractCapability]
+    notice: str = ("Conditional means a software path exists, not that IBKR, the account, market data, "
+                   "exchange or live execution is enabled or verified. Unlisted security types are not guaranteed.")
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType
