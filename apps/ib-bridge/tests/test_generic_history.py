@@ -1,0 +1,38 @@
+from types import SimpleNamespace
+
+import pytest
+from ib_async import Contract, ContractDetails
+
+from app.core.config import Settings
+from app.models.trading import ContractDiscoveryRequest, GenericHistoryRequest
+from app.services.ib_client import IBGatewayClient
+from app.services.trading import TradingService
+
+
+@pytest.mark.asyncio
+async def test_history_preserves_product_and_returns_latest_bars():
+    service = TradingService(Settings(env="test"))
+    contract = Contract(secType="FUT", conId=100, symbol="ES", exchange="CME", currency="USD")
+    bars = [SimpleNamespace(date=f"2027120{i}", open=1, high=2, low=0.5, close=1.5, volume=10)
+            for i in range(1, 4)]
+    async def history(query): return contract, bars
+    service._client.generic_contract_history = history
+    result = await service.get_generic_history(GenericHistoryRequest(
+        contract=ContractDiscoveryRequest(con_id=100, exchange="CME"), max_bars=2))
+    assert result.sec_type == "FUT" and result.total_bars == 3 and result.truncated
+    assert [bar.time for bar in result.bars] == ["20271202", "20271203"]
+    assert result.data_mode == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_history_rejects_ambiguous_and_combo_results():
+    client = IBGatewayClient(Settings(env="test"))
+    async def ambiguous(query): return [ContractDetails(contract=Contract(conId=1))] * 2
+    client.discover_contracts = ambiguous
+    query = GenericHistoryRequest(contract=ContractDiscoveryRequest(con_id=1))
+    with pytest.raises(ValueError, match="exactly one"):
+        await client.generic_contract_history(query)
+    async def combo(query): return [ContractDetails(contract=Contract(secType="BAG", conId=1))]
+    client.discover_contracts = combo
+    with pytest.raises(ValueError, match="combination"):
+        await client.generic_contract_history(query)

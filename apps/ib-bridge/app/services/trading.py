@@ -64,6 +64,8 @@ from app.models.trading import (
     GenericContractQuoteResponse,
     OptionGreeks,
     OptionModelSensitivity,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -425,6 +427,21 @@ class TradingService:
             ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
             last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
             quote_available=any(value is not None for value in (bid, ask, last, close)),
+        )
+
+    async def get_generic_history(self, query: GenericHistoryRequest) -> GenericHistoryResponse:
+        try:
+            async with self._request_lock:
+                contract, bars = await self._client.generic_contract_history(query)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        selected = bars[-query.max_bars:]
+        return GenericHistoryResponse(
+            con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
+            currency=contract.currency, exchange=contract.exchange, timeframe=query.timeframe,
+            duration=query.duration, what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+            total_bars=len(bars), truncated=len(bars) > len(selected),
+            bars=[self._normalize_historical_bar(bar) for bar in selected],
         )
 
     async def startup(self) -> None:
