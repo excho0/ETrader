@@ -229,3 +229,5 @@ acknowledgement leaves the durable intent unresolved and blocks subsequent
 submissions; inspect broker state before recovery. Replacement is blocked until
 modification acknowledgement and risk checks are implemented. Existing
 unresolved intents are not cleared by these observations.
+
+Paper order submission, reduction, close, OCA and cancellation acquire a durable execution guard before broker-dependent checks. The guard coordinates only cooperating updated processes using one reliable SQLite database; it does not cover external clients or prove broker-state freshness. A crash can strand the guard; do not delete it before investigating broker activity and unresolved intents. LIVE remains blocked.

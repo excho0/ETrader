@@ -234,3 +234,11 @@ async def test_reconnect_during_close_normalization_blocks_order():
     with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
         await service.close_symbol_position(ClosePositionRequest(symbol="AAPL", client_request_id="close-identity"))
     assert client._ib.sent == []
+
+
+@pytest.fixture(autouse=True)
+def isolated_guard_boundary(monkeypatch):
+    # These tests exercise broker binding independently; guard enforcement is
+    # covered by dedicated process and service integration tests.
+    from app.services import execution_guard
+    monkeypatch.setattr(execution_guard, "assert_owned", lambda: None)
