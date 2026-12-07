@@ -712,6 +712,8 @@ class SymbolExposureResponse(InstrumentTypeAwareModel):
     has_position: bool
     has_open_orders: bool
     directional_exposure: str
+    order_visibility_notice: str = ("Broker snapshot and session cache are point-in-time observations; "
+                                    "manual or external orders may be absent or change immediately.")
 
 
 class SymbolConflictResponse(InstrumentTypeAwareModel):

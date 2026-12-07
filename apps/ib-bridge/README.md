@@ -360,3 +360,10 @@ Bridge-managed console and file handlers suppress routine Peewee SQL debug
 records and redact Peewee diagnostic messages and tracebacks. This does not
 sanitize historical logs, the SQLite database itself, separately configured
 handlers, or logs from other containers; protect and retain those separately.
+
+Exposure checks request IBKR's current all-open-orders snapshot and combine it
+with session-cached orders. This widens visibility to other API clients but is
+not a subscription, cannot guarantee manual or external order coverage, and can
+be stale immediately. Snapshot timeout or cancellation blocks further snapshot
+requests until reconnect. Cancellation remains limited to orders associated with
+the connected API client; bulk cancellation refuses mixed-client selections.

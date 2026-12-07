@@ -315,6 +315,41 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.openTrades())
 
+    async def risk_open_trades(self) -> list[Trade]:
+        """Combine a bounded broker snapshot with cached locally visible orders.
+
+        The snapshot is not a subscription and cannot prove complete visibility.
+        """
+        async with self._observation_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            if self._observation_poisoned_generation == generation:
+                raise TradingValidationError("Broker order snapshot is unavailable until reconnect")
+            before = list(self._ib.openTrades())
+            try:
+                snapshot = await asyncio.wait_for(self._ib.reqAllOpenOrdersAsync(),
+                                                  timeout=self._settings.ib_request_timeout_seconds)
+                if snapshot is None:
+                    raise ValueError("Broker returned no snapshot")
+            except asyncio.CancelledError:
+                self._observation_poisoned_generation = generation
+                raise
+            except Exception as exc:
+                self._observation_poisoned_generation = generation
+                raise TradingValidationError("Broker order snapshot failed; reconnect before retrying") from exc
+            if not self.is_connected() or self._session_generation != generation:
+                raise TradingValidationError("Broker session changed during order snapshot")
+            # ib_async commonly returns the same Trade object through both
+            # paths. Distinct objects are retained, even if duplicated, to
+            # avoid accidentally dropping a real order under ambiguous IDs.
+            combined = []
+            seen = set()
+            for trade in [*before, *snapshot, *self._ib.openTrades()]:
+                if id(trade) not in seen:
+                    combined.append(trade)
+                    seen.add(id(trade))
+            return combined
+
     async def open_orders(self) -> list[Order]:
         await self.ensure_connected()
         return list(self._ib.openOrders())
@@ -835,6 +870,9 @@ class IBGatewayClient:
                 raise ValueError("Order ID did not resolve to exactly one visible open order")
         if any(not trade.order.account or trade.order.account != binding[1] for trade in trades):
             raise TradingValidationError("Open orders include missing or mismatched account identity; no cancellation requested")
+        client_id = getattr(getattr(self._ib, "client", None), "clientId", None)
+        if not isinstance(client_id, int) or any(getattr(trade.order, "clientId", None) != client_id for trade in trades):
+            raise TradingValidationError("Open orders include another or unknown API client; no cancellation requested")
         if len({trade.order.orderId for trade in trades}) != len(trades):
             raise TradingValidationError("Open orders have ambiguous IDs; no cancellation requested")
         results = []
