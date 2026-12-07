@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 from ib_async import Contract, Order
+from eventkit import Event
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
@@ -28,6 +29,7 @@ class FakeIB:
         self.connected = True
         self.sent = []
         self.trades = []
+        self.orderStatusEvent = Event()
 
     def isConnected(self): return self.connected
     def managedAccounts(self): return self.accounts
