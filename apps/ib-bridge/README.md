@@ -340,3 +340,9 @@ exposure accounting, and can conservatively block a reducing order.
 New orders are also blocked when an observed nonzero position has an unmodeled
 security type or multiplier. Broker gross position value alone is not a verified
 product exposure model. Missing position account identity is an error.
+
+Portfolio risk valuation cross-checks known position and portfolio rows by
+account, contract and quantity. `valuation_complete` only describes those
+observed rows; both collections come from broker caches and matching or empty
+collections cannot prove freshness or completeness. Accordingly the response
+also reports `broker_snapshot_verified=false`; it is not a trading authorization.
