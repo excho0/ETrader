@@ -504,7 +504,9 @@ bar parameters. IBKR derives combination historical data from leg data rather
 than storing separate combination history; availability depends on venue,
 instrument, subscriptions and retention. The returned data mode is unknown. A
 read-only Paper request for one stock combination returned bars; this does not
-establish availability for other instruments or venues. See [IBKR historical data](https://interactivebrokers.github.io/tws-api/historical_bars.html)
+establish availability for other instruments or venues. A later request for the
+same combination returned IBKR error 200, so this observation is not a
+reliability guarantee. See [IBKR historical data](https://interactivebrokers.github.io/tws-api/historical_bars.html)
 and [spread restrictions](https://interactivebrokers.github.io/tws-api/spread_contracts.html).
 
 `POST /api/v1/trading/contracts/stock-symbol-search` and
