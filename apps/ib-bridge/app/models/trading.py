@@ -214,6 +214,16 @@ class OptionGreeks(BaseModel):
     present_value_dividends: float | None = None
 
 
+class OptionModelSensitivity(BaseModel):
+    multiplier: float
+    model_delta: float
+    quote_currency: str
+    premium_change_per_underlying_unit_for_one_long_contract: float
+    notice: str = ("Model sensitivity only, per one long contract and one underlying price unit. "
+                   "Not maximum loss, margin, account-base exposure, assignment risk, or execution approval. "
+                   "Greek freshness is not established by the quote timestamp.")
+
+
 class GenericContractQuoteResponse(BaseModel):
     con_id: int
     sec_type: str
@@ -230,6 +240,7 @@ class GenericContractQuoteResponse(BaseModel):
     bid_greeks: OptionGreeks | None = None
     ask_greeks: OptionGreeks | None = None
     last_greeks: OptionGreeks | None = None
+    model_sensitivity: OptionModelSensitivity | None = None
     quote_available: bool
     notice: str = "A market-data quote does not indicate execution or risk support."
 

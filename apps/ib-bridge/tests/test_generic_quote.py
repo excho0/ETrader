@@ -79,3 +79,43 @@ async def test_generic_quote_rejects_reconnect_between_resolution_and_data():
     client.request_market_data = data
     with pytest.raises(TradingValidationError, match='session changed'):
         await client.generic_contract_quote(con_id=123, exchange='SMART')
+
+
+@pytest.mark.parametrize(('sec_type', 'multiplier', 'delta', 'mode', 'expected'), [
+    ('OPT', '100', 0.4, 'live', 40),
+    ('OPT', '100', -0.6, 'delayed', -60),
+    ('FOP', '2.5', 0, 'live', 0),
+    ('OPT', '', 0.4, 'live', None),
+    ('OPT', '0', 0.4, 'live', None),
+    ('OPT', 'nan', 0.4, 'live', None),
+    ('OPT', '1e308', 0.4, 'live', None),
+    ('OPT', '100', -2, 'live', None),
+    ('OPT', '100', 1.1, 'live', None),
+    ('OPT', '100', float('nan'), 'live', None),
+    ('OPT', '100', 0.4, 'unavailable', None),
+    ('STK', '100', 0.4, 'live', None),
+])
+async def test_option_model_sensitivity_uses_broker_multiplier_and_valid_delta(sec_type, multiplier, delta, mode, expected):
+    from types import SimpleNamespace
+    contract = Contract(secType=sec_type, conId=123, symbol='XYZ', currency='USD', exchange='SMART', multiplier=multiplier)
+    ticker = Ticker(bid=1, ask=2, modelGreeks=OptionComputation(tickAttrib=0, delta=delta))
+    async def quote(**kwargs): return contract, ticker, mode
+    service = TradingService(Settings(env='test'))
+    service._client = SimpleNamespace(generic_contract_quote=quote)
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))
+    if expected is None:
+        assert result.model_sensitivity is None
+    else:
+        value = result.model_sensitivity
+        assert value.premium_change_per_underlying_unit_for_one_long_contract == pytest.approx(expected)
+        assert value.quote_currency == 'USD' and value.model_delta == delta
+        assert 'Not maximum loss' in value.notice and 'freshness' in value.notice
+
+
+async def test_option_model_sensitivity_requires_currency_and_model_greeks():
+    from types import SimpleNamespace
+    contract = Contract(secType='OPT', conId=123, multiplier='100', currency='')
+    async def quote(**kwargs): return contract, Ticker(), 'live'
+    service = TradingService(Settings(env='test'))
+    service._client = SimpleNamespace(generic_contract_quote=quote)
+    assert (await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))).model_sensitivity is None
