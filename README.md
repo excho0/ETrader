@@ -147,6 +147,9 @@ Compose stores broker settings and bridge state under `data/` by default. The ro
 
 ## API and MCP
 
+For deployment checks, account verification, and a read-only live connection, see
+the [production readiness runbook](docs/production-runbook.md).
+
 The bridge serves both interfaces from one application process:
 
 - REST: `http://localhost:8040/api/v1`
