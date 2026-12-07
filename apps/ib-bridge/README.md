@@ -228,6 +228,13 @@ read broker price-band increments for a rule ID. Select the rule for the
 intended venue from contract discovery. Availability depends on the broker;
 these observations do not validate an order or establish trading permission.
 
+
+`POST /api/v1/trading/contracts/quote` and MCP `trading_generic_contract_quote`
+request a read-only quote by uniquely resolved contract ID and exchange, with a
+delayed-data fallback. Combo and continuous-future IDs are excluded from this
+generic path. Quote availability and freshness depend on IBKR permissions and
+reported data mode; a quote does not imply risk or order-execution support.
+
 Examples:
 
 - `GET /api/v1/`
