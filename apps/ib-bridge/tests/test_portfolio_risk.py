@@ -26,6 +26,7 @@ async def test_portfolio_uses_broker_value_and_converts_to_base():
     service._client = Client()
     result = await service.get_portfolio_risk_snapshot()
     assert result.valuation_complete
+    assert not result.broker_snapshot_verified
     assert result.base_currency == "ILS"
     assert result.items[0].estimated_notional == pytest.approx(221.18)
     assert result.total_gross_notional == pytest.approx(221.18 * 3.3066199)
@@ -45,3 +46,52 @@ async def test_portfolio_uses_broker_value_and_converts_to_base():
     assert missing_rate.items[0].concentration_percent is None
     assert missing_rate.total_gross_notional is None
     assert not missing_rate.valuation_complete
+
+
+@pytest.mark.asyncio
+async def test_portfolio_discrepancies_do_not_report_complete_valuation():
+    contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+    position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
+    item = SimpleNamespace(account='DU1', contract=contract, position=4, marketPrice=11, marketValue=44)
+    summary = [value('NetLiquidation', 1000, 'USD')]
+
+    class Client:
+        position_rows = []
+        portfolio_rows = [item]
+        async def positions(self): return self.position_rows
+        async def portfolio(self): return self.portfolio_rows
+        async def account_summary(self): return summary
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    extra_portfolio = await service.get_portfolio_risk_snapshot()
+    assert not extra_portfolio.valuation_complete and extra_portfolio.total_gross_notional is None
+    assert any('do not match' in warning for warning in extra_portfolio.warnings)
+
+    service._client.position_rows = [position, position]
+    duplicate = await service.get_portfolio_risk_snapshot()
+    assert not duplicate.valuation_complete and duplicate.total_gross_notional is None
+    assert any('Duplicate' in warning for warning in duplicate.warnings)
+
+    service._client.position_rows = [position]
+    service._client.portfolio_rows = [item, item]
+    duplicate_portfolio = await service.get_portfolio_risk_snapshot()
+    assert not duplicate_portfolio.valuation_complete and duplicate_portfolio.total_gross_notional is None
+
+    service._client.portfolio_rows = [item]
+    position.position = float('nan')
+    invalid = await service.get_portfolio_risk_snapshot()
+    assert not invalid.valuation_complete and invalid.total_gross_notional is None
+    assert any('invalid quantity' in warning for warning in invalid.warnings)
+
+    position.position = 4
+    contract.conId = 0
+    missing_id = await service.get_portfolio_risk_snapshot()
+    assert not missing_id.valuation_complete and missing_id.total_gross_notional is None
+    assert any('contract ID' in warning for warning in missing_id.warnings)
+
+    contract.conId = 42
+    item.account = ''
+    missing_account = await service.get_portfolio_risk_snapshot()
+    assert not missing_account.valuation_complete and missing_account.total_gross_notional is None
+    assert any('account identity' in warning for warning in missing_account.warnings)
