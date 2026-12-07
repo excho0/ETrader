@@ -258,3 +258,11 @@ marks existing guards unknown, and older bridge versions fail closed when they
 try to create a guard after migration. Upgrade all processes together. The guard
 does not coordinate separate databases or external broker clients, or guarantee
 fresh broker state; LIVE remains blocked.
+
+Approval mandate decisions and use counts are read and updated in short SQLite
+write transactions. Bridge processes sharing the same SQLite database cannot
+consume the same final use or overwrite a newer revocation using a stale cache.
+This coordination does not extend across separate database files, unverified
+network filesystems, external broker clients, or deployments running older code.
+An approval can be consumed even if a later order step fails; inspect before
+creating another approval.
