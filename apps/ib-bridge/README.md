@@ -195,3 +195,12 @@ The trading app should own the broker session.
 - Separate external IB clients are acceptable only for manual debugging, not for normal automation.
 
 This keeps order visibility, approvals, audit logging, and lifecycle management consistent.
+
+Cancellation requests require the configured, writable paper account and an
+unchanged broker session. Bulk cancellation rejects the entire visible set if
+any order has an unknown or different account. It can cancel protective orders;
+inspect the selection before using it. Cancellation is asynchronous: the
+legacy `canceled_order_ids` field lists requests, not broker confirmations.
+If a request fails partway through, some cancellations may already have been
+sent; inspect the broker directly. LIVE cancellation is blocked until a
+protective-order and emergency policy has been reviewed.

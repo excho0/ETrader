@@ -2604,19 +2604,24 @@ class TradingService:
 
     async def cancel_order(self, order_id: str) -> OrderCancellationResponse:
         try:
-            async with self._request_lock:
-                trade = await self._client.cancel_order(order_id=int(order_id))
+            numeric_id = int(order_id)
+            if numeric_id <= 0:
+                raise ValueError("Order ID must be positive")
+            async with self._runtime.execution_lock:
+                binding = await self._capture_paper_order_binding()
+                async with self._request_lock:
+                    trade = (await self._client.cancel_paper_orders(binding=binding, order_id=numeric_id))[0]
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
         status = str(trade.orderStatus.status)
-        self._audit_logger.info("order_canceled order_id=%s status=%s", order_id, status)
+        self._audit_logger.info("order_cancel_requested order_id=%s status=%s", order_id, status)
         await self._write_audit_event(
-            "order_canceled",
+            "order_cancel_requested",
             {"order_id": order_id, "status": status},
         )
         self._record_order_lifecycle(
             order_id=order_id,
-            source_event_type="order_canceled",
+            source_event_type="order_cancel_requested",
             symbol=trade.contract.symbol,
             action=trade.order.action,
             order_type=trade.order.orderType,
@@ -2630,16 +2635,17 @@ class TradingService:
         return OrderCancellationResponse(order_id=order_id, status=status)
 
     async def cancel_all_open_orders(self) -> CancelAllOrdersResponse:
-        async with self._request_lock:
-            trades = await self._client.open_trades()
+        async with self._runtime.execution_lock:
+            binding = await self._capture_paper_order_binding()
+            async with self._request_lock:
+                trades = await self._client.cancel_paper_orders(binding=binding)
             canceled_ids: list[str] = []
             for trade in trades:
-                self._client.ib.cancelOrder(trade.order)
                 order_id = str(trade.order.orderId)
                 canceled_ids.append(order_id)
                 self._record_order_lifecycle(
                     order_id=order_id,
-                    source_event_type="orders_canceled_all",
+                    source_event_type="orders_cancel_requested",
                     symbol=trade.contract.symbol,
                     action=trade.order.action,
                     order_type=trade.order.orderType,
@@ -2651,9 +2657,9 @@ class TradingService:
                     payload={"order_id": order_id, "status": "PendingCancel"},
                 )
 
-        self._audit_logger.info("orders_canceled_all count=%s", len(canceled_ids))
+        self._audit_logger.info("orders_cancel_requested count=%s", len(canceled_ids))
         await self._write_audit_event(
-            "orders_canceled_all",
+            "orders_cancel_requested",
             {"count": len(canceled_ids), "canceled_order_ids": canceled_ids},
         )
         return CancelAllOrdersResponse(canceled_order_ids=canceled_ids, count=len(canceled_ids))

@@ -1693,7 +1693,7 @@ async def revoke_mandate(mandate_id: str, actor: str | None = None, note: str | 
 @mcp.tool(
     name="trading_cancel_order",
     title="Cancel Order",
-    description="Cancel an open broker order by order id.",
+    description="Request cancellation of a visible order in the verified paper account; confirm the final status with the broker.",
     annotations=EXECUTION,
     structured_output=True,
     meta={"category": "execution", "risk_tier": "high", "side_effects": "cancels_broker_order"},
@@ -1707,7 +1707,7 @@ async def cancel_order(order_id: str) -> OrderCancellationResponse:
 @mcp.tool(
     name="trading_cancel_all_open_orders",
     title="Cancel All Open Orders",
-    description="Cancel every currently open broker order visible to the app-owned trading session.",
+    description="Request cancellation of visible orders in the verified paper account, including protective orders; confirm final status with the broker.",
     annotations=EXECUTION,
     structured_output=True,
     meta={"category": "execution", "risk_tier": "high", "side_effects": "cancels_multiple_broker_orders"},

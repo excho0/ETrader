@@ -554,11 +554,14 @@ class OrderReplaceRequest(BaseModel):
 class OrderCancellationResponse(BaseModel):
     order_id: str
     status: str
+    notice: str = "Cancellation requested; confirm final status with the broker."
 
 
 class CancelAllOrdersResponse(BaseModel):
     canceled_order_ids: list[str]
     count: int
+    notice: str = ("IDs are cancellation requests, not confirmed cancellations; "
+                   "check broker state, including after errors or disconnects.")
 
 
 class OrderStatusResponse(InstrumentTypeAwareModel):
