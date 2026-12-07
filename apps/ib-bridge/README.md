@@ -179,6 +179,16 @@ broker entitlement, market-data availability or permission to submit orders.
 ID. Choose the rule associated with the intended venue from contract details;
 missing rules are reported unavailable and do not validate an order.
 
+`POST /api/v1/trading/contracts/margin-preview` and MCP
+`trading_broker_margin_preview` request an IBKR what-if estimate for a limit
+order on a uniquely identified single contract and explicitly selected managed
+account. IBKR may reject the request or return incomplete estimates, especially
+when the account or instrument is unsupported. This is not an order approval,
+execution permission, final margin or commission, or a substitute for risk
+controls. Combination contracts and non-tradable reference contracts are not
+supported. Broker margin amounts do not assert a currency; confirm it with IBKR.
+See [IBKR margin preview documentation](https://interactivebrokers.github.io/tws-api/margin.html).
+
 Examples:
 
 - `GET /api/v1/`

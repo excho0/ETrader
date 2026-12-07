@@ -48,6 +48,8 @@ from app.models.trading import (
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
     ContractComboLeg,
+    BrokerMarginPreviewRequest,
+    BrokerMarginPreviewResponse,
     DiscoveredContract,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
@@ -299,6 +301,33 @@ class TradingService:
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
                                          total_matches=len(details), truncated=len(details) > query.limit)
+
+    async def broker_margin_preview(self, query: BrokerMarginPreviewRequest) -> BrokerMarginPreviewResponse:
+        try:
+            async with self._request_lock:
+                contract, state = await self._client.broker_margin_preview(query)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        if state is None:
+            raise TradingValidationError("Broker did not return a margin preview")
+
+        def amount(value: object) -> str | None:
+            try:
+                number = float(value)  # IB represents margin amounts as strings.
+            except (TypeError, ValueError):
+                return None
+            return str(value) if math.isfinite(number) and abs(number) < 1e100 else None
+
+        commission = self._normalize_optional_float(getattr(state, "commission", None))
+        return BrokerMarginPreviewResponse(
+            con_id=contract.conId, sec_type=contract.secType, account=query.account,
+            initial_margin_change=amount(getattr(state, "initMarginChange", None)),
+            maintenance_margin_change=amount(getattr(state, "maintMarginChange", None)),
+            equity_with_loan_change=amount(getattr(state, "equityWithLoanChange", None)),
+            commission=commission if commission is not None and commission >= 0 else None,
+            commission_currency=getattr(state, "commissionCurrency", "") or None,
+            warning=getattr(state, "warningText", "") or None,
+        )
 
     async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
         try:

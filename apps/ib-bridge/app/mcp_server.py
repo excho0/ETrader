@@ -38,6 +38,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    BrokerMarginPreviewRequest,
+    BrokerMarginPreviewResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     OptionChainRequest,
@@ -212,6 +214,19 @@ async def generic_open_orders(account: str | None = None) -> GenericOpenOrdersRe
 async def generic_contract_capabilities() -> ContractCapabilitiesResponse:
     require_mcp_scopes(READ_SCOPE)
     return contract_capabilities()
+
+
+@mcp.tool(
+    name="trading_broker_margin_preview",
+    title="Preview broker margin impact",
+    description="Request an IBKR what-if margin and commission estimate for a uniquely identified limit order; this does not approve or execute an order.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False),
+    structured_output=True,
+)
+async def broker_margin_preview(query: BrokerMarginPreviewRequest) -> BrokerMarginPreviewResponse:
+    require_mcp_scopes(PREVIEW_SCOPE)
+    async with current_trading_service() as service:
+        return await service.broker_margin_preview(query)
 
 
 @mcp.tool(
