@@ -70,3 +70,23 @@ async def test_incomplete_metadata_is_not_presented_as_verified():
 def test_incomplete_identifiers_and_noncombo_delta_are_rejected(kwargs):
     with pytest.raises(ValidationError):
         ContractDiscoveryRequest(**kwargs)
+
+
+@pytest.mark.parametrize(("venues", "rules", "expected", "warn"), [
+    ("SMART,NYSE,ARCA", "26,27,28", [("SMART", 26), ("NYSE", 27), ("ARCA", 28)], False),
+    ("SMART,NYSE", "26,", [("SMART", 26), ("NYSE", None)], True),
+    ("SMART,NYSE", "26", [], True),
+    ("SMART,smart", "26,27", [], True),
+    ("SMART,,NYSE", "26,27,28", [], True),
+    ("SMART", "2147483647", [("SMART", None)], True),
+    ("", "", [], True),
+])
+async def test_exchange_rules_preserve_broker_alignment(venues, rules, expected, warn):
+    service = TradingService(Settings(env="test"))
+    async def discover(query):
+        return [ContractDetails(contract=Contract(conId=123, secType="STK"),
+                                validExchanges=venues, marketRuleIds=rules)]
+    service._client.discover_contracts = discover
+    result = (await service.discover_contracts(ContractDiscoveryRequest(con_id=123))).results[0]
+    assert [(v.exchange, v.market_rule_id) for v in result.venue_market_rules] == expected
+    assert bool(result.venue_rule_warning) is warn

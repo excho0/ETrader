@@ -312,6 +312,24 @@ class TradingService:
                     next_option_type=item.nextOptionType or None,
                     next_option_partial_reported=True if item.nextOptionPartial else None, notes=item.notes or None,
                 )
+            # IB defines these as parallel lists. Never zip mismatched lists:
+            # doing so could silently associate a rule with the wrong venue.
+            venues = [v.strip() for v in (item.validExchanges or "").split(",")]
+            rules = [v.strip() for v in (item.marketRuleIds or "").split(",")]
+            venue_rules = []
+            venue_warning = None
+            if not item.validExchanges and not item.marketRuleIds:
+                venue_warning = "Broker did not provide exchange-to-market-rule mapping."
+            elif (len(venues) != len(rules) or any(not v for v in venues)
+                  or len({v.upper() for v in venues}) != len(venues)):
+                venue_warning = "Broker returned an ambiguous exchange-to-market-rule mapping."
+            else:
+                for venue, rule in zip(venues, rules, strict=True):
+                    rule_id = int(rule) if rule.isascii() and rule.isdecimal() and len(rule) <= 10 else 0
+                    if not 0 < rule_id < 2147483647:
+                        rule_id = None
+                        venue_warning = "Some venues have no usable broker market rule ID."
+                    venue_rules.append({"exchange": venue, "market_rule_id": rule_id})
             results.append(DiscoveredContract(
                 con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
                 exchange=contract.exchange, primary_exchange=contract.primaryExchange,
@@ -329,7 +347,8 @@ class TradingService:
                 min_size=self._normalize_optional_float(item.minSize),
                 size_increment=self._normalize_optional_float(item.sizeIncrement),
                 order_types=item.orderTypes, valid_exchanges=item.validExchanges,
-                market_rule_ids=item.marketRuleIds, time_zone=item.timeZoneId,
+                market_rule_ids=item.marketRuleIds, venue_market_rules=venue_rules,
+                venue_rule_warning=venue_warning, time_zone=item.timeZoneId,
                 trading_hours=item.tradingHours, liquid_hours=item.liquidHours,
                 underlying_con_id=item.underConId,
                 underlying_symbol=item.underSymbol, underlying_sec_type=item.underSecType,

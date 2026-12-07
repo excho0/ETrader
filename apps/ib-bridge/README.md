@@ -183,8 +183,11 @@ known limitations by IBKR security type. Conditional capability does not assert
 broker entitlement, market-data availability or permission to submit orders.
 `GET /api/v1/trading/contracts/market-rules/{id}` and MCP
 `trading_market_rule` retrieve price-band increments for a broker market-rule
-ID. Choose the rule associated with the intended venue from contract details;
-missing rules are reported unavailable and do not validate an order.
+ID. Contract discovery provides `venue_market_rules`, preserving IBKR's
+exchange-to-rule ordering. Missing IDs are null; ambiguous lists produce no
+mapping and a warning. Missing rules are unavailable and do not validate an
+order. IBKR notes that forex increments can depend on TWS configuration and
+some minimum lot sizes are not available through the API.
 
 `POST /api/v1/trading/contracts/margin-preview` and MCP
 `trading_broker_margin_preview` request an IBKR what-if estimate for a limit
