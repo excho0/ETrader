@@ -1,0 +1,16 @@
+name: Bug report
+description: Report a reproducible problem without sharing account credentials.
+labels: ['bug']
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include expected behavior and reproduction steps. Redact account numbers, tokens and credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Environment and evidence
+      description: Include paper/live mode, relevant instrument and currency, version, and sanitized logs where applicable.

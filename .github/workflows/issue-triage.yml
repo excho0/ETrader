@@ -1,0 +1,58 @@
+name: Issue triage
+on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  triage:
+    if: github.event.issue.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Classify, enrich and assign
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const issue = context.payload.issue;
+            const text = `${issue.title}\n${issue.body || ''}`.toLowerCase();
+            const labels = [];
+            if (/risk|exposure|margin|position|order/.test(text)) labels.push('area:risk');
+            if (/contract|option|future|forex|bond|crypto/.test(text)) labels.push('area:contracts');
+            if (/security|auth|token|credential/.test(text)) labels.push('area:security');
+            if (/broker|gateway|interactive brokers|ibkr/.test(text)) labels.push('area:broker');
+            if (/workflow|github actions|\bci\b|release|dependabot/.test(text)) labels.push('area:ci');
+            if (/deploy|monitor|backup|recovery/.test(text)) labels.push('area:operations');
+            if (labels.length) await github.rest.issues.addLabels({owner, repo, issue_number: issue.number, labels});
+            if (!issue.milestone && labels.length) {
+              const milestonePrefix = labels.includes('area:security') || labels.includes('area:ci') ? '01'
+                : labels.includes('area:contracts') ? '03'
+                : labels.includes('area:risk') ? '02'
+                : labels.includes('area:operations') ? '04' : null;
+              if (milestonePrefix) {
+                const milestones = await github.paginate(github.rest.issues.listMilestones, {owner, repo, state: 'open', per_page: 100});
+                const target = milestones.find(m => m.title.startsWith(milestonePrefix));
+                if (target) await github.rest.issues.update({owner, repo, issue_number: issue.number, milestone: target.number});
+              }
+            }
+            if (!issue.assignees.length) {
+              const assignee = issue.user.login;
+              try {
+                await github.rest.issues.checkUserCanBeAssigned({owner, repo, assignee});
+                await github.rest.issues.addAssignees({owner, repo, issue_number: issue.number, assignees: [assignee]});
+              } catch (error) {
+                core.info(`Author cannot be assigned: ${error.message}`);
+              }
+            }
+            const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: issue.number, per_page: 100});
+            if (!comments.some(comment => comment.body?.includes('<!-- etrader-triage-v1 -->'))) {
+              const checklist = ['- [ ] Describe expected behavior and acceptance criteria'];
+              if (labels.includes('area:risk') || labels.includes('area:contracts'))
+                checklist.push('- [ ] Specify account mode, instrument, currency and relevant broker state', '- [ ] Cover failure cases and paper-account verification');
+              if (labels.includes('area:security'))
+                checklist.push('- [ ] Identify affected access boundaries and verify authorization failures');
+              if (labels.includes('area:operations') || labels.includes('area:ci'))
+                checklist.push('- [ ] Document deployment impact, verification and rollback');
+              await github.rest.issues.createComment({owner, repo, issue_number: issue.number,
+                body: `<!-- etrader-triage-v1 -->\n### Triage checklist\n${checklist.join('\n')}\n\nSee the [roadmap](https://github.com/${owner}/${repo}/blob/dev/ROADMAP.md). Please remove account numbers, credentials and tokens from reports.`});
+            }
