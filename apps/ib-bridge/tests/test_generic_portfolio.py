@@ -30,6 +30,12 @@ async def test_portfolio_preserves_derivative_and_reports_mismatch():
     mismatch = await service.get_generic_portfolio()
     assert not mismatch.reconciliation_complete and mismatch.warnings
 
+    async def no_portfolio(): return []
+    service._client.broker_portfolio = no_portfolio
+    empty = await service.get_generic_portfolio()
+    assert not empty.reconciliation_complete
+    assert any("synchronization" in warning for warning in empty.warnings)
+
 
 @pytest.mark.asyncio
 async def test_portfolio_requires_explicit_account_when_ambiguous():

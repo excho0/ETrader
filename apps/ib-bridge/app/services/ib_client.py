@@ -379,6 +379,10 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.portfolio())
 
+    async def market_rule(self, market_rule_id: int):
+        await self.ensure_connected()
+        return await self._ib.reqMarketRuleAsync(market_rule_id)
+
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
         await self.ensure_connected()
         contract = Contract(

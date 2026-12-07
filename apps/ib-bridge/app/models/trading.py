@@ -271,6 +271,18 @@ class ContractCapabilitiesResponse(BaseModel):
                    "exchange or live execution is enabled or verified. Unlisted security types are not guaranteed.")
 
 
+class PriceIncrementItem(BaseModel):
+    low_edge: float
+    increment: float
+
+
+class MarketRuleResponse(BaseModel):
+    market_rule_id: int
+    available: bool
+    increments: list[PriceIncrementItem]
+    notice: str = "Use the rule associated with the intended exchange; a rule does not validate an order or confer trading permission."
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType

@@ -35,6 +35,7 @@ from app.models.trading import (
     GenericPortfolioResponse,
     GenericOpenOrdersResponse,
     ContractCapabilitiesResponse,
+    MarketRuleResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -187,6 +188,15 @@ async def generic_contract_capabilities(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ContractCapabilitiesResponse:
     return contract_capabilities()
+
+
+@router.get("/contracts/market-rules/{market_rule_id}", response_model=MarketRuleResponse)
+async def market_rule(
+    market_rule_id: int,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> MarketRuleResponse:
+    return await trading_service.get_market_rule(market_rule_id)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
