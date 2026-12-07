@@ -146,6 +146,8 @@ request a read-only quote by uniquely resolved contract ID and exchange, with a
 delayed-data fallback. Combo and continuous-future IDs are excluded from this
 generic path. Quote availability and freshness depend on IBKR permissions and
 reported data mode; a quote does not imply risk or order-execution support.
+Option model, bid, ask and last Greeks are returned separately when IBKR has
+already supplied them; they may be absent even when a price is available.
 
 Examples:
 

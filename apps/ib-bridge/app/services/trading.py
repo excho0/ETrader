@@ -51,6 +51,7 @@ from app.models.trading import (
     DiscoveredContract,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    OptionGreeks,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -298,11 +299,29 @@ class TradingService:
         def price(value: object) -> float | None:
             number = self._normalize_optional_float(value)
             return None if number == -1 else number
+        def greeks(value: object) -> OptionGreeks | None:
+            if value is None:
+                return None
+            def field(name: str, sentinel: int) -> float | None:
+                number = self._normalize_optional_float(getattr(value, name, None))
+                return None if number == sentinel else number
+            return OptionGreeks(
+                implied_volatility=field("impliedVol", -1), delta=field("delta", -2),
+                gamma=field("gamma", -2), vega=field("vega", -2), theta=field("theta", -2),
+                option_price=field("optPrice", -1), underlying_price=field("undPrice", -1),
+                present_value_dividends=field("pvDividend", -1),
+            )
         bid, ask, last, close = (price(getattr(ticker, field, None)) for field in ("bid", "ask", "last", "close"))
+        quote_time = getattr(ticker, "time", None)
         return GenericContractQuoteResponse(
             con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
             currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
             bid=bid, ask=ask, last=last, close=close,
+            quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
+            model_greeks=greeks(getattr(ticker, "modelGreeks", None)),
+            bid_greeks=greeks(getattr(ticker, "bidGreeks", None)),
+            ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
+            last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
             quote_available=any(value is not None for value in (bid, ask, last, close)),
         )
 

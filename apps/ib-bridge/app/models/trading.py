@@ -122,6 +122,17 @@ class GenericContractQuoteRequest(BaseModel):
     exchange: str = Field(min_length=1, max_length=64)
 
 
+class OptionGreeks(BaseModel):
+    implied_volatility: float | None = None
+    delta: float | None = None
+    gamma: float | None = None
+    vega: float | None = None
+    theta: float | None = None
+    option_price: float | None = None
+    underlying_price: float | None = None
+    present_value_dividends: float | None = None
+
+
 class GenericContractQuoteResponse(BaseModel):
     con_id: int
     sec_type: str
@@ -133,6 +144,11 @@ class GenericContractQuoteResponse(BaseModel):
     ask: float | None = None
     last: float | None = None
     close: float | None = None
+    quote_time: str | None = None
+    model_greeks: OptionGreeks | None = None
+    bid_greeks: OptionGreeks | None = None
+    ask_greeks: OptionGreeks | None = None
+    last_greeks: OptionGreeks | None = None
     quote_available: bool
     notice: str = "A market-data quote does not indicate execution or risk support."
 
