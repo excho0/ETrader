@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -141,6 +142,8 @@ class MarketQuoteResponse(InstrumentTypeAwareModel):
     data_mode: str
     quote_available: bool = True
     availability_note: str | None = None
+    bid_received_at: datetime | None = None
+    ask_received_at: datetime | None = None
     bid: float | None = None
     ask: float | None = None
     last: float | None = None
@@ -157,6 +160,8 @@ class MarketSnapshotResponse(InstrumentTypeAwareModel):
     data_mode: str
     quote_available: bool = True
     availability_note: str | None = None
+    bid_received_at: datetime | None = None
+    ask_received_at: datetime | None = None
     bid: float | None = None
     ask: float | None = None
     last: float | None = None

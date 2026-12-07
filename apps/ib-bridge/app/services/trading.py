@@ -1447,6 +1447,8 @@ class TradingService:
                     data_mode=str(quote["data_mode"]),
                     quote_available=True,
                     availability_note=closed_note if quote["data_mode"] != "live" else None,
+                    bid_received_at=self._ticker_side_received_at(quote["ticker"], "bid"),
+                    ask_received_at=self._ticker_side_received_at(quote["ticker"], "ask"),
                     bid=self._normalize_positive_price(quote["ticker"].bid),
                     ask=self._normalize_positive_price(quote["ticker"].ask),
                     last=self._normalize_positive_price(quote["ticker"].last),
@@ -1454,6 +1456,15 @@ class TradingService:
                 )
 
         return cast(MarketQuoteResponse, await self._cached_read(cache_key, 3.0, factory))
+
+    @staticmethod
+    def _ticker_side_received_at(ticker: object, side: str) -> datetime | None:
+        # A ticker can mutate after an event; do not attach an earlier timestamp
+        # to a different current price.
+        price = getattr(ticker, side, None)
+        observed = getattr(ticker, f"_etrader_{side}_received_price", None)
+        stamp = getattr(ticker, f"_etrader_{side}_received_at", None)
+        return stamp if isinstance(stamp, datetime) and price is not None and price == observed else None
 
     @staticmethod
     def _merge_availability_notes(primary: str | None, secondary: str | None) -> str | None:
@@ -1509,6 +1520,8 @@ class TradingService:
                 data_mode=quote.data_mode,
                 quote_available=quote.quote_available,
                 availability_note=quote.availability_note,
+                bid_received_at=quote.bid_received_at,
+                ask_received_at=quote.ask_received_at,
                 bid=bid,
                 ask=ask,
                 last=last,
@@ -2193,6 +2206,16 @@ class TradingService:
         market_spread_bps = None
         if request.order_type == "MKT":
             bid, ask = snapshot.bid, snapshot.ask
+            now = datetime.now(UTC)
+            for side, received in (("bid", snapshot.bid_received_at), ("ask", snapshot.ask_received_at)):
+                if received is None or received.tzinfo is None or received.utcoffset() is None:
+                    blockers.append(f"Market order requires a live {side} price receipt time")
+                else:
+                    age = (now - received.astimezone(UTC)).total_seconds()
+                    if age < 0 or age > self._settings.risk_quote_max_age_seconds:
+                        blockers.append(f"Market order {side} price receipt time is stale or in the future")
+            if snapshot.data_mode != "live":
+                blockers.append("Market order requires a live feed with independently timed bid and ask")
             if (bid is None or ask is None or not math.isfinite(bid) or not math.isfinite(ask)
                     or bid <= 0 or ask <= 0 or bid > ask):
                 blockers.append("Market orders require a valid, uncrossed two-sided bid and ask")
