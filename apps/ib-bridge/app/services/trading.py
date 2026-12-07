@@ -2313,6 +2313,8 @@ class TradingService:
         return await self.submit_order(normalized)
 
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
+        if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
+            raise TradingValidationError("OCA submission requires an explicit paper target until broker session and account verification is implemented; use the broker UI to manage live positions")
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
         self._assert_live_order_submission_allowed()
@@ -2798,8 +2800,8 @@ class TradingService:
 
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
-        if self._execution_mode() == "live":
-            raise TradingValidationError("Live order replacement is blocked until modification risk checks are implemented")
+        if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
+            raise TradingValidationError("Order replacement requires an explicit paper target until modification risk checks are implemented")
         try:
             async with self._request_lock:
                 trade = await self._client.replace_order(
