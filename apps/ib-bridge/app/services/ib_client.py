@@ -2,7 +2,8 @@ import asyncio
 import logging
 import math
 from typing import Literal, TypedDict
-from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
+from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
+from ib_async import PortfolioItem
 
 from app.core.config import Settings
 from app.core.instrument_types import InstrumentType
