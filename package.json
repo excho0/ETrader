@@ -19,7 +19,7 @@
     "ib-bridge:start": "uv --directory apps/ib-bridge run uvicorn app.main:app --host 0.0.0.0 --port 8040",
     "ib-bridge:mcp": "uv --directory apps/ib-bridge run python -m app.mcp_server",
     "ib-bridge:mcp:smoke": "uv --directory apps/ib-bridge run python scripts/mcp_smoke.py",
-    "ib-bridge:test": "uv --directory apps/ib-bridge run pytest",
+    "ib-bridge:test": "uv --directory apps/ib-bridge run python -m pytest",
     "ib-bridge:lint": "uv --directory apps/ib-bridge run ruff check .",
     "ib-bridge:format": "uv --directory apps/ib-bridge run ruff format ."
   }
