@@ -143,6 +143,12 @@ orders and executions before recovery. A stored response is only the last respon
 observed by the bridge, not proof that the broker ultimately accepted or filled an
 order. Automatic reconciliation and clearing of unresolved intents are not yet
 implemented; keep LIVE disabled and do not delete the database to bypass a block.
+New order legs receive a derived broker `orderRef`, and diagnostic tools can look
+for matching account-scoped orders and fills cached by the current session. The
+reference and account are stored with the intent; older intents without an account
+need manual verification. A missing cached match does not prove non-submission.
+Replacements keep their original order reference and are not matched by this tool.
+These observations cannot clear an intent or establish broker-history completeness.
 
 Live order submission through the ordinary guardrail path is additionally blocked until
 the system can measure and verify cumulative daily exposure. Live order replacement is
