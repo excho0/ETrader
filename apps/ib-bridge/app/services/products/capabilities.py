@@ -31,8 +31,10 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
         if sec_type == "BAG":
             item.generic_quote = "unsupported"
             item.generic_history = "unsupported"
+            item.explicit_combo_quote = "conditional"
+            item.explicit_combo_history = "conditional"
             item.broker_margin_preview = "unsupported"
-            item.notes.append("BAG contract IDs are shared; leg-aware identity and risk remain incomplete.")
+            item.notes.append("Read-only combo quote and history require explicit legs; availability is broker-dependent. BAG contract IDs are shared and leg-aware execution risk remains incomplete.")
         if sec_type in {"IND", "NEWS"}:
             item.broker_margin_preview = "unsupported"
         result.append(item)

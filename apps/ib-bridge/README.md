@@ -446,3 +446,10 @@ limits or permission to trade. Availability depends on IBKR, venue and account
 subscriptions; this path has not been verified with a live broker subscription.
 See [IBKR spread contracts](https://interactivebrokers.github.io/tws-api/spread_contracts.html)
 and [market-data requests](https://interactivebrokers.github.io/tws-api/md_request.html).
+`POST /api/v1/trading/contracts/combo-history` and
+`trading_combo_contract_history` accept the same explicit legs plus historical
+bar parameters. IBKR derives combination historical data from leg data rather
+than storing separate combination history; availability depends on venue,
+instrument, subscriptions and retention. The returned data mode is unknown,
+and broker-backed testing is still required. See [IBKR historical data](https://interactivebrokers.github.io/tws-api/historical_bars.html)
+and [spread restrictions](https://interactivebrokers.github.io/tws-api/spread_contracts.html).

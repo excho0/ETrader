@@ -10,7 +10,7 @@ from ib_async import PortfolioItem
 from app.core.config import Settings
 from app.core.errors import PreSendQuoteRejected, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import BrokerMarginPreviewRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
+from app.models.trading import BrokerMarginPreviewRequest, ComboHistoryRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
 from ib_async import ComboLeg
@@ -581,15 +581,19 @@ class IBGatewayClient:
                 else "IB did not return a usable live or delayed quote before timeout")
         return contract, ticker, "unavailable", note
 
-    async def combo_contract_quote(self, query: ComboQuoteRequest) -> tuple[Contract, Ticker, str, str | None]:
+    @staticmethod
+    def _explicit_combo_contract(query: ComboQuoteRequest) -> Contract:
         # A BAG conId alone does not identify its legs. Preserve the explicit
         # ordered leg definition instead of qualifying by a shared combo ID.
-        contract = Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
+        return Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
                             exchange=query.exchange.upper(), comboLegs=[
             ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action, exchange=leg.exchange.upper(),
                      openClose=leg.open_close, shortSaleSlot=leg.short_sale_slot,
                      designatedLocation=leg.designated_location, exemptCode=leg.exempt_code)
             for leg in query.legs])
+
+    async def combo_contract_quote(self, query: ComboQuoteRequest) -> tuple[Contract, Ticker, str, str | None]:
+        contract = self._explicit_combo_contract(query)
         errors = []
         ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True)
         errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
@@ -601,6 +605,14 @@ class IBGatewayClient:
         note = (f"IB market data error {errors[-1][0]}: {errors[-1][1]}" if errors
                 else "IB did not return a sized combination bid or ask before timeout")
         return contract, ticker, "unavailable", note
+
+    async def combo_contract_history(self, query: ComboHistoryRequest):
+        contract = self._explicit_combo_contract(query)
+        bars = await self.request_historical_bars(
+            contract, symbol=contract.symbol, timeframe=query.timeframe, duration=query.duration,
+            what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+        )
+        return contract, bars
 
     async def option_chains(self, query: OptionChainRequest):
         details = await self.discover_contracts(ContractDiscoveryRequest(

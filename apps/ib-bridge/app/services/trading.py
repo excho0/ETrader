@@ -54,6 +54,8 @@ from app.models.trading import (
     ContractComboLeg,
     ComboQuoteRequest,
     ComboQuoteResponse,
+    ComboHistoryRequest,
+    ComboHistoryResponse,
     DeltaNeutralFields,
     SecurityIdentifier,
     BondContractDetails,
@@ -493,6 +495,21 @@ class TradingService:
         return OptionChainsResponse(underlying_con_id=underlying.conId, underlying_symbol=underlying.symbol,
             underlying_sec_type=underlying.secType, chains=items, total_chains=len(chains),
             truncated=len(chains) > query.max_chains or any(item.truncated for item in items))
+
+    async def get_combo_history(self, query: ComboHistoryRequest) -> ComboHistoryResponse:
+        try:
+            async with self._request_lock:
+                contract, bars = await self._client.combo_contract_history(query)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        selected = bars[-query.max_bars:]
+        return ComboHistoryResponse(
+            symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+            legs=[leg.model_copy(update={"exchange": leg.exchange.upper()}) for leg in query.legs],
+            timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show.upper(),
+            use_rth=query.use_rth, total_bars=len(bars), truncated=len(bars) > len(selected),
+            bars=[self._normalize_historical_bar(bar) for bar in selected],
+        )
 
     async def get_generic_history(self, query: GenericHistoryRequest) -> GenericHistoryResponse:
         try:

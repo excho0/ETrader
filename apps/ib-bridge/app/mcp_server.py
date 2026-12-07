@@ -40,6 +40,8 @@ from app.models.trading import (
     ContractDiscoveryResponse,
     ComboQuoteRequest,
     ComboQuoteResponse,
+    ComboHistoryRequest,
+    ComboHistoryResponse,
     BrokerMarginPreviewRequest,
     BrokerMarginPreviewResponse,
     GenericContractQuoteRequest,
@@ -189,6 +191,19 @@ async def combo_contract_quote(query: ComboQuoteRequest) -> ComboQuoteResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_combo_quote(query)
+
+
+@mcp.tool(
+    name="trading_combo_contract_history",
+    title="Read combination contract history",
+    description="Request broker historical bars for explicit combo legs. Read-only; IBKR derives combo history from leg data.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def combo_contract_history(query: ComboHistoryRequest) -> ComboHistoryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_combo_history(query)
 
 
 @mcp.tool(
