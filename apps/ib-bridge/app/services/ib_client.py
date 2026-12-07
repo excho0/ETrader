@@ -3,7 +3,7 @@ import copy
 import logging
 import math
 from typing import Literal, TypedDict
-from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
+from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
@@ -288,6 +288,10 @@ class IBGatewayClient:
     async def positions(self) -> list[Position]:
         await self.ensure_connected()
         return list(self._ib.positions())
+
+    async def portfolio(self) -> list[PortfolioItem]:
+        await self.ensure_connected()
+        return list(self._ib.portfolio())
 
     async def open_trades(self) -> list[Trade]:
         await self.ensure_connected()
