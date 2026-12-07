@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.instrument_types import InstrumentType, ensure_supported_instrument_type
@@ -475,6 +477,7 @@ class ApprovalMandateRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     target_mode: str = Field(default="paper", pattern="^(paper|live|auto)$")
     symbols: list[str] = Field(default_factory=list)
+    contract_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(min_length=1, max_length=100)
     actions: list[str] = Field(default_factory=list)
     max_order_notional: float = Field(gt=0, allow_inf_nan=False)
     max_uses: int = Field(default=1, ge=1)
@@ -485,6 +488,13 @@ class ApprovalMandateRequest(InstrumentTypeAwareModel):
     run_id: str | None = Field(default=None, min_length=1, max_length=128)
     strategy_id: str | None = Field(default=None, min_length=1, max_length=128)
 
+    @field_validator("contract_ids")
+    @classmethod
+    def unique_contract_ids(cls, values: list[int]) -> list[int]:
+        if len(values) != len(set(values)):
+            raise ValueError("Contract IDs must be unique")
+        return values
+
 
 class ApprovalMandateResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
@@ -494,6 +504,7 @@ class ApprovalMandateResponse(InstrumentTypeAwareModel):
     expires_at: str
     target_mode: str
     symbols: list[str] = []
+    contract_ids: list[int] = Field(default_factory=list)
     actions: list[str] = []
     max_order_notional: float
     account: str | None = None
