@@ -355,3 +355,8 @@ currency. Conflicting duplicate fields or exchange rates are unavailable rather
 than guessed. The unique NetLiquidation currency is used when IBKR does not
 provide an explicit base currency; this inference and account-summary freshness
 require broker validation before LIVE use.
+
+Bridge-managed console and file handlers suppress routine Peewee SQL debug
+records and redact Peewee diagnostic messages and tracebacks. This does not
+sanitize historical logs, the SQLite database itself, separately configured
+handlers, or logs from other containers; protect and retain those separately.
