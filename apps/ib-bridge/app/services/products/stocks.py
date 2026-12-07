@@ -146,6 +146,7 @@ class StockProductAdapter(ProductAdapter):
         limit_price: float | None,
         stop_price: float | None,
         time_in_force: str,
+        binding: tuple[int, str],
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         order = Order()
@@ -160,7 +161,7 @@ class StockProductAdapter(ProductAdapter):
         if order_type == "STP LMT":
             order.lmtPrice = limit_price
             order.auxPrice = stop_price
-        return client.ib.placeOrder(qualified_contract, order)
+        return client._place_bound_paper_order(qualified_contract, order, binding)
 
     async def place_bracket_order(
         self,
@@ -173,6 +174,7 @@ class StockProductAdapter(ProductAdapter):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         orders = client.ib.bracketOrder(
@@ -185,7 +187,7 @@ class StockProductAdapter(ProductAdapter):
         trades: list = []
         for order in orders:
             order.tif = time_in_force
-            trades.append(client.ib.placeOrder(qualified_contract, order))
+            trades.append(client._place_bound_paper_order(qualified_contract, order, binding))
         return trades
 
     async def place_position_exit_oca(
@@ -197,6 +199,7 @@ class StockProductAdapter(ProductAdapter):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         oca_group = f"etrader-exit-{spec.symbol}-{uuid4()}"
@@ -219,6 +222,6 @@ class StockProductAdapter(ProductAdapter):
         stop_loss.ocaGroup = oca_group
         stop_loss.ocaType = 1
 
-        tp_trade = client.ib.placeOrder(qualified_contract, take_profit)
-        sl_trade = client.ib.placeOrder(qualified_contract, stop_loss)
+        tp_trade = client._place_bound_paper_order(qualified_contract, take_profit, binding)
+        sl_trade = client._place_bound_paper_order(qualified_contract, stop_loss, binding)
         return oca_group, tp_trade, sl_trade

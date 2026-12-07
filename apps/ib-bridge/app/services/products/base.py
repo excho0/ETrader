@@ -47,6 +47,7 @@ class ProductAdapter(Protocol):
         limit_price: float | None,
         stop_price: float | None,
         time_in_force: str,
+        binding: tuple[int, str],
     ) -> Trade: ...
 
     async def place_bracket_order(
@@ -60,6 +61,7 @@ class ProductAdapter(Protocol):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
     ) -> list[Trade]: ...
 
     async def place_position_exit_oca(
@@ -71,4 +73,5 @@ class ProductAdapter(Protocol):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
     ) -> tuple[str, Trade, Trade]: ...
