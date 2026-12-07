@@ -406,6 +406,8 @@ class IBGatewayClient:
         contract = matches[0].contract
         if not contract.secType or contract.secType in {"BAG", "CONTFUT", "IND", "NEWS"}:
             raise ValueError("This contract type is not supported for margin preview")
+        if query.limit_price <= 0 and contract.secType != "FUT":
+            raise ValueError("Non-positive what-if prices are supported only for resolved futures")
         accounts = await self.managed_accounts()
         if query.account not in accounts:
             raise ValueError("Selected account is not managed by this broker session")

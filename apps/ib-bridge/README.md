@@ -192,7 +192,10 @@ some minimum lot sizes are not available through the API.
 `POST /api/v1/trading/contracts/margin-preview` and MCP
 `trading_broker_margin_preview` request an IBKR what-if estimate for a limit
 order on a uniquely identified single contract and explicitly selected managed
-account. IBKR may reject the request or return incomplete estimates, especially
+account. Signed and zero limit prices can be requested only when the broker
+resolves the security type to `FUT`; acceptance remains subject to IBKR and
+venue rules. Discovery accepts finite negative option strikes and delta-neutral
+reference prices, which exist in some futures markets. IBKR may reject the request or return incomplete estimates, especially
 when the account or instrument is unsupported. This is not an order approval,
 execution permission, final margin or commission, or a substitute for risk
 controls. Combination contracts and non-tradable reference contracts are not
