@@ -72,7 +72,8 @@ def test_trading_day_rollover_retains_open_reservations(ledger):
         ledger.reserve("DU1", "next-day", "21", "100", after)
 
 
-@pytest.mark.parametrize("amount", ["0", "-1", "NaN", "Infinity", "0.0000001", "not-a-number"])
+@pytest.mark.parametrize("amount", ["0", "-1", "NaN", "Infinity", "0.0000001", "not-a-number",
+                                      "0.0000009999999999999999999999999999999", "1e1000000"])
 def test_invalid_amount_is_rejected(ledger, amount):
     with pytest.raises(LedgerError):
         ledger.reserve("DU1", "bad", amount, "100", datetime.now(UTC))

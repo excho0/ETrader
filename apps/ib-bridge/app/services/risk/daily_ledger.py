@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -15,8 +15,16 @@ class LedgerError(ValueError):
 
 def _units(value: str) -> int:
     try:
+        if not isinstance(value, str) or len(value) > 128:
+            raise LedgerError("Amount must be a bounded decimal string")
         number = Decimal(value)
-        scaled = number * 1_000_000
+        if not number.is_finite() or abs(number.adjusted()) > 100:
+            raise LedgerError("Amount is outside the supported range")
+        # Decimal's process-wide context can round very long fractions; use
+        # enough precision to ensure the six-place check is exact.
+        with localcontext() as context:
+            context.prec = max(28, len(number.as_tuple().digits) + 10)
+            scaled = number * 1_000_000
         if not number.is_finite() or number <= 0 or scaled != scaled.to_integral_value():
             raise LedgerError("Amount must be positive and have at most six decimal places")
         result = int(scaled)
