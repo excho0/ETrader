@@ -11,6 +11,7 @@ from app.models.trading import (
     ApprovalMandateRequest,
     MarketSnapshotResponse,
     OrderPreviewRequest,
+    OrderReplaceRequest,
     OrderSubmissionResponse,
     PositionExitOcaRequest,
     SymbolConflictResponse,
@@ -388,6 +389,15 @@ async def test_live_oca_exit_is_blocked_even_if_live_submission_enabled() -> Non
     with pytest.raises(TradingValidationError, match="OCA submission requires an explicit paper target"):
         await service.submit_position_exit_oca(PositionExitOcaRequest(
             symbol="AAPL", quantity=1, take_profit_price=102, stop_loss_price=99))
+
+
+@pytest.mark.asyncio
+async def test_replace_order_respects_disabled_and_read_only_settings() -> None:
+    for settings in (Settings(env="test", allow_paper_orders=False, ib_read_only=False),
+                     Settings(env="test", allow_paper_orders=True, ib_read_only=True)):
+        service = StubTradingService(settings)
+        with pytest.raises(TradingValidationError, match="replacement is blocked"):
+            await service.replace_order(OrderReplaceRequest(order_id="1", quantity=2))
 
 
 @pytest.mark.asyncio
