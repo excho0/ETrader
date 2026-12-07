@@ -112,7 +112,7 @@ cp ib-tws.env.example ib-tws.env
 docker compose --profile tws --profile mcp up -d --build
 ```
 
-Stop the current profile before switching between Gateway and TWS. The bridge uses the Compose network hostnames and internal API ports when it runs as a container.
+Stop the current profile before switching between Gateway and TWS. For a Compose-managed TWS, the bridge connects over the private Compose network to `ib-tws:7499` for paper and `ib-tws:7498` for live. The host's loopback-only port mappings are for local host clients.
 
 ### Connect the bridge to TWS on the host
 
