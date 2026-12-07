@@ -374,3 +374,11 @@ the new order's own notional remains separately estimated. A missing usable
 price is reported as uncertainty. Stop and auxiliary fields may be triggers or
 other parameters; neither they nor sell limits cap future execution prices.
 These estimates do not establish complete cross-symbol or daily risk.
+
+Gross-risk estimates also include visible open orders on other stock and forex
+contracts when account, quantity, price and base-currency conversion are
+available. Orders that cannot be valued, including unsupported derivative
+units, block new submission rather than contributing zero. The estimate can
+use an order field or a matching portfolio mark; neither proves freshness or
+bounds execution price. It does not prove complete broker visibility or daily
+exposure accounting, and can conservatively block a reducing order.

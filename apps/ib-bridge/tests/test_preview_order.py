@@ -868,3 +868,30 @@ async def test_pending_limit_uses_account_base_exchange_rate():
     assert guard.estimated_resulting_position_notional == pytest.approx(11000)
     assert guard.estimated_resulting_position_notional_base == pytest.approx(36300)
     assert guard.estimated_notional_base == pytest.approx(330.33)
+
+
+async def test_other_contract_pending_notional_contributes_to_gross_limit():
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False,
+                                          risk_max_daily_new_exposure=5000))
+    original = service.get_symbol_exposure
+    async def exposure(**kwargs):
+        return (await original(**kwargs)).model_copy(update={'other_open_order_count': 1,
+            'other_open_order_base_currency': 'USD', 'other_open_order_estimated_base_notional': 4900})
+    service.get_symbol_exposure = exposure
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=2,
+                                                                        order_type='LMT', limit_price=100))
+    assert any('max_daily_new_exposure' in b for b in guard.blockers)
+
+
+@pytest.mark.parametrize('changes', [
+    {'other_open_order_count': 1, 'other_open_orders_unvalued': 1},
+    {'other_open_order_count': 1, 'other_open_order_base_currency': 'ILS', 'other_open_order_estimated_base_notional': 10},
+])
+async def test_other_contract_unknown_or_mismatched_currency_blocks_gross_risk(changes):
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    original = service.get_symbol_exposure
+    async def exposure(**kwargs): return (await original(**kwargs)).model_copy(update=changes)
+    service.get_symbol_exposure = exposure
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                        order_type='LMT', limit_price=100))
+    assert any('other' in b and 'gross exposure' in b for b in guard.blockers)

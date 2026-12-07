@@ -2143,6 +2143,11 @@ class TradingService:
                 raise TradingValidationError("Exposure requires a qualified contract ID")
             positions = await self._client.positions()
             trades = await self._client.risk_open_trades()
+            other_trades = [trade for trade in trades
+                            if (getattr(trade.order, "account", "") or "") in ("", account)
+                            and getattr(trade.contract, "conId", 0) != contract.conId]
+            other_summary = await self._client.account_summary() if other_trades else []
+            other_portfolio = await self._client.portfolio() if other_trades else []
             accounts_after = await self._client.managed_accounts()
             if (not self._client.is_connected() or self._client._session_generation != generation
                     or accounts_after != accounts):
@@ -2169,6 +2174,9 @@ class TradingService:
         open_order_count = 0
         highest_known_open_order_price = None
         open_orders_without_known_price = 0
+        other_base_currency = self._account_base_currency(other_summary, account) if other_trades else None
+        other_estimate, other_unvalued = self._estimate_other_pending_orders(
+            other_trades, other_portfolio, other_summary, account, other_base_currency)
         for trade in trades:
             order_account = getattr(trade.order, "account", "")
             if order_account and order_account != account:
@@ -2225,6 +2233,10 @@ class TradingService:
             open_order_count=open_order_count,
             highest_known_open_order_price=highest_known_open_order_price,
             open_orders_without_known_price=open_orders_without_known_price,
+            other_open_order_count=len(other_trades),
+            other_open_orders_unvalued=other_unvalued,
+            other_open_order_base_currency=other_base_currency,
+            other_open_order_estimated_base_notional=other_estimate,
             net_open_order_quantity=net_open_order_quantity,
             has_position=not math.isclose(current_position, 0.0),
             has_open_orders=open_order_count > 0,
@@ -2505,15 +2517,20 @@ class TradingService:
             gross_position_value = account_risk.gross_position_value
             pending_notional_base = ((exposure.open_buy_quantity + exposure.open_sell_quantity) * position_reference_price * fx_rate
                                      if fx_rate is not None and fx_rate > 0 else None)
-            if (gross_position_value is None or estimated_notional_base is None or pending_notional_base is None
+            if exposure.other_open_orders_unvalued:
+                blockers.append("Cannot calculate gross exposure: visible orders on other contracts could not be valued")
+            elif exposure.other_open_order_count and exposure.other_open_order_base_currency != account_risk.base_currency:
+                blockers.append("Cannot calculate gross exposure: other-order base currency differs from the risk account")
+            elif (gross_position_value is None or estimated_notional_base is None or pending_notional_base is None
                     or not math.isfinite(pending_notional_base)):
                 blockers.append("Cannot calculate gross exposure: account value or exchange rate is unavailable")
-            elif gross_position_value + estimated_notional_base + pending_notional_base > profile.max_daily_new_exposure:
+            elif (gross_position_value + estimated_notional_base + pending_notional_base
+                  + exposure.other_open_order_estimated_base_notional > profile.max_daily_new_exposure):
                 blockers.append(
                     f"Estimated new exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}"
                 )
             else:
-                warnings.append("Gross exposure estimate includes visible same-contract orders at the reference price; it is not a daily exposure calculation or a bound on execution price")
+                warnings.append("Gross exposure estimate includes visible pending orders at known prices; it is not a daily exposure calculation or a bound on execution price")
 
         open_order_count_symbol = exposure.open_order_count
         if open_order_count_symbol >= profile.max_open_orders_per_symbol:
@@ -4064,6 +4081,44 @@ class TradingService:
     def _preferred_account(summary: list[BrokerAccountValue]) -> str | None:
         accounts = {str(item.account) for item in summary if item.account and item.account != "All"}
         return next(iter(accounts)) if len(accounts) == 1 else None
+
+    @classmethod
+    def _estimate_other_pending_orders(cls, trades: list, portfolio: list, summary: list,
+                                       account: str, base_currency: str | None) -> tuple[float, int]:
+        total_base = 0.0
+        unvalued = 0
+        for trade in trades:
+            contract, order = trade.contract, trade.order
+            contract_id = getattr(contract, "conId", 0)
+            currency = getattr(contract, "currency", "")
+            multiplier = str(getattr(contract, "multiplier", "") or "")
+            total = cls._normalize_optional_float(getattr(order, "totalQuantity", None))
+            remaining = cls._normalize_optional_float(getattr(trade.orderStatus, "remaining", None))
+            if (not base_currency or cls._preferred_account(summary) != account or not contract_id
+                    or getattr(contract, "secType", "") not in {"STK", "CASH"} or multiplier not in {"", "1"}
+                    or not currency or getattr(order, "action", "") not in {"BUY", "SELL"}
+                    or total is None or total <= 0 or (remaining is not None and remaining > total)):
+                unvalued += 1
+                continue
+            matches = [item for item in portfolio if item.account == account and item.contract.conId == contract_id]
+            if len(matches) > 1:
+                unvalued += 1
+                continue
+            candidates = [cls._normalize_positive_price(getattr(order, field, None)) for field in ("lmtPrice", "auxPrice")]
+            if matches:
+                candidates.append(cls._normalize_positive_price(getattr(matches[0], "marketPrice", None)))
+            prices = [price for price in candidates if price is not None]
+            rate = 1.0 if currency == base_currency else cls._exchange_rate_to_base(summary, account, currency)
+            if not prices or rate is None or rate <= 0:
+                unvalued += 1
+                continue
+            quantity = remaining if remaining is not None and remaining > 0 else total
+            amount = quantity * max(prices) * rate
+            if not math.isfinite(amount) or not math.isfinite(total_base + amount):
+                unvalued += 1
+                continue
+            total_base += amount
+        return total_base, unvalued
 
     @staticmethod
     def _account_base_currency(summary: list[BrokerAccountValue], account: str | None) -> str | None:
