@@ -2,11 +2,11 @@ import asyncio
 import logging
 import math
 from typing import Literal, TypedDict
-from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
+from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
 
 from app.core.config import Settings
 from app.core.instrument_types import InstrumentType
-from app.models.trading import InstrumentContractSpec
+from app.models.trading import ContractDiscoveryRequest, InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
 
 
@@ -372,6 +372,43 @@ class IBGatewayClient:
         if not details:
             return None
         return details[0]
+
+    async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
+        await self.ensure_connected()
+        contract = Contract(
+            secType=query.sec_type.upper(), conId=query.con_id, symbol=query.symbol.upper(),
+            exchange=query.exchange.upper(), currency=query.currency.upper(),
+            primaryExchange=query.primary_exchange.upper(), localSymbol=query.local_symbol,
+            tradingClass=query.trading_class, lastTradeDateOrContractMonth=query.expiry,
+            strike=query.strike, right=query.right.upper(), multiplier=query.multiplier,
+            secIdType=query.sec_id_type.upper(), secId=query.sec_id, includeExpired=query.include_expired,
+            comboLegs=[ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action,
+                                exchange=leg.exchange, openClose=leg.open_close,
+                                shortSaleSlot=leg.short_sale_slot, designatedLocation=leg.designated_location,
+                                exemptCode=leg.exempt_code) for leg in query.combo_legs],
+        )
+        return list(await asyncio.wait_for(
+            self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
+        ))
+
+    async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
+        details = await self.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
+        contracts = [item.contract for item in details if item.contract is not None and item.contract.conId == con_id]
+        if len(contracts) != 1:
+            raise ValueError("Contract ID did not resolve to exactly one broker contract")
+        contract = contracts[0]
+        if contract.secType in {"BAG", "CONTFUT"}:
+            raise ValueError("Generic quotes do not support BAG or continuous futures by contract ID")
+        contract.exchange = exchange.upper()
+
+        def has_quote(ticker: Ticker) -> bool:
+            return any(isinstance(v, (int, float)) and math.isfinite(float(v)) and v != -1
+                       for v in (ticker.bid, ticker.ask, ticker.last, ticker.close))
+
+        ticker = await self.request_market_data(contract, market_data_type=1)
+        if not has_quote(ticker):
+            ticker = await self.request_market_data(contract, market_data_type=3)
+        return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
 
     async def request_historical_bars(
         self,
@@ -785,7 +822,7 @@ class IBGatewayClient:
     @staticmethod
     def ticker_has_value(ticker: Ticker) -> bool:
         for value in (ticker.bid, ticker.ask, ticker.last, ticker.close):
-            if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            if isinstance(value, (int, float)) and math.isfinite(float(value)) and value != -1:
                 return True
         return False
 

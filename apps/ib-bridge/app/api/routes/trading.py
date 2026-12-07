@@ -24,6 +24,10 @@ from app.models.trading import (
     CancelAllOrdersResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
+    ContractDiscoveryRequest,
+    ContractDiscoveryResponse,
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -114,6 +118,24 @@ async def supported_instrument_types(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> SupportedInstrumentTypesResponse:
     return await trading_service.get_supported_instrument_types()
+
+
+@router.post("/contracts/discover", response_model=ContractDiscoveryResponse)
+async def discover_contracts(
+    query: ContractDiscoveryRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> ContractDiscoveryResponse:
+    return await trading_service.discover_contracts(query)
+
+
+@router.post("/contracts/quote", response_model=GenericContractQuoteResponse)
+async def generic_contract_quote(
+    query: GenericContractQuoteRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> GenericContractQuoteResponse:
+    return await trading_service.get_generic_contract_quote(query)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
