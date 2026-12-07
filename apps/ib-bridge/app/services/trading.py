@@ -1413,63 +1413,10 @@ class TradingService:
             if cast(str | None, row.latest_status) in active_statuses
         }
         unknown_broker_order_ids = sorted(order_id for order_id in broker_open_ids if order_id not in local_active_ids)
-        if unknown_broker_order_ids:
-            trades_by_order_id = {str(trade.order.orderId): trade for trade in trade_rows}
-            for order_id in unknown_broker_order_ids:
-                trade = trades_by_order_id.get(order_id)
-                if trade is None:
-                    continue
-                open_order = self._open_order_response(trade)
-                self._record_order_lifecycle(
-                    order_id=open_order.order_id,
-                    source_event_type="broker_reconcile_open_order",
-                    symbol=open_order.symbol,
-                    action=open_order.action,
-                    order_type=open_order.order_type,
-                    quantity=open_order.total_quantity,
-                    limit_price=open_order.limit_price,
-                    stop_price=open_order.stop_price,
-                    time_in_force=open_order.time_in_force,
-                    latest_status=open_order.status,
-                    payload=open_order.model_dump(),
-                )
-            latest_lifecycle_rows = self._latest_order_lifecycle_rows()
-            local_active_ids = {
-                cast(str, row.order_id)
-                for row in latest_lifecycle_rows
-                if cast(str | None, row.latest_status) in active_statuses
-            }
-            unknown_broker_order_ids = sorted(order_id for order_id in broker_open_ids if order_id not in local_active_ids)
+        # The broker observation can be incomplete and order IDs are not globally
+        # unique across clients. Never mutate lifecycle history based on absence,
+        # and retain discrepancies in the response for the operator.
         stale_local_active_order_ids = sorted(order_id for order_id in local_active_ids if order_id not in broker_open_ids)
-        if stale_local_active_order_ids:
-            latest_by_order_id = {
-                cast(str, row.order_id): row
-                for row in latest_lifecycle_rows
-                if cast(str | None, row.order_id) is not None
-            }
-            for order_id in stale_local_active_order_ids:
-                row = latest_by_order_id.get(order_id)
-                self._record_order_lifecycle(
-                    order_id=order_id,
-                    source_event_type="broker_reconcile_missing",
-                    symbol=cast(str | None, row.symbol) if row is not None else None,
-                    action=cast(str | None, row.action) if row is not None else None,
-                    order_type=cast(str | None, row.order_type) if row is not None else None,
-                    quantity=self._deserialize_optional_float(cast(str | None, row.quantity)) if row is not None else None,
-                    limit_price=self._deserialize_optional_float(cast(str | None, row.limit_price)) if row is not None else None,
-                    stop_price=self._deserialize_optional_float(cast(str | None, row.stop_price)) if row is not None else None,
-                    time_in_force=cast(str | None, row.time_in_force) if row is not None else None,
-                    latest_status="BrokerMissing",
-                    client_request_id=cast(str | None, row.client_request_id) if row is not None else None,
-                    payload={"order_id": order_id, "status": "BrokerMissing"},
-                )
-            latest_lifecycle_rows = self._latest_order_lifecycle_rows()
-            local_active_ids = {
-                cast(str, row.order_id)
-                for row in latest_lifecycle_rows
-                if cast(str | None, row.latest_status) in active_statuses
-            }
-            stale_local_active_order_ids = sorted(order_id for order_id in local_active_ids if order_id not in broker_open_ids)
 
         tracked_query = cast(
             ModelSelect,
@@ -1493,8 +1440,11 @@ class TradingService:
             summary.append(f"Local lifecycle shows {len(stale_local_active_order_ids)} active order(s) not present at broker")
         if unexpected_position_symbols:
             summary.append(f"Broker has unexpected positions for symbols: {', '.join(unexpected_position_symbols)}")
-        if not summary:
-            summary.append("Broker and local lifecycle state are consistent at the current snapshot")
+        summary.append(
+            "Observation is incomplete: order IDs are not globally unique and execution history, "
+            "account scope and broker snapshot completeness have not been verified. "
+            "This comparison cannot establish reconciliation or authorize trading."
+        )
         return BrokerReconciliationResponse(
             connected=self._client.is_connected(),
             connected_mode=self._client.connected_mode,
@@ -1503,7 +1453,7 @@ class TradingService:
             unknown_broker_order_ids=unknown_broker_order_ids,
             stale_local_active_order_ids=stale_local_active_order_ids,
             unexpected_position_symbols=unexpected_position_symbols,
-            healthy=not (unknown_broker_order_ids or stale_local_active_order_ids or unexpected_position_symbols),
+            healthy=False,
             summary=summary,
         )
 

@@ -420,3 +420,11 @@ marks existing guards unknown, and older bridge versions fail closed when they
 try to create a guard after migration. Upgrade all processes together. The guard
 does not coordinate separate databases or external broker clients, or guarantee
 fresh broker state; LIVE remains blocked.
+
+The broker reconciliation endpoint is an observational comparison, not proof
+of reconciliation: its order IDs can collide across clients, account scope and
+snapshot completeness are unverified, and it does not reconcile executions.
+It does not update lifecycle history and reports `reconciliation_complete=false`
+and `healthy=false`. Earlier versions may have written `BrokerMissing` lifecycle
+events based on incomplete observations; investigate those records against the
+broker rather than treating them as evidence of a terminal order.

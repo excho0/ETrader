@@ -1094,6 +1094,7 @@ class BrokerReconciliationResponse(BaseModel):
     unknown_broker_order_ids: list[str] = []
     stale_local_active_order_ids: list[str] = []
     unexpected_position_symbols: list[str] = []
+    reconciliation_complete: bool = False
     healthy: bool
     summary: list[str] = []
 
