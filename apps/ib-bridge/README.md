@@ -440,6 +440,16 @@ source had no active guard. Existing guard identity and submission intents are
 retained in the backup. The running source is not changed. Protect and encrypt
 backups separately: they contain account and trading records.
 
+To encrypt a completed, quarantined standalone backup for an existing OpenPGP
+encryption key, use `python scripts/encrypt_backup.py BACKUP NEW_OUTPUT.gpg
+--recipient FULL_FINGERPRINT`. GnuPG must be installed and the full fingerprint
+must be verified out of band; the tool does not fetch keys, choose a recipient,
+upload data or delete the plaintext. It creates a mode-0600 encrypted file
+without overwriting an existing destination. Store the private key and recovery
+instructions separately, verify decryption in a secure isolated location, and
+apply the quarantine and reconciliation rules to the decrypted copy. The
+existing plaintext backup remains sensitive and must be protected separately.
+
 For an older source schema, the tool adds only the guard schema to the copy; it
 does not run other migrations or change their recorded status. On a later test
 restore, guard-aware code must perform its normal migrations before use. Older
