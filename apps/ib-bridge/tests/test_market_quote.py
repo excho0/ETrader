@@ -54,3 +54,23 @@ async def test_closed_venue_note_is_preserved_when_quote_unavailable() -> None:
         "Market data error 10089 for symbol=AAPL | "
         "NMS is currently closed per IB trading hours"
     )
+
+
+@pytest.mark.asyncio
+async def test_market_snapshot_cache_is_bound_to_connection_generation() -> None:
+    service = TradingService(Settings(env="test"))
+    async def closed_note(_spec): return None
+    calls = []
+    async def market_quote(_spec):
+        calls.append(client._session_generation)
+        return {"ticker": SimpleNamespace(contract=SimpleNamespace(conId=client._session_generation),
+                  bid=100.0, ask=100.2, last=100.1, close=99.5), "data_mode": "live"}
+    client = SimpleNamespace(market_quote=market_quote, _session_generation=1)
+    service._instrument_closed_note = closed_note
+    service._client = client
+    first = await service.get_instrument_snapshot(InstrumentContractSpec(symbol="AAPL"))
+    assert first.con_id == 1
+    assert (await service.get_instrument_snapshot(InstrumentContractSpec(symbol="AAPL"))).con_id == 1
+    client._session_generation = 2
+    assert (await service.get_instrument_snapshot(InstrumentContractSpec(symbol="AAPL"))).con_id == 2
+    assert calls == [1, 2]

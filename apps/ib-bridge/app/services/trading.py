@@ -1616,7 +1616,7 @@ class TradingService:
         self,
         spec: InstrumentContractSpec,
     ) -> MarketQuoteResponse:
-        cache_key = self._instrument_cache_key("market_quote", spec)
+        cache_key = self._instrument_cache_key("market_quote", spec) + f":session={getattr(self._client, '_session_generation', None)}"
         async def factory() -> MarketQuoteResponse:
             async with self._request_lock:
                 self._logger.info(
@@ -1687,6 +1687,7 @@ class TradingService:
                 return MarketQuoteResponse(
                     instrument_type=spec.instrument_type,
                     symbol=spec.symbol,
+                    con_id=getattr(getattr(quote["ticker"], "contract", None), "conId", None) or None,
                     exchange=spec.exchange,
                     currency=spec.currency,
                     data_mode=str(quote["data_mode"]),
@@ -1731,7 +1732,7 @@ class TradingService:
         self,
         spec: InstrumentContractSpec,
     ) -> MarketSnapshotResponse:
-        cache_key = self._instrument_cache_key("market_snapshot", spec)
+        cache_key = self._instrument_cache_key("market_snapshot", spec) + f":session={getattr(self._client, '_session_generation', None)}"
         async def factory() -> MarketSnapshotResponse:
             quote = await self.get_market_quote(spec)
             bid = quote.bid
@@ -1747,6 +1748,7 @@ class TradingService:
             return MarketSnapshotResponse(
                 instrument_type=spec.instrument_type,
                 symbol=spec.symbol,
+                con_id=quote.con_id,
                 exchange=spec.exchange,
                 currency=spec.currency,
                 primary_exchange=spec.primary_exchange,
@@ -2109,6 +2111,7 @@ class TradingService:
         return SymbolExposureResponse(
             instrument_type=instrument_type,
             symbol=symbol,
+            con_id=contract.conId,
             exchange=exchange,
             currency=currency,
             primary_exchange=primary_exchange,
@@ -2156,6 +2159,7 @@ class TradingService:
         return SymbolConflictResponse(
             instrument_type=instrument_type,
             symbol=symbol,
+            con_id=exposure.con_id,
             conflict_detected=bool(reasons),
             severity=severity,
             reasons=reasons,
@@ -2252,6 +2256,12 @@ class TradingService:
 
         if expected_account is not None and account_risk.account != expected_account:
             blockers.append("Risk account does not match the broker account selected for submission")
+        if expected_account is not None and not exposure.con_id:
+            blockers.append("Risk evaluation did not resolve a broker contract ID")
+        if expected_account is not None and snapshot.quote_available and snapshot.con_id != exposure.con_id:
+            blockers.append("Market quote contract does not match the risk-checked contract")
+        if expected_account is not None and conflicts.con_id != exposure.con_id:
+            blockers.append("Order conflict check contract does not match the risk-checked contract")
 
         # The current daily limit uses gross holdings, not today's accumulated
         # exposure. Never claim that it protects a live account.
@@ -2395,6 +2405,15 @@ class TradingService:
         else:
             checks.append("No duplicate-order conflicts detected")
 
+        if request.action == "BUY" and request.position_intent == "reduce":
+            remaining_reducible_position = max(-exposure.current_position - exposure.open_buy_quantity, 0.0)
+            if exposure.current_position >= 0:
+                blockers.append("Buy reduction requires an existing short position")
+            elif request.quantity > remaining_reducible_position:
+                blockers.append("Buy quantity exceeds currently reducible short position after accounting for existing open buy orders")
+            else:
+                checks.append("Buy quantity stays within the currently held short position")
+
         if request.action == "SELL":
             remaining_reducible_position = max(exposure.current_position - exposure.open_sell_quantity, 0.0)
             if request.position_intent in {"auto", "reduce"}:
@@ -2456,6 +2475,7 @@ class TradingService:
         response = ExecutionGuardrailsResponse(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
+            con_id=exposure.con_id,
             action=request.action,
             quantity=request.quantity,
             order_type=request.order_type,
@@ -2578,7 +2598,7 @@ class TradingService:
         return await self.submit_order(normalized)
 
     async def preview_reduce_position(self, request: ReducePositionRequest) -> PositionActionPlanResponse:
-        normalized = await self._normalize_reduce_position_request(request)
+        normalized, _ = await self._normalize_reduce_position_request(request)
         preview = await self.preview_order(normalized)
         guardrails = await self.get_execution_guardrails(normalized)
         advice = await self.advise_order(normalized)
@@ -2590,8 +2610,9 @@ class TradingService:
         )
 
     async def submit_reduce_position(self, request: ReducePositionRequest) -> OrderSubmissionResponse:
-        normalized = await self._normalize_reduce_position_request(request)
-        return await self.submit_order(normalized)
+        binding = await self._capture_paper_order_binding()
+        normalized, con_id = await self._normalize_reduce_position_request(request)
+        return await self.submit_order(normalized, _binding=binding, _expected_con_id=con_id)
 
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
         if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
@@ -2614,6 +2635,8 @@ class TradingService:
             currency=request.currency,
             primary_exchange=request.primary_exchange,
         )
+        if not exposure.con_id:
+            raise TradingValidationError("OCA position requires a qualified broker contract ID")
         if exposure.current_position <= 0:
             raise TradingValidationError(
                 "Position exit OCA currently supports reducing an existing long position only"
@@ -2652,6 +2675,7 @@ class TradingService:
                     stop_loss_price=request.stop_loss_price,
                     time_in_force=request.time_in_force,
                     expected_binding=binding,
+                    expected_con_id=exposure.con_id,
                 )
             order_id = f"{take_profit_trade.order.orderId}:{stop_loss_trade.order.orderId}"
             status = f"{take_profit_trade.orderStatus.status}/{stop_loss_trade.orderStatus.status}"
@@ -2713,7 +2737,8 @@ class TradingService:
             eligible_for_submission=(guardrails.policy_decision == "allowed" and self._settings.allow_paper_orders),
         )
 
-    async def submit_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
+    async def submit_order(self, request: OrderPreviewRequest, *, _binding: tuple[int, str] | None = None,
+                           _expected_con_id: int | None = None) -> OrderSubmissionResponse:
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
         self._assert_live_order_submission_allowed()
@@ -2730,16 +2755,18 @@ class TradingService:
                 self._runtime.pending_request_ids.add(request.client_request_id)
 
         try:
-            binding = await self._capture_paper_order_binding()
+            binding = _binding if _binding is not None else await self._capture_paper_order_binding()
             guardrails = await self.get_execution_guardrails(request, expected_account=binding[1])
             if guardrails.policy_decision == "blocked":
                 raise TradingValidationError("; ".join(guardrails.blockers) or "Order blocked by guardrails")
+            if not guardrails.con_id or (_expected_con_id is not None and guardrails.con_id != _expected_con_id):
+                raise TradingValidationError("Risk-checked contract does not match the position contract")
             if guardrails.policy_decision == "allowed_with_approval":
                 mandate = await self._consume_matching_approval_mandate(request, guardrails)
                 if mandate is None:
                     raise TradingValidationError("Order requires approval before submission")
 
-            submission = await self._submit_normalized_order(request, binding)
+            submission = await self._submit_normalized_order(request, binding, guardrails.con_id)
             self._store_idempotency_result(request.client_request_id, submission)
             await self._write_audit_event(
                 "order_submitted",
@@ -2925,6 +2952,7 @@ class TradingService:
         return submissions
 
     async def close_symbol_position(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
+        binding = await self._capture_paper_order_binding()
         exposure = await self.get_symbol_exposure(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
@@ -2932,6 +2960,8 @@ class TradingService:
             currency=request.currency,
             primary_exchange=request.primary_exchange,
         )
+        if not exposure.con_id:
+            raise TradingValidationError("Position close requires a qualified broker contract ID")
         if math.isclose(exposure.current_position, 0.0):
             raise TradingValidationError("No open position exists for this symbol")
         if exposure.has_open_orders:
@@ -2948,6 +2978,8 @@ class TradingService:
         )
         if not snapshot.has_two_sided_market:
             raise TradingValidationError("Cannot derive a safe close price because bid/ask market is incomplete")
+        if snapshot.con_id != exposure.con_id:
+            raise TradingValidationError("Close quote contract does not match the position contract")
 
         action = "SELL" if exposure.current_position > 0 else "BUY"
         quantity = abs(exposure.current_position)
@@ -2960,7 +2992,7 @@ class TradingService:
             symbol=request.symbol,
             action=action,
             quantity=quantity,
-            position_intent="reduce" if action == "SELL" else "auto",
+            position_intent="reduce",
             exchange=request.exchange,
             currency=request.currency,
             primary_exchange=request.primary_exchange,
@@ -2974,7 +3006,7 @@ class TradingService:
             strategy_id=request.strategy_id,
             client_request_id=request.client_request_id,
         )
-        submission = await self.submit_order(close_request)
+        submission = await self.submit_order(close_request, _binding=binding, _expected_con_id=exposure.con_id)
         await self._write_audit_event(
             "position_close_requested",
             {
@@ -3027,7 +3059,7 @@ class TradingService:
             client_request_id=request.client_request_id,
         )
 
-    async def _normalize_reduce_position_request(self, request: ReducePositionRequest) -> OrderPreviewRequest:
+    async def _normalize_reduce_position_request(self, request: ReducePositionRequest) -> tuple[OrderPreviewRequest, int]:
         exposure = await self.get_symbol_exposure(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
@@ -3035,6 +3067,8 @@ class TradingService:
             currency=request.currency,
             primary_exchange=request.primary_exchange,
         )
+        if not exposure.con_id:
+            raise TradingValidationError("Position reduction requires a qualified broker contract ID")
         if math.isclose(exposure.current_position, 0.0):
             raise TradingValidationError("No open position exists for this symbol")
         if request.quantity > abs(exposure.current_position):
@@ -3055,18 +3089,20 @@ class TradingService:
         )
         if not snapshot.has_two_sided_market:
             raise TradingValidationError("Cannot derive a safe reduce price because bid/ask market is incomplete")
+        if snapshot.con_id != exposure.con_id:
+            raise TradingValidationError("Reduce quote contract does not match the position contract")
 
         action = "SELL" if exposure.current_position > 0 else "BUY"
         limit_price = snapshot.bid if action == "SELL" else snapshot.ask
         if limit_price is None:
             raise TradingValidationError("Cannot derive a safe reduce limit price from the current market snapshot")
 
-        return OrderPreviewRequest(
+        normalized = OrderPreviewRequest(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
             action=action,
             quantity=request.quantity,
-            position_intent="reduce" if action == "SELL" else "auto",
+            position_intent="reduce",
             exchange=request.exchange,
             currency=request.currency,
             primary_exchange=request.primary_exchange,
@@ -3081,6 +3117,7 @@ class TradingService:
             approval_mode="policy",
             client_request_id=request.client_request_id,
         )
+        return normalized, exposure.con_id
 
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
@@ -3129,7 +3166,7 @@ class TradingService:
         async with self._request_lock:
             return await self._client.capture_paper_order_binding()
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str]) -> OrderSubmissionResponse:
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int) -> OrderSubmissionResponse:
         async with self._request_lock:
             if request.order_type == "BRACKET":
                 trades = await self._client.place_bracket_order(
@@ -3145,6 +3182,7 @@ class TradingService:
                     stop_loss_price=request.stop_price or 0.0,
                     time_in_force=request.time_in_force,
                     expected_binding=binding,
+                    expected_con_id=con_id,
                 )
                 parent = trades[0]
                 order_id = f"{parent.order.orderId}:{len(trades)}"
@@ -3164,6 +3202,7 @@ class TradingService:
                     stop_price=request.stop_price,
                     time_in_force=request.time_in_force,
                     expected_binding=binding,
+                    expected_con_id=con_id,
                 )
                 order_id = str(trade.order.orderId)
                 status = str(trade.orderStatus.status)
