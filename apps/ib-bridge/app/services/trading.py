@@ -55,6 +55,8 @@ from app.models.trading import (
     OptionChainRequest,
     OptionChainItem,
     OptionChainsResponse,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -348,6 +350,21 @@ class TradingService:
         return OptionChainsResponse(underlying_con_id=underlying.conId, underlying_symbol=underlying.symbol,
             underlying_sec_type=underlying.secType, chains=items, total_chains=len(chains),
             truncated=len(chains) > query.max_chains or any(item.truncated for item in items))
+
+    async def get_generic_history(self, query: GenericHistoryRequest) -> GenericHistoryResponse:
+        try:
+            async with self._request_lock:
+                contract, bars = await self._client.generic_contract_history(query)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        selected = bars[-query.max_bars:]
+        return GenericHistoryResponse(
+            con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
+            currency=contract.currency, exchange=contract.exchange, timeframe=query.timeframe,
+            duration=query.duration, what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+            total_bars=len(bars), truncated=len(bars) > len(selected),
+            bars=[self._normalize_historical_bar(bar) for bar in selected],
+        )
 
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()
