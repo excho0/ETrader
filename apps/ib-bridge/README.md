@@ -266,3 +266,10 @@ This coordination does not extend across separate database files, unverified
 network filesystems, external broker clients, or deployments running older code.
 An approval can be consumed even if a later order step fails; inspect before
 creating another approval.
+
+Account risk and percentage sizing require one identifiable account and an
+unambiguous base currency; monetary fields are read only from that account and
+currency. Conflicting duplicate fields or exchange rates are unavailable rather
+than guessed. The unique NetLiquidation currency is used when IBKR does not
+provide an explicit base currency; this inference and account-summary freshness
+require broker validation before LIVE use.

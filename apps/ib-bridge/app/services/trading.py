@@ -1701,20 +1701,18 @@ class TradingService:
             trades = await self._client.open_trades()
 
         account = self._preferred_account(summary)
-        base_currency = self._summary_value(summary, "RealCurrency", account=account, currency="BASE")
-        if base_currency in (None, "BASE"):
-            base_currency = next((item.currency for item in summary if item.account == account and item.tag == "NetLiquidation" and item.currency != "BASE"), None)
+        base_currency = self._account_base_currency(summary, account)
         profile = self._policy_profile()
 
         return AccountRiskSnapshotResponse(
             account=account,
             base_currency=base_currency,
-            net_liquidation=self._summary_float(summary, "NetLiquidation", account=account),
-            available_funds=self._summary_float(summary, "AvailableFunds", account=account),
-            buying_power=self._summary_float(summary, "BuyingPower", account=account),
-            total_cash_value=self._summary_float(summary, "TotalCashValue", account=account),
-            gross_position_value=self._summary_float(summary, "GrossPositionValue", account=account),
-            cushion=self._summary_float(summary, "Cushion", account=account),
+            net_liquidation=self._base_currency_amount(summary, "NetLiquidation", account, base_currency),
+            available_funds=self._base_currency_amount(summary, "AvailableFunds", account, base_currency),
+            buying_power=self._base_currency_amount(summary, "BuyingPower", account, base_currency),
+            total_cash_value=self._base_currency_amount(summary, "TotalCashValue", account, base_currency),
+            gross_position_value=self._base_currency_amount(summary, "GrossPositionValue", account, base_currency),
+            cushion=self._summary_float(summary, "Cushion", account=account, currency="") if account else None,
             position_count=len(positions),
             open_order_count=len(trades),
             connected_mode=self._client.connected_mode,
@@ -1730,11 +1728,8 @@ class TradingService:
             portfolio = await self._client.portfolio()
 
         account = self._preferred_account(summary)
-        net_liquidation = self._summary_float(summary, "NetLiquidation", account=account)
-        base_currency = self._summary_value(summary, "RealCurrency", account="All", currency="BASE")
-        if base_currency == "BASE" or not base_currency:
-            base_currency = next((item.currency for item in summary if item.account == account and item.tag == "NetLiquidation" and item.currency != "BASE"), None)
-        accounts = {item.account for item in summary if item.account and item.account != "All"}
+        base_currency = self._account_base_currency(summary, account)
+        net_liquidation = self._base_currency_amount(summary, "NetLiquidation", account, base_currency)
         warnings: list[str] = []
         if account is None:
             warnings.append("Account is unavailable; portfolio valuation cannot be determined.")
@@ -1754,9 +1749,7 @@ class TradingService:
             market_value = self._normalize_optional_float(broker_item.marketValue) if broker_item else None
             estimated_notional = abs(market_value) if market_value is not None else None
             currency = position.contract.currency
-            rate = 1.0 if currency == base_currency else self._summary_float(summary, "ExchangeRate", account=account, currency=currency)
-            if rate is None and len(accounts) == 1:
-                rate = self._summary_float(summary, "ExchangeRate", account="All", currency=currency)
+            rate = 1.0 if currency == base_currency else self._exchange_rate_to_base(summary, account, currency)
             base_notional = estimated_notional * rate if estimated_notional is not None and rate is not None and rate > 0 else None
             if base_notional is None:
                 warnings.append(f"No matching broker valuation or base-currency exchange rate for {position.contract.symbol} ({currency}).")
@@ -1928,16 +1921,13 @@ class TradingService:
 
         warnings: list[str] = []
         account = self._preferred_account(summary)
-        buying_power = self._summary_float(summary, "BuyingPower", account=account)
-        net_liquidation = self._summary_float(summary, "NetLiquidation", account=account)
+        base_currency = self._account_base_currency(summary, account)
+        buying_power = self._base_currency_amount(summary, "BuyingPower", account, base_currency)
+        net_liquidation = self._base_currency_amount(summary, "NetLiquidation", account, base_currency)
         quote_currency = (request.symbol[-3:].upper() if request.instrument_type == "forex" and len(request.symbol) == 6
                           else request.currency.upper())
         if request.budget_type != "cash":
-            base_currency = next((item.currency for item in summary if item.account == account and item.tag == "NetLiquidation" and item.currency != "BASE"), None)
-            rate = 1.0 if base_currency and quote_currency == base_currency else self._summary_float(summary, "ExchangeRate", account=account, currency=quote_currency)
-            accounts = {item.account for item in summary if item.account and item.account != "All"}
-            if rate is None and account and base_currency and accounts == {account}:
-                rate = self._summary_float(summary, "ExchangeRate", account="All", currency=quote_currency)
+            rate = 1.0 if base_currency and quote_currency == base_currency else self._exchange_rate_to_base(summary, account, quote_currency)
             if not account or not base_currency or rate is None or rate <= 0:
                 raise TradingValidationError("Account currency or exchange rate is unavailable for sizing")
             buying_power = buying_power / rate if buying_power is not None else None
@@ -2108,10 +2098,7 @@ class TradingService:
             elif account_risk.account and account_risk.base_currency not in (None, "", "BASE"):
                 async with self._request_lock:
                     summary = await self._client.account_summary()
-                fx_rate = self._summary_float(summary, "ExchangeRate", account=account_risk.account, currency=quote_currency)
-                accounts = {item.account for item in summary if item.account and item.account != "All"}
-                if fx_rate is None and accounts == {account_risk.account}:
-                    fx_rate = self._summary_float(summary, "ExchangeRate", account="All", currency=quote_currency)
+                fx_rate = self._exchange_rate_to_base(summary, account_risk.account, quote_currency)
             if fx_rate is not None and fx_rate > 0:
                 converted_trade = estimated_notional * fx_rate
                 converted_position = estimated_resulting_position_notional * fx_rate
@@ -3690,11 +3677,45 @@ class TradingService:
 
     @staticmethod
     def _preferred_account(summary: list[BrokerAccountValue]) -> str | None:
-        for item in summary:
-            account = item.account
-            if account and account != "All":
-                return str(account)
-        return None
+        accounts = {str(item.account) for item in summary if item.account and item.account != "All"}
+        return next(iter(accounts)) if len(accounts) == 1 else None
+
+    @staticmethod
+    def _account_base_currency(summary: list[BrokerAccountValue], account: str | None) -> str | None:
+        if not account:
+            return None
+        explicit = {str(item.value).strip().upper() for item in summary
+                    if item.account == account and item.tag == "RealCurrency" and item.currency == "BASE"
+                    and item.value and str(item.value).strip().upper() != "BASE"}
+        if explicit:
+            if len(explicit) != 1:
+                return None
+            currency = next(iter(explicit))
+            return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
+        candidates = {str(item.currency).strip().upper() for item in summary
+                      if item.account == account and item.tag == "NetLiquidation"
+                      and item.currency and str(item.currency).strip().upper() != "BASE"}
+        if len(candidates) != 1:
+            return None
+        currency = next(iter(candidates))
+        return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
+
+    @classmethod
+    def _base_currency_amount(cls, summary: list[BrokerAccountValue], tag: str,
+                              account: str | None, currency: str | None) -> float | None:
+        if not account or not currency:
+            return None
+        return cls._summary_float(summary, tag, account=account, currency=currency)
+
+    @classmethod
+    def _exchange_rate_to_base(cls, summary: list[BrokerAccountValue], account: str | None,
+                               currency: str) -> float | None:
+        if not account or cls._preferred_account(summary) != account:
+            return None
+        has_scoped = any(item.account == account and item.tag == "ExchangeRate" and item.currency == currency
+                         for item in summary)
+        scope = account if has_scoped else "All"
+        return cls._summary_float(summary, "ExchangeRate", account=scope, currency=currency)
 
     @staticmethod
     def _summary_value(
@@ -3704,6 +3725,9 @@ class TradingService:
         account: str | None = None,
         currency: str | None = None,
     ) -> str | None:
+        if account is None:
+            return None
+        matches = set()
         for item in summary:
             if item.tag != tag:
                 continue
@@ -3713,8 +3737,8 @@ class TradingService:
                 continue
             value = item.value
             if value is not None:
-                return str(value)
-        return None
+                matches.add(str(value))
+        return next(iter(matches)) if len(matches) == 1 else None
 
     @classmethod
     def _summary_float(
