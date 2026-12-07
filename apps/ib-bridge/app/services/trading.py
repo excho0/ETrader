@@ -1838,7 +1838,12 @@ class TradingService:
             if not position.contract.conId:
                 raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
             if position.contract.conId == contract.conId:
-                current_position += float(position.position)
+                position_quantity = self._normalize_optional_float(position.position)
+                if position_quantity is None:
+                    raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
+                current_position += position_quantity
+                if not math.isfinite(current_position):
+                    raise TradingValidationError("Cannot assess exposure: aggregate position is invalid")
                 average_cost = float(position.avgCost)
 
         open_buy_quantity = 0.0
@@ -1853,12 +1858,23 @@ class TradingService:
             if trade.contract.conId != contract.conId:
                 continue
             open_order_count += 1
+            total = self._normalize_optional_float(getattr(trade.order, "totalQuantity", None))
+            if total is None or total <= 0:
+                raise TradingValidationError("Cannot assess exposure: open order quantity is invalid")
             remaining = self._normalize_optional_float(getattr(trade.orderStatus, "remaining", None))
-            quantity = remaining if remaining is not None and remaining >= 0 else float(trade.order.totalQuantity)
+            if remaining is not None and remaining > total:
+                raise TradingValidationError("Cannot assess exposure: remaining quantity exceeds order quantity")
+            # ib_async initializes PendingSubmit.remaining to zero before IB
+            # acknowledges the order. A still-open zero is not proof of no risk.
+            quantity = remaining if remaining is not None and remaining > 0 else total
             if trade.order.action == "BUY":
                 open_buy_quantity += quantity
             elif trade.order.action == "SELL":
                 open_sell_quantity += quantity
+            else:
+                raise TradingValidationError("Cannot assess exposure: open order side is unknown")
+            if not math.isfinite(open_buy_quantity) or not math.isfinite(open_sell_quantity):
+                raise TradingValidationError("Cannot assess exposure: aggregate open order quantity is invalid")
 
         net_open_order_quantity = open_buy_quantity - open_sell_quantity
         directional_exposure = "flat"
@@ -2103,9 +2119,11 @@ class TradingService:
             blockers.append("Unable to estimate notional because no reliable reference price is available")
         else:
             estimated_notional = abs(request.quantity) * reference_price
-            signed_quantity = request.quantity if request.action == "BUY" else -request.quantity
-            projected_position = exposure.current_position + signed_quantity
-            estimated_resulting_position_notional = abs(projected_position) * reference_price
+            # Each side can fill independently; opposite orders must not cancel
+            # each other out when bounding potential position size.
+            potential_long = exposure.current_position + exposure.open_buy_quantity + (request.quantity if request.action == "BUY" else 0)
+            potential_short = exposure.current_position - exposure.open_sell_quantity - (request.quantity if request.action == "SELL" else 0)
+            estimated_resulting_position_notional = max(abs(potential_long), abs(potential_short)) * reference_price
             if account_risk.account and account_risk.base_currency not in (None, "", "BASE") and quote_currency == account_risk.base_currency:
                 fx_rate = 1.0
             elif account_risk.account and account_risk.base_currency not in (None, "", "BASE"):
@@ -2152,14 +2170,17 @@ class TradingService:
                 checks.append("Estimated symbol concentration is within policy limit")
 
             gross_position_value = account_risk.gross_position_value
-            if gross_position_value is None or estimated_notional_base is None:
+            pending_notional_base = ((exposure.open_buy_quantity + exposure.open_sell_quantity) * reference_price * fx_rate
+                                     if fx_rate is not None and fx_rate > 0 else None)
+            if (gross_position_value is None or estimated_notional_base is None or pending_notional_base is None
+                    or not math.isfinite(pending_notional_base)):
                 blockers.append("Cannot calculate gross exposure: account value or exchange rate is unavailable")
-            elif gross_position_value + estimated_notional_base > profile.max_daily_new_exposure:
+            elif gross_position_value + estimated_notional_base + pending_notional_base > profile.max_daily_new_exposure:
                 blockers.append(
                     f"Estimated new exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}"
                 )
             else:
-                warnings.append("Gross exposure is below the configured threshold; this is not a daily exposure calculation")
+                warnings.append("Gross exposure estimate includes visible same-contract orders at the reference price; it is not a daily exposure calculation or a bound on execution price")
 
         open_order_count_symbol = exposure.open_order_count
         if open_order_count_symbol >= profile.max_open_orders_per_symbol:
