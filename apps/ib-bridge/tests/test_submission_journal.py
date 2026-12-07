@@ -240,3 +240,25 @@ async def test_observation_rejects_account_disappearing_during_read(journal_db):
                                       _session_generation=1, is_connected=lambda: True)
     with pytest.raises(TradingValidationError, match="account disappeared"):
         await service.observe_unresolved_submission("req-1")
+
+
+async def test_missing_broker_ack_keeps_durable_intent_unresolved(journal_db):
+    from eventkit import Event
+
+    service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True,
+                                      ib_read_only=False, ib_request_timeout_seconds=0.02))
+    service._runtime = TradingRuntime()
+    async def binding(): return (1, 'DU123')
+    async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision='allowed', con_id=1)
+    async def place(**kwargs):
+        return SimpleNamespace(order=SimpleNamespace(orderId=1, account='DU123', orderRef=kwargs['broker_reference'] + '-0'),
+                               contract=SimpleNamespace(conId=1), orderStatus=SimpleNamespace(status='PendingSubmit'))
+    service._capture_paper_order_binding = binding
+    service.get_execution_guardrails = guardrails
+    service._client = SimpleNamespace(connected_mode='paper', ib=SimpleNamespace(orderStatusEvent=Event()),
+                                      _paper_order_binding=lambda: (1, 'DU123'), place_order=place)
+    with pytest.raises(TradingValidationError, match='acknowledgement incomplete'):
+        await service.submit_order(request())
+    assert journal.unresolved().intents[0].request_id == 'req-1'
+    with pytest.raises(TradingValidationError, match='unresolved'):
+        await service.submit_order(request('different-id'))

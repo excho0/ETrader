@@ -117,6 +117,7 @@ from app.models.trading import (
 )
 from app.services.news.registry import get_news_adapter
 from app.services import submission_journal
+from app.services.paper_ack import PaperAcknowledgements
 from app.services.products.registry import list_supported_instrument_types
 if TYPE_CHECKING:
     from ib_async import AccountValue as BrokerAccountValue
@@ -2763,20 +2764,23 @@ class TradingService:
             if reference is None:
                 raise TradingValidationError("Missing broker correlation reference")
             async with self._request_lock:
-                oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
-                    instrument_type=request.instrument_type,
-                    symbol=request.symbol,
-                    quantity=request.quantity,
-                    exchange=request.exchange,
-                    currency=request.currency,
-                    primary_exchange=request.primary_exchange,
-                    take_profit_price=request.take_profit_price,
-                    stop_loss_price=request.stop_loss_price,
-                    time_in_force=request.time_in_force,
-                    expected_binding=binding,
-                    expected_con_id=exposure.con_id,
-                    broker_reference=reference,
-                )
+                with PaperAcknowledgements(self._client, binding) as ack:
+                    oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
+                        instrument_type=request.instrument_type,
+                        symbol=request.symbol,
+                        quantity=request.quantity,
+                        exchange=request.exchange,
+                        currency=request.currency,
+                        primary_exchange=request.primary_exchange,
+                        take_profit_price=request.take_profit_price,
+                        stop_loss_price=request.stop_loss_price,
+                        time_in_force=request.time_in_force,
+                        expected_binding=binding,
+                        expected_con_id=exposure.con_id,
+                        broker_reference=reference,
+                    )
+                    await ack.wait([take_profit_trade, stop_loss_trade], exposure.con_id, reference,
+                                   self._settings.ib_request_timeout_seconds)
             order_id = f"{take_profit_trade.order.orderId}:{stop_loss_trade.order.orderId}"
             status = f"{take_profit_trade.orderStatus.status}/{stop_loss_trade.orderStatus.status}"
             response = OrderSubmissionResponse(
@@ -3273,53 +3277,7 @@ class TradingService:
             return await self._replace_order_locked(request)
 
     async def _replace_order_locked(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
-        if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
-            raise TradingValidationError("Order replacement requires an explicit paper target until modification risk checks are implemented")
-        if not self._settings.allow_paper_orders or self._settings.ib_read_only:
-            raise TradingValidationError("Order replacement is blocked when paper submission is disabled or the broker is read-only")
-        binding = await self._capture_paper_order_binding()
-        replay = submission_journal.begin("replace", request, account=binding[1])
-        if replay is not None:
-            return replay
-        try:
-            async with self._request_lock:
-                trade = await self._client.replace_order(
-                    order_id=int(request.order_id),
-                    quantity=request.quantity,
-                    limit_price=request.limit_price,
-                    stop_price=request.stop_price,
-                    time_in_force=request.time_in_force,
-                    expected_binding=binding,
-                )
-        except ValueError as exc:
-            raise TradingValidationError(str(exc)) from exc
-        response = OrderSubmissionResponse(
-            instrument_type=self._instrument_type_from_contract(trade.contract),
-            order_id=str(trade.order.orderId),
-            status=str(trade.orderStatus.status),
-            symbol=trade.contract.symbol,
-            action=trade.order.action,
-            quantity=float(trade.order.totalQuantity),
-            order_type=trade.order.orderType,
-            limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
-            stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
-            time_in_force=str(getattr(trade.order, "tif", "DAY")),
-            client_request_id=request.client_request_id,
-        )
-        submission_journal.complete("replace", request, response)
-        self._audit_logger.info("order_replaced order_id=%s", request.order_id)
-        await self._write_audit_event(
-            "order_replaced",
-            {
-                "order_id": request.order_id,
-                "quantity": request.quantity,
-                "limit_price": request.limit_price,
-                "stop_price": request.stop_price,
-                "time_in_force": request.time_in_force,
-            },
-        )
-        self._record_order_lifecycle_from_submission(response, "order_replaced")
-        return response
+        raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
     async def _capture_paper_order_binding(self) -> tuple[int, str]:
         async with self._request_lock:
@@ -3373,47 +3331,55 @@ class TradingService:
     async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int,
                                        broker_reference: str) -> OrderSubmissionResponse:
         async with self._request_lock:
-            if request.order_type == "BRACKET":
-                trades = await self._client.place_bracket_order(
-                    instrument_type=request.instrument_type,
-                    symbol=request.symbol,
-                    action=request.action,
-                    quantity=request.quantity,
-                    exchange=request.exchange,
-                    currency=request.currency,
-                    primary_exchange=request.primary_exchange,
-                    entry_limit_price=request.entry_limit_price or 0.0,
-                    take_profit_price=request.take_profit_price or 0.0,
-                    stop_loss_price=request.stop_price or 0.0,
-                    time_in_force=request.time_in_force,
-                    expected_binding=binding,
-                    expected_con_id=con_id,
-                    broker_reference=broker_reference,
-                )
-                parent = trades[0]
-                order_id = f"{parent.order.orderId}:{len(trades)}"
-                status = str(parent.orderStatus.status)
-                bracket_trades = trades
-            else:
-                trade = await self._client.place_order(
-                    instrument_type=request.instrument_type,
-                    symbol=request.symbol,
-                    action=request.action,
-                    quantity=request.quantity,
-                    exchange=request.exchange,
-                    currency=request.currency,
-                    primary_exchange=request.primary_exchange,
-                    order_type=request.order_type,
-                    limit_price=request.limit_price or request.entry_limit_price,
-                    stop_price=request.stop_price,
-                    time_in_force=request.time_in_force,
-                    expected_binding=binding,
-                    expected_con_id=con_id,
-                    broker_reference=broker_reference,
-                )
-                order_id = str(trade.order.orderId)
-                status = str(trade.orderStatus.status)
-                bracket_trades = None
+            with PaperAcknowledgements(self._client, binding) as ack:
+                if request.order_type == "BRACKET":
+                    trades = await self._client.place_bracket_order(
+                        instrument_type=request.instrument_type,
+                        symbol=request.symbol,
+                        action=request.action,
+                        quantity=request.quantity,
+                        exchange=request.exchange,
+                        currency=request.currency,
+                        primary_exchange=request.primary_exchange,
+                        entry_limit_price=request.entry_limit_price or 0.0,
+                        take_profit_price=request.take_profit_price or 0.0,
+                        stop_loss_price=request.stop_price or 0.0,
+                        time_in_force=request.time_in_force,
+                        expected_binding=binding,
+                        expected_con_id=con_id,
+                        broker_reference=broker_reference,
+                    )
+                    if len(trades) != 3:
+                        raise TradingValidationError("Unexpected order leg count; broker reconciliation is required")
+                    parent = trades[0]
+                    order_id = f"{parent.order.orderId}:{len(trades)}"
+                    status = str(parent.orderStatus.status)
+                    bracket_trades = trades
+                else:
+                    trade = await self._client.place_order(
+                        instrument_type=request.instrument_type,
+                        symbol=request.symbol,
+                        action=request.action,
+                        quantity=request.quantity,
+                        exchange=request.exchange,
+                        currency=request.currency,
+                        primary_exchange=request.primary_exchange,
+                        order_type=request.order_type,
+                        limit_price=request.limit_price or request.entry_limit_price,
+                        stop_price=request.stop_price,
+                        time_in_force=request.time_in_force,
+                        expected_binding=binding,
+                        expected_con_id=con_id,
+                        broker_reference=broker_reference,
+                    )
+                    order_id = str(trade.order.orderId)
+                    status = str(trade.orderStatus.status)
+                    bracket_trades = None
+                expected_trades = bracket_trades if bracket_trades is not None else [trade]
+                if len(expected_trades) != (3 if request.order_type == "BRACKET" else 1):
+                    raise TradingValidationError("Unexpected order leg count; broker reconciliation is required")
+                await ack.wait(expected_trades, con_id, broker_reference, self._settings.ib_request_timeout_seconds)
+                status = str(expected_trades[0].orderStatus.status)
 
         self._audit_logger.info(
             "order_submitted symbol=%s action=%s quantity=%s order_type=%s order_id=%s",
