@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
 
-from peewee import CharField, DateTimeField, TextField
 
 from app.db.migrations.runner import MigrationContext, migration
 

@@ -9,7 +9,6 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -98,7 +97,6 @@ if TYPE_CHECKING:
     from ib_async import Position as BrokerPosition
     from ib_async import Trade
 
-    from app.services.ib_client import IBGatewayClient
 
 
 @dataclass
@@ -182,7 +180,13 @@ class _NullIBGatewayClient:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self.connected_mode: Literal["paper", "live"] | None = None
+        self.connected_host: str | None = None
         self.connected_port: int | None = None
+
+    def connection_candidates(self) -> list[dict[str, object]]:
+        port = (self._settings.ib_gateway_live_port if self._settings.resolved_database_mode() == "live"
+                else self._settings.ib_gateway_paper_port)
+        return [{"host": self._settings.ib_gateway_host, "port": port}]
 
     def is_connected(self) -> bool:
         return False
@@ -3077,7 +3081,7 @@ class TradingService:
         request: OrderPreviewRequest,
         guardrails: ExecutionGuardrailsResponse,
     ) -> ApprovalMandate | None:
-        connected_mode = self._client.connected_mode or self._settings.target_mode
+        connected_mode = self._client.connected_mode or self._settings.ib_target_mode
         estimated_notional = guardrails.estimated_notional
         if estimated_notional is None or estimated_notional <= 0:
             return None
