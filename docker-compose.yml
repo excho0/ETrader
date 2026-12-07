@@ -7,8 +7,8 @@ services:
     container_name: etrader-ib-gateway
     restart: unless-stopped
     ports:
-      - "4002:4002"
-      - "5900:5900"
+      - "127.0.0.1:4002:4002"
+      - "127.0.0.1:5900:5900"
     environment:
       TWS_SETTINGS_PATH: ${IB_GATEWAY_SETTINGS_PATH:-/home/ibgateway/tws_settings}
       TWS_ACCEPT_INCOMING: "accept"
@@ -36,9 +36,9 @@ services:
     container_name: etrader-ib-tws
     restart: unless-stopped
     ports:
-      - "7496:7498"
-      - "7497:7499"
-      - "3370:3389"
+      - "127.0.0.1:7496:7498"
+      - "127.0.0.1:7497:7499"
+      - "127.0.0.1:3370:3389"
     environment:
       TWS_SETTINGS_PATH: ${IB_TWS_SETTINGS_PATH:-/config/tws_settings}
       TWS_ACCEPT_INCOMING: "accept"
@@ -61,7 +61,7 @@ services:
     container_name: etrader-ib-bridge
     restart: unless-stopped
     ports:
-      - "8040:8040"
+      - "127.0.0.1:8040:8040"
     env_file:
       - path: ${IB_BRIDGE_ENV_FILE:-./apps/ib-bridge/.env}
         required: false
