@@ -1821,6 +1821,7 @@ class TradingService:
             if len(accounts) != 1:
                 raise TradingValidationError("Exposure requires exactly one managed account; account selection is not implemented")
             account = accounts[0]
+            generation = self._client._session_generation
             contract = await self._client.qualify_contract(InstrumentContractSpec(
                 instrument_type=instrument_type, symbol=symbol, exchange=exchange,
                 currency=currency, primary_exchange=primary_exchange,
@@ -1828,7 +1829,11 @@ class TradingService:
             if not contract.conId:
                 raise TradingValidationError("Exposure requires a qualified contract ID")
             positions = await self._client.positions()
-            trades = await self._client.open_trades()
+            trades = await self._client.risk_open_trades()
+            accounts_after = await self._client.managed_accounts()
+            if (not self._client.is_connected() or self._client._session_generation != generation
+                    or accounts_after != accounts):
+                raise TradingValidationError("Broker session changed during exposure evaluation")
 
         current_position = 0.0
         average_cost: float | None = None
@@ -2026,6 +2031,7 @@ class TradingService:
         )
         account_risk = await self.get_account_risk_snapshot()
         profile = self._policy_profile()
+        warnings.append(exposure.order_visibility_notice)
 
         if expected_account is not None and account_risk.account != expected_account:
             blockers.append("Risk account does not match the broker account selected for submission")
@@ -2190,7 +2196,7 @@ class TradingService:
         elif conflicts.conflict_detected:
             warnings.extend(conflicts.reasons)
         else:
-            checks.append("No duplicate-order conflicts detected")
+            checks.append("No duplicate-order conflicts detected in visible orders")
 
         if request.action == "BUY" and request.position_intent == "reduce":
             remaining_reducible_position = max(-exposure.current_position - exposure.open_buy_quantity, 0.0)

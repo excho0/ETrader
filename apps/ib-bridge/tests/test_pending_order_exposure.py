@@ -19,7 +19,7 @@ async def exposure_for(*, positions=None, orders=None):
     async def qualify(_): return Contract(conId=123, symbol='ABC')
     async def positions_fn(): return positions or []
     async def trades(): return orders or []
-    service._client = SimpleNamespace(managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, open_trades=trades)
+    service._client = SimpleNamespace(managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, risk_open_trades=trades, _session_generation=1, is_connected=lambda: True)
     return await service.get_symbol_exposure(symbol='ABC', exchange='SMART', currency='USD', primary_exchange=None)
 
 
