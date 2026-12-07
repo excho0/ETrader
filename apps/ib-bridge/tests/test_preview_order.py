@@ -684,3 +684,55 @@ async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
         assert mandate_after.status == "approved"
     finally:
         await service.shutdown()
+
+
+@pytest.mark.parametrize(('bid', 'ask'), [(None, None), (100, None), (None, 100),
+                                           (-1, 100), (100, 0), (float('nan'), 100),
+                                           (100, float('inf')), (101, 100)])
+async def test_market_order_requires_valid_two_sided_market_even_if_close_exists(bid, ask):
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True,
+                                          ib_read_only=False, risk_allow_orders_without_quote=True))
+    original = service.get_instrument_snapshot
+    async def snapshot(spec):
+        result = await original(spec)
+        result.bid, result.ask = bid, ask
+        result.close, result.last = 100, 100
+        result.has_two_sided_market = True  # Do not trust a stale derived flag.
+        result.spread_bps = 0
+        return result
+    service.get_instrument_snapshot = snapshot
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT'))
+    assert guard.policy_decision == 'blocked'
+    assert any('two-sided' in blocker for blocker in guard.blockers)
+
+
+async def test_market_spread_uses_actual_sides_not_derived_field():
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    original = service.get_instrument_snapshot
+    async def snapshot(spec):
+        result = await original(spec)
+        result.bid, result.ask, result.spread_bps = 100, 105, None
+        return result
+    service.get_instrument_snapshot = snapshot
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT'))
+    assert guard.policy_decision == 'blocked'
+    assert any('spread' in blocker for blocker in guard.blockers)
+
+
+async def test_limit_order_can_still_be_previewed_with_only_last_and_close():
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    original = service.get_instrument_snapshot
+    async def snapshot(spec):
+        result = await original(spec)
+        result.bid, result.ask, result.has_two_sided_market = None, None, False
+        return result
+    service.get_instrument_snapshot = snapshot
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                        order_type='LMT', limit_price=100))
+    assert not any('Market orders require' in blocker for blocker in guard.blockers)
+
+
+async def test_valid_narrow_market_has_no_two_sided_or_spread_blocker():
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT'))
+    assert not any('two-sided' in blocker or 'spread' in blocker for blocker in guard.blockers)

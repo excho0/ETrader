@@ -177,3 +177,8 @@ The trading app should own the broker session.
 - Separate external IB clients are acceptable only for manual debugging, not for normal automation.
 
 This keeps order visibility, approvals, audit logging, and lifecycle management consistent.
+
+Paper market-order risk checks require a valid, positive, uncrossed bid and ask
+and compute the spread from those prices even if a prior close is available.
+This check does not establish per-side quote freshness or bound the eventual
+execution price; live execution remains blocked pending stronger controls.
