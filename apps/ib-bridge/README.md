@@ -170,6 +170,10 @@ is required. Product support for execution remains separate.
 native contract type, derivative identity, legs and filled/remaining quantity.
 The broker may have orders outside this session's visibility. Account-less
 orders in a multi-account session are rejected as ambiguous.
+`GET /api/v1/trading/contracts/capabilities` and MCP
+`trading_contract_capabilities` describe the implemented software paths and
+known limitations by IBKR security type. Conditional capability does not assert
+broker entitlement, market-data availability or permission to submit orders.
 
 Examples:
 

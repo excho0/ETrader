@@ -34,6 +34,7 @@ from app.models.trading import (
     GenericHistoryResponse,
     GenericPortfolioResponse,
     GenericOpenOrdersResponse,
+    ContractCapabilitiesResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -70,6 +71,7 @@ from app.models.trading import (
     TradeCandidateEvaluationResponse,
 )
 from app.services.trading import TradingService
+from app.services.products.capabilities import contract_capabilities
 
 router = APIRouter(prefix="/trading", tags=["trading"])
 
@@ -178,6 +180,13 @@ async def generic_open_orders(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> GenericOpenOrdersResponse:
     return await trading_service.get_generic_open_orders(account)
+
+
+@router.get("/contracts/capabilities", response_model=ContractCapabilitiesResponse)
+async def generic_contract_capabilities(
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> ContractCapabilitiesResponse:
+    return contract_capabilities()
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
