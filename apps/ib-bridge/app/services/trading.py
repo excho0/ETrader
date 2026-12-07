@@ -4446,7 +4446,9 @@ class TradingService:
         sec_type = str(getattr(contract, "secType", "")).upper()
         if sec_type in {"CASH", "FOREX"}:
             return InstrumentType.FOREX
-        return InstrumentType.STOCK
+        if sec_type == "STK":
+            return InstrumentType.STOCK
+        raise TradingValidationError(f"Unsupported broker security type {sec_type or '<missing>'}; cannot treat it as stock")
 
     @staticmethod
     def _deserialize_instrument_type(value: object) -> InstrumentType:
