@@ -341,6 +341,8 @@ class SymbolExposureResponse(InstrumentTypeAwareModel):
     open_buy_quantity: float
     open_sell_quantity: float
     open_order_count: int = 0
+    highest_known_open_order_price: float | None = None
+    open_orders_without_known_price: int = 0
     net_open_order_quantity: float
     has_position: bool
     has_open_orders: bool
