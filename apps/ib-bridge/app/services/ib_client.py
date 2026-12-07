@@ -387,6 +387,25 @@ class IBGatewayClient:
             self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
         ))
 
+    async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
+        details = await self.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
+        contracts = [item.contract for item in details if item.contract is not None and item.contract.conId == con_id]
+        if len(contracts) != 1:
+            raise ValueError("Contract ID did not resolve to exactly one broker contract")
+        contract = contracts[0]
+        if contract.secType in {"BAG", "CONTFUT"}:
+            raise ValueError("Generic quotes do not support BAG or continuous futures by contract ID")
+        contract.exchange = exchange.upper()
+
+        def has_quote(ticker: Ticker) -> bool:
+            return any(isinstance(v, (int, float)) and math.isfinite(float(v)) and v != -1
+                       for v in (ticker.bid, ticker.ask, ticker.last, ticker.close))
+
+        ticker = await self.request_market_data(contract, market_data_type=1)
+        if not has_quote(ticker):
+            ticker = await self.request_market_data(contract, market_data_type=3)
+        return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
+
     async def request_historical_bars(
         self,
         contract: Contract,
@@ -799,7 +818,7 @@ class IBGatewayClient:
     @staticmethod
     def ticker_has_value(ticker: Ticker) -> bool:
         for value in (ticker.bid, ticker.ask, ticker.last, ticker.close):
-            if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            if isinstance(value, (int, float)) and math.isfinite(float(value)) and value != -1:
                 return True
         return False
 

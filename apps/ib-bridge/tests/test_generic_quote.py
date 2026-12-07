@@ -1,0 +1,43 @@
+import pytest
+from ib_async import Contract, ContractDetails, Ticker
+
+from app.core.config import Settings
+from app.models.trading import GenericContractQuoteRequest
+from app.services.ib_client import IBGatewayClient
+from app.services.trading import TradingService
+
+
+@pytest.mark.asyncio
+async def test_generic_quote_falls_back_to_delayed_and_preserves_product():
+    client = IBGatewayClient(Settings(env="test"))
+    contract = Contract(secType="OPT", conId=123, symbol="SPY", currency="USD", exchange="SMART")
+    requested = []
+    async def discover(query): return [ContractDetails(contract=contract)]
+    async def data(contract, *, market_data_type):
+        requested.append(market_data_type)
+        ticker = Ticker()
+        ticker.marketDataType = market_data_type
+        if market_data_type == 3:
+            ticker.bid, ticker.ask, ticker.last = 4.5, 4.7, 4.6
+        return ticker
+    client.discover_contracts = discover
+    client.request_market_data = data
+    service = TradingService(Settings(env="test"))
+    service._client = client
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange="SMART"))
+    assert requested == [1, 3]
+    assert result.sec_type == "OPT" and result.data_mode == "delayed"
+    assert result.bid == 4.5 and result.ask == 4.7
+
+
+@pytest.mark.asyncio
+async def test_generic_quote_rejects_ambiguous_and_combo_contracts():
+    client = IBGatewayClient(Settings(env="test"))
+    async def ambiguous(query): return [ContractDetails(contract=Contract(secType="STK", conId=123))] * 2
+    client.discover_contracts = ambiguous
+    with pytest.raises(ValueError, match="exactly one"):
+        await client.generic_contract_quote(con_id=123, exchange="SMART")
+    async def combo(query): return [ContractDetails(contract=Contract(secType="BAG", conId=123))]
+    client.discover_contracts = combo
+    with pytest.raises(ValueError, match="BAG"):
+        await client.generic_contract_quote(con_id=123, exchange="SMART")

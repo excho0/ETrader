@@ -141,6 +141,11 @@ of data requested from IBKR. Discovery is read-only and does **not** indicate
 that a contract is supported by ETrader's quote, history, risk or execution
 paths. Those paths currently support stocks and forex only. In particular, the
 broker's shared combo contract ID is not a unique identity for a combination.
+`POST /api/v1/trading/contracts/quote` and MCP `trading_generic_contract_quote`
+request a read-only quote by uniquely resolved contract ID and exchange, with a
+delayed-data fallback. Combo and continuous-future IDs are excluded from this
+generic path. Quote availability and freshness depend on IBKR permissions and
+reported data mode; a quote does not imply risk or order-execution support.
 
 Examples:
 
