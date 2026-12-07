@@ -405,6 +405,8 @@ class TradingService:
             ))
         expected = [(p.contract.conId, p.contract.secType, float(p.position)) for p in positions]
         actual = [(p.contract.conId, p.contract.secType, float(p.position)) for p in portfolio if p.position]
+        if not expected and not actual:
+            warnings.append("Both caches are empty; initial broker synchronization cannot be verified from this snapshot.")
         if sorted(expected) != sorted(actual):
             warnings.append("Portfolio cache does not match the broker positions snapshot.")
         if any(not p.contract.conId or p.contract.secType == "BAG" for p in positions):
