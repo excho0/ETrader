@@ -330,6 +330,7 @@ class SymbolExposureResponse(InstrumentTypeAwareModel):
     average_cost: float | None = None
     open_buy_quantity: float
     open_sell_quantity: float
+    open_order_count: int = 0
     net_open_order_quantity: float
     has_position: bool
     has_open_orders: bool

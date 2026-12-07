@@ -1814,10 +1814,13 @@ class TradingService:
 
         open_buy_quantity = 0.0
         open_sell_quantity = 0.0
+        open_order_count = 0
         for trade in trades:
             if trade.contract.symbol != symbol or trade.contract.currency != currency:
                 continue
-            quantity = float(trade.order.totalQuantity)
+            open_order_count += 1
+            remaining = self._normalize_optional_float(getattr(trade.orderStatus, "remaining", None))
+            quantity = remaining if remaining is not None and remaining >= 0 else float(trade.order.totalQuantity)
             if trade.order.action == "BUY":
                 open_buy_quantity += quantity
             elif trade.order.action == "SELL":
@@ -1841,9 +1844,10 @@ class TradingService:
             average_cost=average_cost,
             open_buy_quantity=open_buy_quantity,
             open_sell_quantity=open_sell_quantity,
+            open_order_count=open_order_count,
             net_open_order_quantity=net_open_order_quantity,
             has_position=not math.isclose(current_position, 0.0),
-            has_open_orders=not math.isclose(net_open_order_quantity, 0.0),
+            has_open_orders=open_order_count > 0,
             directional_exposure=directional_exposure,
         )
 
@@ -2102,7 +2106,7 @@ class TradingService:
             else:
                 warnings.append("Gross exposure is below the configured threshold; this is not a daily exposure calculation")
 
-        open_order_count_symbol = int(exposure.open_buy_quantity > 0) + int(exposure.open_sell_quantity > 0)
+        open_order_count_symbol = exposure.open_order_count
         if open_order_count_symbol >= profile.max_open_orders_per_symbol:
             blockers.append(
                 f"Open order count for symbol exceeds {profile.name} max_open_orders_per_symbol={profile.max_open_orders_per_symbol}"
