@@ -360,3 +360,10 @@ treated as gross exposure or a loss bound. Aggregate valuation stays incomplete
 until product-specific risk is implemented. Combination IDs are not matched by
 ID alone because different leg sets may share the same ID.
 
+The broker reconciliation endpoint is an observational comparison, not proof
+of reconciliation: its order IDs can collide across clients, account scope and
+snapshot completeness are unverified, and it does not reconcile executions.
+It does not update lifecycle history and reports `reconciliation_complete=false`
+and `healthy=false`. Earlier versions may have written `BrokerMissing` lifecycle
+events based on incomplete observations; investigate those records against the
+broker rather than treating them as evidence of a terminal order.
