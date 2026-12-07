@@ -45,6 +45,10 @@ from app.models.trading import (
     CancelAllOrdersResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
+    ContractDiscoveryRequest,
+    ContractDiscoveryResponse,
+    ContractComboLeg,
+    DiscoveredContract,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -252,6 +256,35 @@ class TradingService:
         self._read_cache: dict[str, ReadCacheEntry] = {}
         self._read_inflight: dict[str, asyncio.Task[Any]] = {}
         self._read_cache_lock = asyncio.Lock()
+
+    async def discover_contracts(self, query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
+        async with self._request_lock:
+            details = await self._client.discover_contracts(query)
+        results: list[DiscoveredContract] = []
+        for item in details[:query.limit]:
+            contract = item.contract
+            if contract is None:
+                continue
+            results.append(DiscoveredContract(
+                con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
+                exchange=contract.exchange, primary_exchange=contract.primaryExchange,
+                currency=contract.currency, local_symbol=contract.localSymbol,
+                trading_class=contract.tradingClass, expiry=contract.lastTradeDateOrContractMonth,
+                strike=contract.strike, right=contract.right, multiplier=contract.multiplier,
+                combo_legs=[ContractComboLeg(con_id=leg.conId, ratio=leg.ratio, action=leg.action,
+                    exchange=leg.exchange, open_close=leg.openClose, short_sale_slot=leg.shortSaleSlot,
+                    designated_location=leg.designatedLocation, exempt_code=leg.exemptCode)
+                    for leg in contract.comboLegs],
+                long_name=item.longName, min_tick=self._normalize_optional_float(item.minTick),
+                min_size=self._normalize_optional_float(item.minSize),
+                size_increment=self._normalize_optional_float(item.sizeIncrement),
+                order_types=item.orderTypes, valid_exchanges=item.validExchanges,
+                market_rule_ids=item.marketRuleIds, time_zone=item.timeZoneId,
+                trading_hours=item.tradingHours, liquid_hours=item.liquidHours,
+                underlying_con_id=item.underConId,
+            ))
+        return ContractDiscoveryResponse(results=results, returned_count=len(results),
+                                         total_matches=len(details), truncated=len(details) > query.limit)
 
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()
