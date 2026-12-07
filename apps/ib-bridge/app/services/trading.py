@@ -1446,10 +1446,10 @@ class TradingService:
                     data_mode=str(quote["data_mode"]),
                     quote_available=True,
                     availability_note=closed_note if quote["data_mode"] != "live" else None,
-                    bid=self._normalize_optional_float(quote["ticker"].bid),
-                    ask=self._normalize_optional_float(quote["ticker"].ask),
-                    last=self._normalize_optional_float(quote["ticker"].last),
-                    close=self._normalize_optional_float(quote["ticker"].close),
+                    bid=self._normalize_positive_price(quote["ticker"].bid),
+                    ask=self._normalize_positive_price(quote["ticker"].ask),
+                    last=self._normalize_positive_price(quote["ticker"].last),
+                    close=self._normalize_positive_price(quote["ticker"].close),
                 )
 
         return cast(MarketQuoteResponse, await self._cached_read(cache_key, 3.0, factory))
@@ -1517,7 +1517,7 @@ class TradingService:
                 spread_bps=spread_bps,
                 day_change=day_change,
                 day_change_percent=day_change_percent,
-                has_two_sided_market=bid is not None and ask is not None,
+                has_two_sided_market=bid is not None and ask is not None and ask >= bid,
                 quote_quality=self._quote_quality(
                     data_mode=quote.data_mode,
                     bid=bid,
@@ -1910,7 +1910,7 @@ class TradingService:
             base_currency = next((item.currency for item in summary if item.account == account and item.tag == "NetLiquidation" and item.currency != "BASE"), None)
             rate = 1.0 if base_currency and quote_currency == base_currency else self._summary_float(summary, "ExchangeRate", account=account, currency=quote_currency)
             accounts = {item.account for item in summary if item.account and item.account != "All"}
-            if rate is None and account and base_currency and len(accounts) == 1:
+            if rate is None and account and base_currency and accounts == {account}:
                 rate = self._summary_float(summary, "ExchangeRate", account="All", currency=quote_currency)
             if not account or not base_currency or rate is None or rate <= 0:
                 raise TradingValidationError("Account currency or exchange rate is unavailable for sizing")
@@ -2056,10 +2056,17 @@ class TradingService:
             warnings.append("Bid/ask market is incomplete; slippage risk is higher")
         else:
             checks.append("Bid/ask market is available")
+        if snapshot.bid is not None and snapshot.ask is not None and snapshot.bid > snapshot.ask:
+            blockers.append("Crossed bid/ask market cannot be used for execution risk")
 
         reference_price = self._reference_price_for_order(snapshot=snapshot, request=request)
         estimated_notional: float | None = None
         estimated_resulting_position_notional: float | None = None
+        estimated_notional_base: float | None = None
+        estimated_resulting_position_notional_base: float | None = None
+        fx_rate: float | None = None
+        quote_currency = (request.symbol[-3:].upper() if request.instrument_type == "forex" and len(request.symbol) == 6
+                          else request.currency.upper())
         concentration_after_trade_percent: float | None = None
         approval_required = False
 
@@ -2070,36 +2077,41 @@ class TradingService:
             signed_quantity = request.quantity if request.action == "BUY" else -request.quantity
             projected_position = exposure.current_position + signed_quantity
             estimated_resulting_position_notional = abs(projected_position) * reference_price
-            fx_rate = None
-            quote_currency = (request.symbol[-3:].upper() if request.instrument_type == "forex" and len(request.symbol) == 6
-                              else request.currency.upper())
-            if account_risk.base_currency and quote_currency == account_risk.base_currency:
+            if account_risk.account and account_risk.base_currency not in (None, "", "BASE") and quote_currency == account_risk.base_currency:
                 fx_rate = 1.0
-            elif account_risk.account and account_risk.base_currency:
+            elif account_risk.account and account_risk.base_currency not in (None, "", "BASE"):
                 async with self._request_lock:
                     summary = await self._client.account_summary()
                 fx_rate = self._summary_float(summary, "ExchangeRate", account=account_risk.account, currency=quote_currency)
                 accounts = {item.account for item in summary if item.account and item.account != "All"}
-                if fx_rate is None and len(accounts) == 1:
+                if fx_rate is None and accounts == {account_risk.account}:
                     fx_rate = self._summary_float(summary, "ExchangeRate", account="All", currency=quote_currency)
-            if fx_rate is None or fx_rate <= 0 or account_risk.net_liquidation is None or account_risk.net_liquidation <= 0:
+            if fx_rate is not None and fx_rate > 0:
+                converted_trade = estimated_notional * fx_rate
+                converted_position = estimated_resulting_position_notional * fx_rate
+                if math.isfinite(converted_trade) and math.isfinite(converted_position):
+                    estimated_notional_base = converted_trade
+                    estimated_resulting_position_notional_base = converted_position
+            if estimated_notional_base is None or estimated_resulting_position_notional_base is None:
+                blockers.append("Cannot compare policy limits: account base-currency valuation is unavailable")
+            if estimated_resulting_position_notional_base is None or account_risk.net_liquidation is None or account_risk.net_liquidation <= 0:
                 blockers.append("Cannot calculate concentration: account currency, exchange rate, or net liquidation is unavailable")
             else:
-                concentration_after_trade_percent = estimated_resulting_position_notional * fx_rate / account_risk.net_liquidation * 100
+                concentration_after_trade_percent = estimated_resulting_position_notional_base / account_risk.net_liquidation * 100
 
-            if estimated_notional > profile.max_trade_notional:
+            if estimated_notional_base is not None and estimated_notional_base > profile.max_trade_notional:
                 blockers.append(
-                    f"Estimated trade notional {estimated_notional:.2f} exceeds {profile.name} max_trade_notional={profile.max_trade_notional:.2f}"
+                    f"Estimated trade notional {estimated_notional_base:.2f} {account_risk.base_currency} exceeds {profile.name} max_trade_notional={profile.max_trade_notional:.2f}"
                 )
-            else:
+            elif estimated_notional_base is not None:
                 checks.append("Estimated trade notional is within policy limit")
 
-            if estimated_resulting_position_notional > profile.max_position_notional:
+            if estimated_resulting_position_notional_base is not None and estimated_resulting_position_notional_base > profile.max_position_notional:
                 blockers.append(
                     "Estimated resulting position notional "
-                    f"{estimated_resulting_position_notional:.2f} exceeds {profile.name} max_position_notional={profile.max_position_notional:.2f}"
+                    f"{estimated_resulting_position_notional_base:.2f} {account_risk.base_currency} exceeds {profile.name} max_position_notional={profile.max_position_notional:.2f}"
                 )
-            else:
+            elif estimated_resulting_position_notional_base is not None:
                 checks.append("Estimated resulting position notional is within policy limit")
 
             if (
@@ -2114,9 +2126,9 @@ class TradingService:
                 checks.append("Estimated symbol concentration is within policy limit")
 
             gross_position_value = account_risk.gross_position_value
-            if gross_position_value is None or fx_rate is None or fx_rate <= 0:
+            if gross_position_value is None or estimated_notional_base is None:
                 blockers.append("Cannot calculate gross exposure: account value or exchange rate is unavailable")
-            elif gross_position_value + estimated_notional * fx_rate > profile.max_daily_new_exposure:
+            elif gross_position_value + estimated_notional_base > profile.max_daily_new_exposure:
                 blockers.append(
                     f"Estimated new exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}"
                 )
@@ -2184,7 +2196,7 @@ class TradingService:
             approval_required = True
         elif profile.require_approval_for_all:
             approval_required = True
-        elif estimated_notional is not None and estimated_notional >= profile.approval_trade_notional:
+        elif estimated_notional_base is not None and estimated_notional_base >= profile.approval_trade_notional:
             approval_required = True
         if request.action == "SELL" and request.position_intent == "open_short":
             approval_required = True
@@ -2219,6 +2231,12 @@ class TradingService:
             checks=checks,
             estimated_notional=estimated_notional,
             estimated_resulting_position_notional=estimated_resulting_position_notional,
+            notional_currency=quote_currency,
+            account=account_risk.account,
+            base_currency=account_risk.base_currency,
+            exchange_rate_to_base=fx_rate,
+            estimated_notional_base=estimated_notional_base,
+            estimated_resulting_position_notional_base=estimated_resulting_position_notional_base,
             concentration_after_trade_percent=concentration_after_trade_percent,
             execution_quality=execution_quality,
         )
@@ -2545,6 +2563,24 @@ class TradingService:
                     self._runtime.pending_request_ids.discard(request.client_request_id)
 
     async def create_approval_mandate(self, request: ApprovalMandateRequest) -> ApprovalMandateResponse:
+        if request.target_mode not in {"paper", "live"} or self._settings.ib_target_mode != request.target_mode:
+            raise TradingValidationError("Approval mandate requires an explicit target matching the configured broker mode")
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            accounts = await self._client.managed_accounts()
+            generation = getattr(self._client, "_session_generation", None)
+            mode = self._client.connected_mode
+        if len(accounts) != 1 or mode != request.target_mode or generation is None:
+            raise TradingValidationError("Approval mandate requires one account on a verified broker session")
+        account_risk = await self.get_account_risk_snapshot()
+        async with self._request_lock:
+            accounts_after = await self._client.managed_accounts()
+            if (accounts_after != accounts or self._client.connected_mode != mode
+                    or getattr(self._client, "_session_generation", None) != generation):
+                raise TradingValidationError("Broker session changed during approval mandate creation")
+        if (account_risk.account != accounts[0] or not account_risk.base_currency
+                or account_risk.base_currency == "BASE"):
+            raise TradingValidationError("Approval mandate requires the verified account and base currency")
         now = datetime.now(UTC)
         expires_at = now + timedelta(
             seconds=request.expires_in_seconds if request.expires_in_seconds is not None else self._settings.approval_ttl_seconds
@@ -2568,6 +2604,8 @@ class TradingService:
                 "agent_id": request.agent_id,
                 "run_id": request.run_id,
                 "strategy_id": request.strategy_id,
+                "risk_account": account_risk.account,
+                "risk_currency": account_risk.base_currency,
             },
         )
         async with self._runtime.approval_lock:
@@ -3087,6 +3125,8 @@ class TradingService:
             symbols=mandate.symbols,
             actions=mandate.actions,
             max_order_notional=mandate.max_order_notional,
+            account=_string_or_none(mandate.request_context.get("risk_account")),
+            base_currency=_string_or_none(mandate.request_context.get("risk_currency")),
             max_uses=mandate.max_uses,
             uses_consumed=mandate.uses_consumed,
             note=mandate.note,
@@ -3197,13 +3237,15 @@ class TradingService:
         guardrails: ExecutionGuardrailsResponse,
     ) -> ApprovalMandate | None:
         connected_mode = self._client.connected_mode or self._settings.ib_target_mode
-        estimated_notional = guardrails.estimated_notional
-        if estimated_notional is None or estimated_notional <= 0:
+        estimated_notional = guardrails.estimated_notional_base
+        if (estimated_notional is None or estimated_notional <= 0 or not math.isfinite(estimated_notional)
+                or not guardrails.account or not guardrails.base_currency):
             return None
 
         async with self._runtime.approval_lock:
             for mandate in self._runtime.approval_mandates.values():
-                if not self._mandate_matches_request(mandate, request, connected_mode, estimated_notional):
+                if not self._mandate_matches_request(mandate, request, connected_mode, estimated_notional,
+                                                     guardrails.account, guardrails.base_currency):
                     continue
                 mandate.uses_consumed += 1
                 if mandate.uses_consumed >= mandate.max_uses:
@@ -3230,6 +3272,8 @@ class TradingService:
         request: OrderPreviewRequest,
         connected_mode: str | None,
         estimated_notional: float,
+        account: str,
+        base_currency: str,
     ) -> bool:
         now = datetime.now(UTC)
         if mandate.status != "approved":
@@ -3243,6 +3287,9 @@ class TradingService:
             self._persist_approval_mandate(mandate)
             return False
         if mandate.instrument_type != request.instrument_type:
+            return False
+        if (mandate.request_context.get("risk_account") != account
+                or mandate.request_context.get("risk_currency") != base_currency):
             return False
         if mandate.target_mode != "auto" and connected_mode is not None and mandate.target_mode != connected_mode:
             return False
@@ -3512,6 +3559,11 @@ class TradingService:
         return None
 
     @classmethod
+    def _normalize_positive_price(cls, value: object) -> float | None:
+        price = cls._normalize_optional_float(value)
+        return price if price is not None and price > 0 else None
+
+    @classmethod
     def _normalize_historical_bar(cls, bar: object) -> HistoricalBarResponse:
         raw_time = getattr(bar, "date", None) or getattr(bar, "time", None)
         if isinstance(raw_time, datetime):
@@ -3552,19 +3604,13 @@ class TradingService:
 
     @staticmethod
     def _reference_price_for_order(*, snapshot: MarketSnapshotResponse, request: OrderPreviewRequest) -> float | None:
-        if request.order_type == "BRACKET" and request.entry_limit_price is not None:
-            return request.entry_limit_price
-        if request.order_type in {"LMT", "STP LMT"}:
-            return request.limit_price or request.entry_limit_price
-        if request.order_type == "STP" and request.stop_price is not None:
-            return request.stop_price
-        if snapshot.last is not None:
-            return snapshot.last
-        if snapshot.mid_price is not None:
-            return snapshot.mid_price
-        if request.action == "BUY":
-            return snapshot.ask or snapshot.close
-        return snapshot.bid or snapshot.close
+        # A low sell limit is a minimum execution price, not a safe valuation
+        # of the position. Ignore IB's negative/unset values and use the highest
+        # valid observed or order price as a conservative estimate, not a bound.
+        candidates = (request.limit_price, request.entry_limit_price, request.stop_price,
+                      snapshot.bid, snapshot.ask, snapshot.last, snapshot.mid_price, snapshot.close)
+        valid = [float(value) for value in candidates if value is not None and math.isfinite(value) and value > 0]
+        return max(valid) if valid else None
 
     @staticmethod
     def _quote_quality(*, data_mode: str, bid: float | None, ask: float | None, spread_bps: float | None, last: float | None) -> str:
@@ -3574,6 +3620,8 @@ class TradingService:
             return "delayed"
         if bid is None or ask is None:
             return "partial"
+        if spread_bps is not None and spread_bps < 0:
+            return "crossed"
         if spread_bps is not None and spread_bps > 25:
             return "wide"
         if last is None:
