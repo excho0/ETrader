@@ -99,6 +99,10 @@ MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 ## Live Safety
 
 Live order creation is blocked by default even if the bridge is connected to a live broker session.
+Live order submission through the ordinary guardrail path is additionally blocked until
+the system can measure and verify cumulative daily exposure. Live order replacement is
+also blocked until it has equivalent risk checks. A gross-position snapshot is not a
+daily exposure counter. Treat this as a production blocker, not a configurable limit.
 
 To permit new live orders, all of the following should be true:
 

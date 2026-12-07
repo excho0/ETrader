@@ -371,6 +371,7 @@ class PortfolioRiskSnapshotResponse(BaseModel):
 class CashSizingRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
+    currency: str = "USD"
     reference_price: float = Field(gt=0)
     budget_type: str = Field(pattern="^(cash|buying_power_percent|net_liquidation_percent)$")
     budget_value: float = Field(gt=0)
