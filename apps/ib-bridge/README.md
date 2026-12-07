@@ -82,8 +82,8 @@ For one-off trades, create a one-use mandate with a short expiry instead of usin
 Typical local settings:
 
 ```sh
-IB_TARGET_MODE=auto
-IB_PREFERRED_MODE=live
+IB_TARGET_MODE=paper
+IB_PREFERRED_MODE=paper
 IB_GATEWAY_HOST=127.0.0.1
 IB_GATEWAY_PAPER_PORT=4002
 IB_GATEWAY_LIVE_PORT=4001
@@ -94,8 +94,8 @@ IB_TWS_HOST=docker.host.internal
 IB_TWS_PAPER_PORT=7497
 IB_TWS_LIVE_PORT=7496
 IB_CLIENT_ID=11
-IB_READ_ONLY=false
-ALLOW_PAPER_ORDERS=true
+IB_READ_ONLY=true
+ALLOW_PAPER_ORDERS=false
 ALLOW_LIVE_ORDERS=false
 ENV=dev
 AUTH_ENABLED=true
