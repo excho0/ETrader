@@ -283,6 +283,25 @@ async def test_percentage_sizing_converts_base_currency() -> None:
 
 
 @pytest.mark.asyncio
+async def test_offsetting_orders_remain_visible_and_count_each_order() -> None:
+    service = TradingService(Settings(env="test"))
+    contract = SimpleNamespace(symbol="AAPL", currency="USD")
+    trades = [SimpleNamespace(contract=contract, order=SimpleNamespace(action=side, totalQuantity=10),
+                              orderStatus=SimpleNamespace(remaining=remaining))
+              for side, remaining in [("BUY", 5), ("BUY", 5), ("SELL", 10)]]
+
+    async def positions(): return []
+    async def open_trades(): return trades
+    service._client.positions = positions
+    service._client.open_trades = open_trades
+    exposure = await service.get_symbol_exposure(symbol="AAPL", exchange="SMART", currency="USD", primary_exchange=None)
+    assert exposure.has_open_orders
+    assert exposure.net_open_order_quantity == 0
+    assert exposure.open_order_count == 3
+    assert exposure.open_buy_quantity == 10
+
+
+@pytest.mark.asyncio
 async def test_guardrails_block_attached_exits_on_plain_limit_order() -> None:
     service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
 
