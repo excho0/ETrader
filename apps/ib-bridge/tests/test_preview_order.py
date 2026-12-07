@@ -701,14 +701,18 @@ async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
         record = service._runtime.approval_mandates[mandate.mandate_id]
         stored_scope = record.request_context.copy()
         record.request_context.pop("risk_currency")
+        service._persist_approval_mandate(record)
         assert await service._consume_matching_approval_mandate(request, guards) is None
         record.request_context = stored_scope.copy()
         record.request_context.pop("contract_ids")
+        service._persist_approval_mandate(record)
         assert await service._consume_matching_approval_mandate(request, guards) is None
         for invalid_scope in ([True], [123, "456"], [123, 123], []):
             record.request_context["contract_ids"] = invalid_scope
+            service._persist_approval_mandate(record)
             assert await service._consume_matching_approval_mandate(request, guards) is None
         record.request_context = stored_scope.copy()
+        service._persist_approval_mandate(record)
 
         submission = await service.submit_order(
             OrderPreviewRequest(

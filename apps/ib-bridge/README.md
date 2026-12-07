@@ -390,3 +390,11 @@ in the option quote currency. It is not maximum loss, margin, portfolio delta,
 assignment risk or execution approval. Greek timestamps are not established by
 the generic quote time; live data may require subscriptions for both option and
 underlying. Derivative execution remains disabled.
+
+Approval mandate decisions and use counts are read and updated in short SQLite
+write transactions. Bridge processes sharing the same SQLite database cannot
+consume the same final use or overwrite a newer revocation using a stale cache.
+This coordination does not extend across separate database files, unverified
+network filesystems, external broker clients, or deployments running older code.
+An approval can be consumed even if a later order step fails; inspect before
+creating another approval.
