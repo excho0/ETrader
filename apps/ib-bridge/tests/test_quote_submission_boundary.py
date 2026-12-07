@@ -79,3 +79,11 @@ def test_exception_from_entered_broker_call_is_not_treated_as_provably_unsent():
     with pytest.raises(TradingValidationError, match='outcome is uncertain') as exc:
         broker._place_bound_paper_order(Contract(conId=10), Order(orderType='MKT'), (1, 'DU123'), market_quote_times=(now, now))
     assert not isinstance(exc.value, PreSendQuoteRejected)
+
+
+@pytest.fixture(autouse=True)
+def isolated_guard_boundary(monkeypatch):
+    # These tests exercise broker binding independently; guard enforcement is
+    # covered by dedicated process and service integration tests.
+    from app.services import execution_guard
+    monkeypatch.setattr(execution_guard, "assert_owned", lambda: None)

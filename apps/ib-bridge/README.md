@@ -398,3 +398,12 @@ This coordination does not extend across separate database files, unverified
 network filesystems, external broker clients, or deployments running older code.
 An approval can be consumed even if a later order step fails; inspect before
 creating another approval.
+
+Order submission, reduction, close, OCA, cancellation and replacement paths
+acquire a durable execution guard before broker-dependent checks. Cooperating
+updated processes sharing one reliable SQLite file cannot evaluate and submit
+concurrently. A process crash leaves the guard in place; do not delete it until
+broker orders, fills, pending intents and partial cancellations have been
+investigated. There is not yet an in-app recovery procedure. The guard does not
+coordinate separate databases, old code, external broker clients or guarantee
+fresh broker state; LIVE remains blocked.

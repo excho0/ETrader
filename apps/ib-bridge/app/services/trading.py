@@ -118,7 +118,7 @@ from app.models.trading import (
     TradeCandidateEvaluationResponse,
 )
 from app.services.news.registry import get_news_adapter
-from app.services import submission_journal
+from app.services import execution_guard, submission_journal
 from app.services.paper_ack import PaperAcknowledgements
 from app.services.products.registry import list_supported_instrument_types
 if TYPE_CHECKING:
@@ -2794,20 +2794,22 @@ class TradingService:
 
     async def submit_reduce_position(self, request: ReducePositionRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
-            replay = submission_journal.replay("reduce", request)
-            if replay is not None:
-                return replay
-            binding = await self._capture_paper_order_binding()
-            normalized, con_id = await self._normalize_reduce_position_request(request)
-            return await self._submit_order_locked(normalized, _binding=binding, _expected_con_id=con_id,
-                                                   _journal_operation="reduce", _journal_request=request)
+            with execution_guard.hold("submit_reduce_position"):
+                replay = submission_journal.replay("reduce", request)
+                if replay is not None:
+                    return replay
+                binding = await self._capture_paper_order_binding()
+                normalized, con_id = await self._normalize_reduce_position_request(request)
+                return await self._submit_order_locked(normalized, _binding=binding, _expected_con_id=con_id,
+                                                       _journal_operation="reduce", _journal_request=request)
 
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
-            replay = submission_journal.replay("oca", request)
-            if replay is not None:
-                return replay
-            return await self._submit_position_exit_oca_locked(request)
+            with execution_guard.hold("submit_position_exit_oca"):
+                replay = submission_journal.replay("oca", request)
+                if replay is not None:
+                    return replay
+                return await self._submit_position_exit_oca_locked(request)
 
     async def _submit_position_exit_oca_locked(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
         if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
@@ -2941,10 +2943,11 @@ class TradingService:
 
     async def submit_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
-            replay = submission_journal.replay("order", request)
-            if replay is not None:
-                return replay
-            return await self._submit_order_locked(request, _journal_operation="order", _journal_request=request)
+            with execution_guard.hold("submit_order"):
+                replay = submission_journal.replay("order", request)
+                if replay is not None:
+                    return replay
+                return await self._submit_order_locked(request, _journal_operation="order", _journal_request=request)
 
     async def _submit_order_locked(self, request: OrderPreviewRequest, *, _binding: tuple[int, str] | None = None,
                            _expected_con_id: int | None = None, _journal_operation: str,
@@ -2987,6 +2990,7 @@ class TradingService:
                 # check before the single MKT placeOrder side effect.
                 if request.order_type != "MKT":
                     raise
+                execution_guard.assert_owned()
                 submission_journal.record_pre_send_quote_rejection(_journal_operation, _journal_request, account=binding[1])
                 raise
             submission_journal.complete(_journal_operation, _journal_request, submission)
@@ -3128,9 +3132,10 @@ class TradingService:
             if numeric_id <= 0:
                 raise ValueError("Order ID must be positive")
             async with self._runtime.execution_lock:
-                binding = await self._capture_paper_order_binding()
-                async with self._request_lock:
-                    trade = (await self._client.cancel_paper_orders(binding=binding, order_id=numeric_id))[0]
+                with execution_guard.hold("cancel_order"):
+                    binding = await self._capture_paper_order_binding()
+                    async with self._request_lock:
+                        trade = (await self._client.cancel_paper_orders(binding=binding, order_id=numeric_id))[0]
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
         status = str(trade.orderStatus.status)
@@ -3156,26 +3161,27 @@ class TradingService:
 
     async def cancel_all_open_orders(self) -> CancelAllOrdersResponse:
         async with self._runtime.execution_lock:
-            binding = await self._capture_paper_order_binding()
-            async with self._request_lock:
-                trades = await self._client.cancel_paper_orders(binding=binding)
-            canceled_ids: list[str] = []
-            for trade in trades:
-                order_id = str(trade.order.orderId)
-                canceled_ids.append(order_id)
-                self._record_order_lifecycle(
-                    order_id=order_id,
-                    source_event_type="orders_cancel_requested",
-                    symbol=trade.contract.symbol,
-                    action=trade.order.action,
-                    order_type=trade.order.orderType,
-                    quantity=float(trade.order.totalQuantity),
-                    limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
-                    stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
-                    time_in_force=str(getattr(trade.order, "tif", "DAY")),
-                    latest_status="PendingCancel",
-                    payload={"order_id": order_id, "status": "PendingCancel"},
-                )
+            with execution_guard.hold("cancel_all_open_orders"):
+                binding = await self._capture_paper_order_binding()
+                async with self._request_lock:
+                    trades = await self._client.cancel_paper_orders(binding=binding)
+                canceled_ids: list[str] = []
+                for trade in trades:
+                    order_id = str(trade.order.orderId)
+                    canceled_ids.append(order_id)
+                    self._record_order_lifecycle(
+                        order_id=order_id,
+                        source_event_type="orders_cancel_requested",
+                        symbol=trade.contract.symbol,
+                        action=trade.order.action,
+                        order_type=trade.order.orderType,
+                        quantity=float(trade.order.totalQuantity),
+                        limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
+                        stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
+                        time_in_force=str(getattr(trade.order, "tif", "DAY")),
+                        latest_status="PendingCancel",
+                        payload={"order_id": order_id, "status": "PendingCancel"},
+                    )
 
         self._audit_logger.info("orders_cancel_requested count=%s", len(canceled_ids))
         await self._write_audit_event(
@@ -3211,10 +3217,11 @@ class TradingService:
 
     async def close_symbol_position(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
-            replay = submission_journal.replay("close", request)
-            if replay is not None:
-                return replay
-            return await self._close_symbol_position_locked(request)
+            with execution_guard.hold("close_symbol_position"):
+                replay = submission_journal.replay("close", request)
+                if replay is not None:
+                    return replay
+                return await self._close_symbol_position_locked(request)
 
     async def _close_symbol_position_locked(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
         binding = await self._capture_paper_order_binding()
@@ -3388,10 +3395,11 @@ class TradingService:
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
-            replay = submission_journal.replay("replace", request)
-            if replay is not None:
-                return replay
-            return await self._replace_order_locked(request)
+            with execution_guard.hold("replace_order"):
+                replay = submission_journal.replay("replace", request)
+                if replay is not None:
+                    return replay
+                return await self._replace_order_locked(request)
 
     async def _replace_order_locked(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
         raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")

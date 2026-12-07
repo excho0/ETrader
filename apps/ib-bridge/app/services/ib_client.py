@@ -12,6 +12,7 @@ from app.core.errors import PreSendQuoteRejected, TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import BrokerMarginPreviewRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.registry import get_product_adapter
+from app.services import execution_guard
 from ib_async import ComboLeg
 
 
@@ -270,6 +271,7 @@ class IBGatewayClient:
     def _place_bound_paper_order(self, contract: Contract, order: Order, binding: tuple[int, str],
                                  order_reference: str | None = None, *,
                                  market_quote_times: tuple[datetime | None, datetime | None] | None = None) -> Trade:
+        execution_guard.assert_owned()
         if self._paper_order_binding() != binding:
             raise TradingValidationError("Broker session changed during order preparation")
         if order.account and order.account != binding[1]:
@@ -287,6 +289,7 @@ class IBGatewayClient:
         order.account = binding[1]
         if order_reference is not None:
             order.orderRef = order_reference
+        execution_guard.assert_owned()
         try:
             return self._ib.placeOrder(contract, order)
         except PreSendQuoteRejected as exc:
@@ -885,6 +888,7 @@ class IBGatewayClient:
                 ) from exc
             if current_binding != binding:
                 raise TradingValidationError("Broker session changed during cancellation; earlier requests may have been sent")
+            execution_guard.assert_owned()
             try:
                 result = self._ib.cancelOrder(trade.order)
             except Exception as exc:

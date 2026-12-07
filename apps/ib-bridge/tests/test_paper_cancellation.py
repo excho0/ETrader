@@ -102,3 +102,11 @@ async def test_cancellation_does_not_target_other_or_unknown_api_clients():
     with pytest.raises(TradingValidationError, match='another or unknown API client'):
         await client.cancel_paper_orders(binding=(1, 'DU123'), order_id=2)
     assert sent == []
+
+
+@pytest.fixture(autouse=True)
+def isolated_guard_boundary(monkeypatch):
+    # These tests exercise broker binding independently; guard enforcement is
+    # covered by dedicated process and service integration tests.
+    from app.services import execution_guard
+    monkeypatch.setattr(execution_guard, "assert_owned", lambda: None)
