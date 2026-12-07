@@ -1802,13 +1802,27 @@ class TradingService:
         primary_exchange: str | None,
     ) -> SymbolExposureResponse:
         async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            if len(accounts) != 1:
+                raise TradingValidationError("Exposure requires exactly one managed account; account selection is not implemented")
+            account = accounts[0]
+            contract = await self._client.qualify_contract(InstrumentContractSpec(
+                instrument_type=instrument_type, symbol=symbol, exchange=exchange,
+                currency=currency, primary_exchange=primary_exchange,
+            ))
+            if not contract.conId:
+                raise TradingValidationError("Exposure requires a qualified contract ID")
             positions = await self._client.positions()
             trades = await self._client.open_trades()
 
         current_position = 0.0
         average_cost: float | None = None
         for position in positions:
-            if position.contract.symbol == symbol and position.contract.currency == currency:
+            if position.account != account:
+                continue
+            if not position.contract.conId:
+                raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
+            if position.contract.conId == contract.conId:
                 current_position += float(position.position)
                 average_cost = float(position.avgCost)
 
@@ -1816,7 +1830,12 @@ class TradingService:
         open_sell_quantity = 0.0
         open_order_count = 0
         for trade in trades:
-            if trade.contract.symbol != symbol or trade.contract.currency != currency:
+            order_account = getattr(trade.order, "account", "")
+            if order_account and order_account != account:
+                continue
+            if not trade.contract.conId:
+                raise TradingValidationError("Cannot assess exposure: an open order has no contract ID")
+            if trade.contract.conId != contract.conId:
                 continue
             open_order_count += 1
             remaining = self._normalize_optional_float(getattr(trade.orderStatus, "remaining", None))
@@ -1900,12 +1919,14 @@ class TradingService:
         account = self._preferred_account(summary)
         buying_power = self._summary_float(summary, "BuyingPower", account=account)
         net_liquidation = self._summary_float(summary, "NetLiquidation", account=account)
+        quote_currency = (request.symbol[-3:].upper() if request.instrument_type == "forex" and len(request.symbol) == 6
+                          else request.currency.upper())
         if request.budget_type != "cash":
             base_currency = next((item.currency for item in summary if item.account == account and item.tag == "NetLiquidation" and item.currency != "BASE"), None)
-            rate = 1.0 if base_currency and request.currency == base_currency else self._summary_float(summary, "ExchangeRate", account=account, currency=request.currency)
+            rate = 1.0 if base_currency and quote_currency == base_currency else self._summary_float(summary, "ExchangeRate", account=account, currency=quote_currency)
             accounts = {item.account for item in summary if item.account and item.account != "All"}
             if rate is None and account and base_currency and len(accounts) == 1:
-                rate = self._summary_float(summary, "ExchangeRate", account="All", currency=request.currency)
+                rate = self._summary_float(summary, "ExchangeRate", account="All", currency=quote_currency)
             if not account or not base_currency or rate is None or rate <= 0:
                 raise TradingValidationError("Account currency or exchange rate is unavailable for sizing")
             buying_power = buying_power / rate if buying_power is not None else None
@@ -2056,15 +2077,17 @@ class TradingService:
             projected_position = exposure.current_position + signed_quantity
             estimated_resulting_position_notional = abs(projected_position) * reference_price
             fx_rate = None
-            if account_risk.base_currency and request.currency == account_risk.base_currency:
+            quote_currency = (request.symbol[-3:].upper() if request.instrument_type == "forex" and len(request.symbol) == 6
+                              else request.currency.upper())
+            if account_risk.base_currency and quote_currency == account_risk.base_currency:
                 fx_rate = 1.0
             elif account_risk.account and account_risk.base_currency:
                 async with self._request_lock:
                     summary = await self._client.account_summary()
-                fx_rate = self._summary_float(summary, "ExchangeRate", account=account_risk.account, currency=request.currency)
+                fx_rate = self._summary_float(summary, "ExchangeRate", account=account_risk.account, currency=quote_currency)
                 accounts = {item.account for item in summary if item.account and item.account != "All"}
                 if fx_rate is None and len(accounts) == 1:
-                    fx_rate = self._summary_float(summary, "ExchangeRate", account="All", currency=request.currency)
+                    fx_rate = self._summary_float(summary, "ExchangeRate", account="All", currency=quote_currency)
             if fx_rate is None or fx_rate <= 0 or account_risk.net_liquidation is None or account_risk.net_liquidation <= 0:
                 blockers.append("Cannot calculate concentration: account currency, exchange rate, or net liquidation is unavailable")
             else:

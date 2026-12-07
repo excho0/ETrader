@@ -283,22 +283,66 @@ async def test_percentage_sizing_converts_base_currency() -> None:
 
 
 @pytest.mark.asyncio
+async def test_forex_pair_sizing_uses_pair_quote_currency() -> None:
+    service = StubTradingService(Settings(env="test"))
+
+    async def summary():
+        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="3000"),
+                SimpleNamespace(account="All", tag="ExchangeRate", currency="JPY", value="0.02")]
+
+    service._client.account_summary = summary
+    result = await service.get_cash_sizing(CashSizingRequest(instrument_type="forex", symbol="GBPJPY",
+        currency="USD", reference_price=200, budget_type="net_liquidation_percent", budget_value=10))
+    assert result.notional_budget == pytest.approx(15000)
+    assert result.max_whole_shares == 75
+
+
+@pytest.mark.asyncio
 async def test_offsetting_orders_remain_visible_and_count_each_order() -> None:
     service = TradingService(Settings(env="test"))
-    contract = SimpleNamespace(symbol="AAPL", currency="USD")
+    contract = SimpleNamespace(conId=123, symbol="AAPL", currency="USD")
     trades = [SimpleNamespace(contract=contract, order=SimpleNamespace(action=side, totalQuantity=10),
                               orderStatus=SimpleNamespace(remaining=remaining))
               for side, remaining in [("BUY", 5), ("BUY", 5), ("SELL", 10)]]
 
     async def positions(): return []
     async def open_trades(): return trades
+    async def managed_accounts(): return ["DU123"]
+    async def qualify_contract(spec): return contract
     service._client.positions = positions
     service._client.open_trades = open_trades
+    service._client.managed_accounts = managed_accounts
+    service._client.qualify_contract = qualify_contract
     exposure = await service.get_symbol_exposure(symbol="AAPL", exchange="SMART", currency="USD", primary_exchange=None)
     assert exposure.has_open_orders
     assert exposure.net_open_order_quantity == 0
     assert exposure.open_order_count == 3
     assert exposure.open_buy_quantity == 10
+
+
+@pytest.mark.asyncio
+async def test_exposure_uses_qualified_forex_contract_and_rejects_multiple_accounts() -> None:
+    service = TradingService(Settings(env="test"))
+    contract = SimpleNamespace(conId=444, symbol="EUR", currency="USD")
+
+    async def positions():
+        return [SimpleNamespace(account="DU123", contract=contract, position=100, avgCost=1.1),
+                SimpleNamespace(account="DU999", contract=contract, position=999, avgCost=1.2)]
+    async def open_trades(): return []
+    async def managed_accounts(): return ["DU123"]
+    async def qualify_contract(spec): return contract
+    service._client.positions = positions
+    service._client.open_trades = open_trades
+    service._client.managed_accounts = managed_accounts
+    service._client.qualify_contract = qualify_contract
+    exposure = await service.get_symbol_exposure(instrument_type="forex", symbol="EURUSD", exchange="IDEALPRO",
+                                                 currency="USD", primary_exchange=None)
+    assert exposure.current_position == 100
+
+    async def multiple_accounts(): return ["DU123", "DU999"]
+    service._client.managed_accounts = multiple_accounts
+    with pytest.raises(TradingValidationError, match="exactly one managed account"):
+        await service.get_symbol_exposure(symbol="AAPL", exchange="SMART", currency="USD", primary_exchange=None)
 
 
 @pytest.mark.asyncio
