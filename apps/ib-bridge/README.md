@@ -434,3 +434,15 @@ account, contract and quantity. `valuation_complete` only describes those
 observed rows; both collections come from broker caches and matching or empty
 collections cannot prove freshness or completeness. Accordingly the response
 also reports `broker_snapshot_verified=false`; it is not a trading authorization.
+
+For combination market data, `POST /api/v1/trading/contracts/combo-quote` and
+`trading_combo_contract_quote` accept a symbol, currency, exchange and ordered
+list of explicit legs (contract ID, ratio, action and leg exchange). The bridge
+requests a read-only BAG quote and falls back to delayed data when necessary.
+Signed bid/ask values, including zero and -1, are retained only when their
+reported size is positive; a missing size is not treated as a usable side.
+The result does not establish quote freshness, entitlement, fillability, risk
+limits or permission to trade. Availability depends on IBKR, venue and account
+subscriptions; this path has not been verified with a live broker subscription.
+See [IBKR spread contracts](https://interactivebrokers.github.io/tws-api/spread_contracts.html)
+and [market-data requests](https://interactivebrokers.github.io/tws-api/md_request.html).

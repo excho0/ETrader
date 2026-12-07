@@ -38,6 +38,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    ComboQuoteRequest,
+    ComboQuoteResponse,
     BrokerMarginPreviewRequest,
     BrokerMarginPreviewResponse,
     GenericContractQuoteRequest,
@@ -174,6 +176,19 @@ async def generic_contract_quote(query: GenericContractQuoteRequest) -> GenericC
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_generic_contract_quote(query)
+
+
+@mcp.tool(
+    name="trading_combo_contract_quote",
+    title="Quote a combination contract",
+    description="Request a broker quote for explicitly specified combo legs. Read-only; no execution support is implied.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def combo_contract_quote(query: ComboQuoteRequest) -> ComboQuoteResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_combo_quote(query)
 
 
 @mcp.tool(

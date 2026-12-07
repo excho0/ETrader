@@ -52,6 +52,8 @@ from app.models.trading import (
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
     ContractComboLeg,
+    ComboQuoteRequest,
+    ComboQuoteResponse,
     DeltaNeutralFields,
     SecurityIdentifier,
     BondContractDetails,
@@ -447,6 +449,28 @@ class TradingService:
             last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
             quote_available=any(value is not None for value in (bid, ask, last, close)),
             availability_note=availability_note,
+        )
+
+    async def get_combo_quote(self, query: ComboQuoteRequest) -> ComboQuoteResponse:
+        async with self._request_lock:
+            contract, ticker, data_mode, note = await self._client.combo_contract_quote(query)
+
+        def side(price: object, size: object) -> tuple[float | None, float | None]:
+            price_value = self._normalize_optional_float(price)
+            size_value = self._normalize_optional_float(size)
+            if isinstance(price, bool) or isinstance(size, bool) or price_value is None or size_value is None or size_value <= 0:
+                return None, None
+            return price_value, size_value
+
+        bid, bid_size = side(ticker.bid, ticker.bidSize)
+        ask, ask_size = side(ticker.ask, ticker.askSize)
+        quote_time = getattr(ticker, "time", None)
+        return ComboQuoteResponse(
+            symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+            legs=[leg.model_copy(update={"exchange": leg.exchange.upper()}) for leg in query.legs],
+            data_mode=data_mode, bid=bid, bid_size=bid_size, ask=ask, ask_size=ask_size,
+            quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
+            quote_available=bid is not None or ask is not None, availability_note=note,
         )
 
     async def get_option_chains(self, query: OptionChainRequest) -> OptionChainsResponse:

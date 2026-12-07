@@ -26,6 +26,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    ComboQuoteRequest,
+    ComboQuoteResponse,
     BrokerMarginPreviewRequest,
     BrokerMarginPreviewResponse,
     GenericContractQuoteRequest,
@@ -164,6 +166,15 @@ async def generic_contract_quote(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> GenericContractQuoteResponse:
     return await trading_service.get_generic_contract_quote(query)
+
+
+@router.post("/contracts/combo-quote", response_model=ComboQuoteResponse)
+async def combo_contract_quote(
+    query: ComboQuoteRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> ComboQuoteResponse:
+    return await trading_service.get_combo_quote(query)
 
 
 @router.post("/contracts/option-chains", response_model=OptionChainsResponse)
