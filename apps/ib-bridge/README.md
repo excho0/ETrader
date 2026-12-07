@@ -222,6 +222,7 @@ reported unknown because absence cannot be distinguished from an actual value.
 IBKR may omit fields or require entitlements; discovery does not validate order
 eligibility, pricing, contract risk or execution. See the [IBKR contract details
 reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
+Venue-to-market-rule mappings are reported only when broker lists can be paired safely; missing or ambiguous mappings carry a warning. This does not validate an order.
 
 Examples:
 
