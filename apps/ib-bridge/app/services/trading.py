@@ -3106,35 +3106,6 @@ class TradingService:
                 count += 1
         return count
 
-    def _idempotent_replay(self, client_request_id: str | None) -> OrderSubmissionResponse | None:
-        if not client_request_id:
-            return None
-        existing = self._runtime.idempotency_records.get(client_request_id)
-        if existing is not None:
-            return existing.model_copy(update={"idempotent_replay": True})
-        try:
-            record = IdempotencyRecord.get_or_none(IdempotencyRecord.client_request_id == client_request_id)
-            if record is not None:
-                restored = OrderSubmissionResponse(**json.loads(record.response_json))
-                self._runtime.idempotency_records[client_request_id] = restored
-                return restored.model_copy(update={"idempotent_replay": True})
-        except Exception:
-            return None
-        return None
-
-    def _store_idempotency_result(self, client_request_id: str | None, response: OrderSubmissionResponse) -> None:
-        if not client_request_id:
-            return
-        self._runtime.idempotency_records[client_request_id] = response
-        response_payload = _model_payload(response)
-        IdempotencyRecord.insert(
-            client_request_id=client_request_id,
-            response_json=dump_json(response_payload),
-        ).on_conflict(
-            conflict_target=[IdempotencyRecord.client_request_id],
-            update={IdempotencyRecord.response_json: dump_json(response_payload)},
-        ).execute()
-
     @staticmethod
     def _persist_approval_mandate(mandate: ApprovalMandate) -> None:
         request_payload = _model_payload(mandate.request) if mandate.request is not None else None
