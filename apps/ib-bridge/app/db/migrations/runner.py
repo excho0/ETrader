@@ -92,6 +92,7 @@ MIGRATION_MODULES = [
     "app.db.migrations.006_approval_mandates",
     "app.db.migrations.007_drop_legacy_approval_record",
     "app.db.migrations.008_submission_intent",
+    "app.db.migrations.009_submission_correlation",
 ]
 
 

@@ -55,6 +55,7 @@ from app.models.trading import (
     ReducePositionRequest,
     BrokerReconciliationResponse,
     UnresolvedSubmissionIntentsResponse,
+    SubmissionBrokerObservation,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
     SymbolExposureResponse,
@@ -719,3 +720,12 @@ async def unresolved_submissions(
     _: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE)),
 ) -> UnresolvedSubmissionIntentsResponse:
     return submission_journal.unresolved()
+
+
+@router.get("/broker/unresolved-submissions/{request_id}/observations", response_model=SubmissionBrokerObservation)
+async def observe_unresolved_submission(
+    request_id: str,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE)),
+) -> SubmissionBrokerObservation:
+    return await trading_service.observe_unresolved_submission(request_id)

@@ -44,7 +44,7 @@ async def test_concurrent_services_recheck_risk_after_first_submission():
         state["checks"] += 1
         return SimpleNamespace(policy_decision="blocked" if state["open"] else "allowed", con_id=1,
                                blockers=["existing order"] if state["open"] else [])
-    async def submit(request, binding, con_id):
+    async def submit(request, binding, con_id, broker_reference):
         entered.set()
         await release.wait()
         state["open"] = True
