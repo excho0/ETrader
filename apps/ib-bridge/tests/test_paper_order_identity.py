@@ -8,9 +8,18 @@ from app.core.errors import TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import ClosePositionRequest, OrderPreviewRequest, PositionExitOcaRequest, ReducePositionRequest
 from app.services.ib_client import IBGatewayClient
-from app.services.trading import TradingService
 from app.services.products.forex import ForexProductAdapter
 from app.services.products.stocks import StockProductAdapter
+from app.services.trading import TradingService
+
+
+@pytest.fixture(autouse=True)
+def journal_database(tmp_path):
+    from app.db import database, initialize_database
+    initialize_database(str(tmp_path / "journal.sqlite"))
+    yield
+    if not database.is_closed():
+        database.close()
 
 
 class FakeIB:
@@ -146,7 +155,7 @@ async def test_reconnect_during_risk_check_blocks_ordinary_order():
     service.get_execution_guardrails = guardrails
     with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
         await service.submit_order(OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1,
-                                                        order_type="LMT", limit_price=1))
+                                                        order_type="LMT", limit_price=1, client_request_id="req-identity"))
     assert client._ib.sent == []
 
 
@@ -160,7 +169,7 @@ async def test_reconnect_during_position_check_blocks_oca():
     service.get_symbol_exposure = exposure
     with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
         await service.submit_position_exit_oca(PositionExitOcaRequest(symbol="AAPL", quantity=1,
-                                                                      take_profit_price=2, stop_loss_price=1))
+                                                                      take_profit_price=2, stop_loss_price=1, client_request_id="oca-identity"))
     assert client._ib.sent == []
 
 
@@ -176,7 +185,7 @@ async def test_reconnect_during_reduce_normalization_blocks_order():
     service._normalize_reduce_position_request = normalize
     service.get_execution_guardrails = guardrails
     with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
-        await service.submit_reduce_position(ReducePositionRequest(symbol="AAPL", quantity=1))
+        await service.submit_reduce_position(ReducePositionRequest(symbol="AAPL", quantity=1, client_request_id="reduce-identity"))
     assert client._ib.sent == []
 
 
@@ -191,7 +200,7 @@ async def test_reduce_rejects_changed_contract_between_position_and_risk():
     service._normalize_reduce_position_request = normalize
     service.get_execution_guardrails = guardrails
     with pytest.raises(TradingValidationError, match="does not match the position contract"):
-        await service.submit_reduce_position(ReducePositionRequest(symbol="AAPL", quantity=1))
+        await service.submit_reduce_position(ReducePositionRequest(symbol="AAPL", quantity=1, client_request_id="reduce-identity"))
     assert client._ib.sent == []
 
 
@@ -210,5 +219,5 @@ async def test_reconnect_during_close_normalization_blocks_order():
     service.get_instrument_snapshot = snapshot
     service.get_execution_guardrails = guardrails
     with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
-        await service.close_symbol_position(ClosePositionRequest(symbol="AAPL"))
+        await service.close_symbol_position(ClosePositionRequest(symbol="AAPL", client_request_id="close-identity"))
     assert client._ib.sent == []

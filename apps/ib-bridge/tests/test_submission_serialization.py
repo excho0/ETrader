@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -7,6 +8,15 @@ from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.models.trading import ClosePositionRequest, OrderPreviewRequest, OrderSubmissionResponse, PositionExitOcaRequest
 from app.services.trading import TradingRuntime, TradingService
+
+
+@pytest.fixture(autouse=True)
+def journal_database(tmp_path):
+    from app.db import database, initialize_database
+    initialize_database(str(tmp_path / "journal.sqlite"))
+    yield
+    if not database.is_closed():
+        database.close()
 
 
 def service_with_shared_runtime(runtime):
@@ -21,7 +31,7 @@ def service_with_shared_runtime(runtime):
 
 
 def order():
-    return OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=10)
+    return OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=10, client_request_id=str(uuid4()))
 
 
 async def test_concurrent_services_recheck_risk_after_first_submission():
@@ -80,8 +90,8 @@ async def test_oca_and_close_share_submission_lock():
     service._close_symbol_position_locked = close
     await runtime.execution_lock.acquire()
     tasks = [asyncio.create_task(service.submit_position_exit_oca(PositionExitOcaRequest(
-                 symbol="AAPL", quantity=1, take_profit_price=2, stop_loss_price=1))),
-             asyncio.create_task(service.close_symbol_position(ClosePositionRequest(symbol="AAPL")))]
+                 symbol="AAPL", quantity=1, take_profit_price=2, stop_loss_price=1, client_request_id="oca-test"))),
+             asyncio.create_task(service.close_symbol_position(ClosePositionRequest(symbol="AAPL", client_request_id="close-test")))]
     await asyncio.sleep(0)
     assert not seen
     runtime.execution_lock.release()

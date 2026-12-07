@@ -72,12 +72,14 @@ from app.models.trading import (
     QualifiedStockContractResponse,
     ReducePositionRequest,
     BrokerReconciliationResponse,
+    UnresolvedSubmissionIntentsResponse,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
     SymbolExposureResponse,
     TradeCandidateEvaluationResponse,
 )
 from app.services.trading import TradingService
+from app.services import submission_journal
 
 settings = get_settings()
 _active_trading_service: TradingService | None = None
@@ -1567,6 +1569,7 @@ async def submit_order(
     time_in_force: str = "DAY",
     requester: str | None = None,
     approval_mode: str = "policy",
+    client_request_id: str | None = None,
 ) -> OrderSubmissionResponse:
     """Submit a guarded paper order using the configured execution policy and core supported order types."""
     require_mcp_scopes(EXECUTE_SCOPE)
@@ -1588,6 +1591,7 @@ async def submit_order(
                 time_in_force=time_in_force,
                 requester=requester,
                 approval_mode=approval_mode,
+                client_request_id=client_request_id,
             )
         )
 
@@ -1778,6 +1782,7 @@ async def replace_order(
     limit_price: float | None = None,
     stop_price: float | None = None,
     time_in_force: str | None = None,
+    client_request_id: str | None = None,
 ) -> OrderSubmissionResponse:
     require_mcp_scopes(EXECUTE_SCOPE)
     async with current_trading_service() as service:
@@ -1788,8 +1793,22 @@ async def replace_order(
                 limit_price=limit_price,
                 stop_price=stop_price,
                 time_in_force=time_in_force,
+                client_request_id=client_request_id,
             )
         )
+
+
+@mcp.tool(
+    name="trading_unresolved_submissions",
+    title="Inspect unresolved broker submissions",
+    description="Inspect durable attempts that require broker verification; this tool cannot clear them.",
+    annotations=DIAGNOSTIC,
+    structured_output=True,
+)
+async def unresolved_submissions() -> UnresolvedSubmissionIntentsResponse:
+    require_mcp_scopes(DIAGNOSTICS_SCOPE)
+    async with current_trading_service():
+        return submission_journal.unresolved()
 
 
 @mcp.tool(

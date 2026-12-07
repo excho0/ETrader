@@ -54,12 +54,14 @@ from app.models.trading import (
     QualifiedStockContractResponse,
     ReducePositionRequest,
     BrokerReconciliationResponse,
+    UnresolvedSubmissionIntentsResponse,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
     SymbolExposureResponse,
     TradeCandidateEvaluationResponse,
 )
 from app.services.trading import TradingService
+from app.services import submission_journal
 
 router = APIRouter(prefix="/trading", tags=["trading"])
 
@@ -709,3 +711,11 @@ async def reconcile_broker(
     _: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE)),
 ) -> BrokerReconciliationResponse:
     return await trading_service.reconcile_broker_state()
+
+
+@router.get("/broker/unresolved-submissions", response_model=UnresolvedSubmissionIntentsResponse)
+async def unresolved_submissions(
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE)),
+) -> UnresolvedSubmissionIntentsResponse:
+    return submission_journal.unresolved()

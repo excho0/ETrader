@@ -1,0 +1,70 @@
+"""Durable broker submission journal; unresolved attempts deliberately fail closed."""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from pydantic import BaseModel
+
+from app.core.errors import TradingValidationError
+from app.db import IdempotencyRecord, SubmissionIntent, database
+from app.models.trading import OrderSubmissionResponse, UnresolvedSubmissionIntent, UnresolvedSubmissionIntentsResponse
+
+
+def _identity(operation: str, request: BaseModel) -> tuple[str, str]:
+    request_id = getattr(request, "client_request_id", None)
+    if not request_id or not isinstance(request_id, str) or not request_id.strip() or request_id != request_id.strip():
+        raise TradingValidationError("client_request_id is required for broker order submissions")
+    payload = {"operation": operation, "request": request.model_dump(mode="json")}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return request_id, hashlib.sha256(encoded).hexdigest()
+
+
+def _replay_or_check(request_id: str, fingerprint: str) -> OrderSubmissionResponse | None:
+    prior = SubmissionIntent.get_or_none(SubmissionIntent.request_id == request_id)
+    if prior is not None:
+        if prior.fingerprint != fingerprint:
+            raise TradingValidationError("client_request_id was already used for a different request")
+        if prior.state != "completed" or not prior.response_json:
+            raise TradingValidationError("A broker submission outcome is unresolved; reconcile broker state before retrying")
+        return OrderSubmissionResponse.model_validate_json(prior.response_json).model_copy(update={"idempotent_replay": True})
+    if IdempotencyRecord.get_or_none(IdempotencyRecord.client_request_id == request_id):
+        raise TradingValidationError("Legacy request ID has no verifiable request fingerprint; use broker reconciliation")
+    if SubmissionIntent.select().where(SubmissionIntent.state != "completed").exists():
+        raise TradingValidationError("A broker submission outcome is unresolved; reconcile broker state before another submission")
+    return None
+
+
+def replay(operation: str, request: BaseModel) -> OrderSubmissionResponse | None:
+    request_id, fingerprint = _identity(operation, request)
+    # A read error must propagate and prevent order creation.
+    return _replay_or_check(request_id, fingerprint)
+
+
+def begin(operation: str, request: BaseModel) -> OrderSubmissionResponse | None:
+    request_id, fingerprint = _identity(operation, request)
+    # A second process cannot insert a competing intent while this transaction runs.
+    with database.atomic("IMMEDIATE"):
+        result = _replay_or_check(request_id, fingerprint)
+        if result is not None:
+            return result
+        SubmissionIntent.create(request_id=request_id, fingerprint=fingerprint, operation=operation,
+                                request_json=request.model_dump_json(), state="pending")
+    return None
+
+
+def complete(operation: str, request: BaseModel, response: OrderSubmissionResponse) -> None:
+    request_id, fingerprint = _identity(operation, request)
+    with database.atomic("IMMEDIATE"):
+        count = (SubmissionIntent.update(state="completed", response_json=response.model_dump_json())
+                 .where((SubmissionIntent.request_id == request_id) & (SubmissionIntent.fingerprint == fingerprint)
+                        & (SubmissionIntent.state == "pending")).execute())
+        if count != 1:
+            raise TradingValidationError("Submission journal changed unexpectedly; broker reconciliation required")
+
+
+def unresolved() -> UnresolvedSubmissionIntentsResponse:
+    rows = SubmissionIntent.select().where(SubmissionIntent.state != "completed").order_by(SubmissionIntent.created_at).limit(100)
+    return UnresolvedSubmissionIntentsResponse(intents=[UnresolvedSubmissionIntent(
+        request_id=row.request_id, operation=row.operation, created_at=row.created_at.isoformat(),
+        request=json.loads(row.request_json)) for row in rows])
