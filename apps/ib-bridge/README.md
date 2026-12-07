@@ -428,3 +428,9 @@ It does not update lifecycle history and reports `reconciliation_complete=false`
 and `healthy=false`. Earlier versions may have written `BrokerMissing` lifecycle
 events based on incomplete observations; investigate those records against the
 broker rather than treating them as evidence of a terminal order.
+
+Portfolio risk valuation cross-checks known position and portfolio rows by
+account, contract and quantity. `valuation_complete` only describes those
+observed rows; both collections come from broker caches and matching or empty
+collections cannot prove freshness or completeness. Accordingly the response
+also reports `broker_snapshot_verified=false`; it is not a trading authorization.

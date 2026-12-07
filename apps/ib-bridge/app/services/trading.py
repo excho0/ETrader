@@ -2032,20 +2032,60 @@ class TradingService:
         largest_position_notional: float | None = None
         total_gross_notional = 0.0
 
+        # Neither broker collection alone proves that the other is complete.
+        # Detect unmatched and ambiguous rows before reporting an aggregate.
+        position_counts: dict[int, int] = {}
+        portfolio_counts: dict[int, int] = {}
+        for rows, counts, label in ((positions, position_counts, 'position'),
+                                    (portfolio, portfolio_counts, 'portfolio')):
+            for row in rows:
+                if not row.account:
+                    warnings.append(f"A broker {label} lacks an account identity.")
+                    continue
+                if row.account != account:
+                    continue
+                quantity = self._normalize_optional_float(row.position)
+                if quantity is None:
+                    warnings.append(f"A broker {label} has an invalid quantity.")
+                    continue
+                if quantity == 0:
+                    continue
+                contract_id = getattr(row.contract, 'conId', 0)
+                if not isinstance(contract_id, int) or isinstance(contract_id, bool) or contract_id <= 0:
+                    warnings.append(f"A broker {label} lacks a valid contract ID.")
+                    continue
+                counts[contract_id] = counts.get(contract_id, 0) + 1
+        if any(count != 1 for count in position_counts.values()) or any(count != 1 for count in portfolio_counts.values()):
+            warnings.append("Duplicate broker position or portfolio contract IDs make valuation ambiguous.")
+        if set(position_counts) != set(portfolio_counts):
+            warnings.append("Broker position and portfolio contract IDs do not match.")
+
         for position in positions:
-            if position.account != account or not position.position:
+            if position.account != account:
                 continue
-            matches = [item for item in portfolio if item.account == account and item.contract.conId and item.contract.conId == position.contract.conId and item.position == position.position]
-            broker_item = matches[0] if len(matches) == 1 else None
+            quantity = self._normalize_optional_float(position.position)
+            average_cost = self._normalize_optional_float(position.avgCost)
+            if quantity is None or quantity == 0:
+                continue
+            if average_cost is None:
+                warnings.append(f"Average cost is unavailable for {position.contract.symbol}.")
+                continue
+            contract_id = getattr(position.contract, 'conId', 0)
+            matches = [item for item in portfolio if item.account == account and item.contract.conId and item.contract.conId == contract_id and item.position == quantity]
+            broker_item = matches[0] if len(matches) == 1 and position_counts.get(contract_id) == 1 else None
             estimated_mark_price = self._normalize_optional_float(broker_item.marketPrice) if broker_item else None
             market_value = self._normalize_optional_float(broker_item.marketValue) if broker_item else None
             estimated_notional = abs(market_value) if market_value is not None else None
             currency = position.contract.currency
             rate = 1.0 if currency == base_currency else self._exchange_rate_to_base(summary, account, currency)
             base_notional = estimated_notional * rate if estimated_notional is not None and rate is not None and rate > 0 else None
+            if base_notional is not None and not math.isfinite(base_notional):
+                base_notional = None
             if base_notional is None:
                 warnings.append(f"No matching broker valuation or base-currency exchange rate for {position.contract.symbol} ({currency}).")
             total_gross_notional += base_notional or 0.0
+            if not math.isfinite(total_gross_notional):
+                warnings.append("Aggregate broker valuation exceeds the supported numeric range.")
             concentration_percent = (
                 (base_notional / net_liquidation) * 100
                 if base_notional is not None and net_liquidation is not None and net_liquidation > 0
@@ -2059,8 +2099,8 @@ class TradingService:
                     instrument_type=self._instrument_type_from_contract(position.contract),
                     symbol=position.contract.symbol,
                     currency=position.contract.currency,
-                    position=float(position.position),
-                    average_cost=float(position.avgCost),
+                    position=quantity,
+                    average_cost=average_cost,
                     estimated_mark_price=estimated_mark_price,
                     estimated_notional=estimated_notional,
                     notional_base_currency=base_notional,

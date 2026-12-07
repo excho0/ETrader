@@ -762,6 +762,7 @@ class PortfolioRiskSnapshotResponse(BaseModel):
     account: str | None = None
     base_currency: str | None = None
     valuation_complete: bool = False
+    broker_snapshot_verified: bool = False
     warnings: list[str] = []
     net_liquidation: float | None = None
     total_gross_notional: float | None = None
