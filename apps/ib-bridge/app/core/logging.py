@@ -22,12 +22,13 @@ class BrokerPrivacyFilter(logging.Filter):
             return True
         name = record.name
         library = name == "ib_async" or name.startswith("ib_async.")
+        database = name == "peewee" or name.startswith("peewee.")
         transport = name in {"httpx", "httpcore", "mcp"} or name.startswith(("httpx.", "httpcore.", "mcp."))
         broker = name == "uvicorn.app.ib" or name.startswith("uvicorn.app.ib.")
         trading = name == "uvicorn.app.trading" or name.startswith("uvicorn.app.trading.")
         audit = name.startswith("uvicorn.app.audit")
         framework_error = name in {"uvicorn", "uvicorn.error", "asyncio"} and record.levelno >= logging.ERROR
-        if not (library or transport or broker or trading or audit or framework_error):
+        if not (library or database or transport or broker or trading or audit or framework_error):
             return True
 
         safe_message = "Sensitive diagnostic details withheld"
@@ -40,6 +41,8 @@ class BrokerPrivacyFilter(logging.Filter):
                 message = ""
             match = re.match(r"^(?:Error|Warning) ([0-9]{1,6}), reqId -?[0-9]{1,10}:", message)
             safe_message = f"IBKR error code {match.group(1)}; details withheld" if match else "IBKR diagnostic details withheld"
+        elif database:
+            safe_message = "Database diagnostic details withheld"
         elif audit:
             template = record.msg if isinstance(record.msg, str) else ""
             event = next((event for event in ("order_submitted", "order_canceled", "orders_canceled_all",
@@ -173,6 +176,12 @@ def configure_logging(
                     # IB's INFO callbacks log complete positions, accounts and
                     # portfolio values. Keep broker warnings and errors, while
                     # suppressing routine account payloads even in debug mode.
+                    "level": "WARNING",
+                    "handlers": root_handlers,
+                    "propagate": False,
+                },
+                "peewee": {
+                    # Debug records include SQL and bound account/order data.
                     "level": "WARNING",
                     "handlers": root_handlers,
                     "propagate": False,

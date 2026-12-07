@@ -197,3 +197,8 @@ The trading app should own the broker session.
 - Separate external IB clients are acceptable only for manual debugging, not for normal automation.
 
 This keeps order visibility, approvals, audit logging, and lifecycle management consistent.
+
+Bridge-managed console and file handlers suppress routine Peewee SQL debug
+records and redact Peewee diagnostic messages and tracebacks. This does not
+sanitize historical logs, the SQLite database itself, separately configured
+handlers, or logs from other containers; protect and retain those separately.

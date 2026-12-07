@@ -43,3 +43,34 @@ def test_privacy_filters_fail_closed_on_malformed_records():
     access = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "secret path", (), None)
     assert AccessPrivacyFilter().filter(access)
     assert "secret" not in access.getMessage()
+
+
+def test_database_sql_parameters_and_errors_are_not_logged_even_in_debug(tmp_path, capsys):
+    from peewee import SqliteDatabase
+
+    path = tmp_path / 'database-privacy.log'
+    configure_logging('DEBUG', log_path=str(path))
+    db_logger = logging.getLogger('peewee')
+    account = 'DU_FAKE_ACCOUNT_12345'
+    token = 'FAKE_TEST_SECRET_987654321'
+    assert not db_logger.isEnabledFor(logging.DEBUG)
+    db = SqliteDatabase(':memory:')
+    try:
+        db.execute_sql('SELECT ?', (account,))
+        # Even if another component turns SQL debug logging back on, managed
+        # handlers still redact the record instead of exposing its parameters.
+        db_logger.setLevel(logging.DEBUG)
+        db.execute_sql('SELECT ?', (token,))
+        try:
+            raise ValueError(f'{account} {token}')
+        except ValueError:
+            db_logger.exception('SQL failed for account %s', account)
+        for handler in db_logger.handlers:
+            handler.flush()
+        output = path.read_text() + capsys.readouterr().err
+        assert account not in output and token not in output
+        assert 'SELECT ?' not in output and 'Traceback' not in output
+        assert 'Database diagnostic details withheld' in output
+    finally:
+        db.close()
+        db_logger.setLevel(logging.WARNING)
