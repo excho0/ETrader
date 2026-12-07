@@ -851,10 +851,23 @@ class AuditBehaviorSummaryResponse(BaseModel):
 
 class OrderReplaceRequest(BaseModel):
     order_id: str
+    client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
     quantity: float | None = Field(default=None, gt=0)
     limit_price: float | None = Field(default=None, gt=0)
     stop_price: float | None = Field(default=None, gt=0)
     time_in_force: str | None = Field(default=None, pattern="^(DAY|GTC)$")
+
+
+class UnresolvedSubmissionIntent(BaseModel):
+    request_id: str
+    operation: str
+    created_at: str
+    request: dict[str, object]
+
+
+class UnresolvedSubmissionIntentsResponse(BaseModel):
+    intents: list[UnresolvedSubmissionIntent]
+    notice: str = "An unresolved attempt is not proof an order was or was not accepted; verify it with the broker."
 
 
 class OrderCancellationResponse(BaseModel):

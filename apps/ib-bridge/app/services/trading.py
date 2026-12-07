@@ -110,6 +110,7 @@ from app.models.trading import (
     TradeCandidateEvaluationResponse,
 )
 from app.services.news.registry import get_news_adapter
+from app.services import submission_journal
 from app.services.products.registry import list_supported_instrument_types
 if TYPE_CHECKING:
     from ib_async import AccountValue as BrokerAccountValue
@@ -2612,12 +2613,19 @@ class TradingService:
 
     async def submit_reduce_position(self, request: ReducePositionRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
+            replay = submission_journal.replay("reduce", request)
+            if replay is not None:
+                return replay
             binding = await self._capture_paper_order_binding()
             normalized, con_id = await self._normalize_reduce_position_request(request)
-            return await self._submit_order_locked(normalized, _binding=binding, _expected_con_id=con_id)
+            return await self._submit_order_locked(normalized, _binding=binding, _expected_con_id=con_id,
+                                                   _journal_operation="reduce", _journal_request=request)
 
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
+            replay = submission_journal.replay("oca", request)
+            if replay is not None:
+                return replay
             return await self._submit_position_exit_oca_locked(request)
 
     async def _submit_position_exit_oca_locked(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
@@ -2658,9 +2666,6 @@ class TradingService:
             )
 
         async with self._runtime.idempotency_lock:
-            replay = self._idempotent_replay(request.client_request_id)
-            if replay is not None:
-                return replay
             if request.client_request_id and request.client_request_id in self._runtime.pending_request_ids:
                 raise TradingValidationError(
                     f"A submission with client_request_id={request.client_request_id} is already in progress"
@@ -2669,6 +2674,9 @@ class TradingService:
                 self._runtime.pending_request_ids.add(request.client_request_id)
 
         try:
+            replay = submission_journal.begin("oca", request)
+            if replay is not None:
+                return replay
             async with self._request_lock:
                 oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
                     instrument_type=request.instrument_type,
@@ -2700,6 +2708,7 @@ class TradingService:
                 client_request_id=request.client_request_id,
                 idempotent_replay=False,
             )
+            submission_journal.complete("oca", request, response)
             await self._write_audit_event(
                 "position_exit_oca_submitted",
                 {
@@ -2718,7 +2727,6 @@ class TradingService:
                 },
             )
             self._record_order_lifecycle_from_submission(response, "position_exit_oca_submitted")
-            self._store_idempotency_result(request.client_request_id, response)
             return response
         finally:
             if request.client_request_id:
@@ -2745,18 +2753,19 @@ class TradingService:
 
     async def submit_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
-            return await self._submit_order_locked(request)
+            replay = submission_journal.replay("order", request)
+            if replay is not None:
+                return replay
+            return await self._submit_order_locked(request, _journal_operation="order", _journal_request=request)
 
     async def _submit_order_locked(self, request: OrderPreviewRequest, *, _binding: tuple[int, str] | None = None,
-                           _expected_con_id: int | None = None) -> OrderSubmissionResponse:
+                           _expected_con_id: int | None = None, _journal_operation: str,
+                           _journal_request: BaseModel) -> OrderSubmissionResponse:
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
         self._assert_live_order_submission_allowed()
 
         async with self._runtime.idempotency_lock:
-            replay = self._idempotent_replay(request.client_request_id)
-            if replay is not None:
-                return replay
             if request.client_request_id and request.client_request_id in self._runtime.pending_request_ids:
                 raise TradingValidationError(
                     f"A submission with client_request_id={request.client_request_id} is already in progress"
@@ -2776,8 +2785,11 @@ class TradingService:
                 if mandate is None:
                     raise TradingValidationError("Order requires approval before submission")
 
+            replay = submission_journal.begin(_journal_operation, _journal_request)
+            if replay is not None:
+                return replay
             submission = await self._submit_normalized_order(request, binding, guardrails.con_id)
-            self._store_idempotency_result(request.client_request_id, submission)
+            submission_journal.complete(_journal_operation, _journal_request, submission)
             await self._write_audit_event(
                 "order_submitted",
                 {
@@ -2963,6 +2975,9 @@ class TradingService:
 
     async def close_symbol_position(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
+            replay = submission_journal.replay("close", request)
+            if replay is not None:
+                return replay
             return await self._close_symbol_position_locked(request)
 
     async def _close_symbol_position_locked(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
@@ -3020,7 +3035,8 @@ class TradingService:
             strategy_id=request.strategy_id,
             client_request_id=request.client_request_id,
         )
-        submission = await self._submit_order_locked(close_request, _binding=binding, _expected_con_id=exposure.con_id)
+        submission = await self._submit_order_locked(close_request, _binding=binding, _expected_con_id=exposure.con_id,
+                                                     _journal_operation="close", _journal_request=request)
         await self._write_audit_event(
             "position_close_requested",
             {
@@ -3136,6 +3152,9 @@ class TradingService:
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
+            replay = submission_journal.replay("replace", request)
+            if replay is not None:
+                return replay
             return await self._replace_order_locked(request)
 
     async def _replace_order_locked(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
@@ -3143,6 +3162,9 @@ class TradingService:
             raise TradingValidationError("Order replacement requires an explicit paper target until modification risk checks are implemented")
         if not self._settings.allow_paper_orders or self._settings.ib_read_only:
             raise TradingValidationError("Order replacement is blocked when paper submission is disabled or the broker is read-only")
+        replay = submission_journal.begin("replace", request)
+        if replay is not None:
+            return replay
         try:
             async with self._request_lock:
                 trade = await self._client.replace_order(
@@ -3165,7 +3187,9 @@ class TradingService:
             limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
             stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
             time_in_force=str(getattr(trade.order, "tif", "DAY")),
+            client_request_id=request.client_request_id,
         )
+        submission_journal.complete("replace", request, response)
         self._audit_logger.info("order_replaced order_id=%s", request.order_id)
         await self._write_audit_event(
             "order_replaced",

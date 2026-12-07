@@ -44,6 +44,19 @@ class IdempotencyRecord(BaseModel):
         table_name = "idempotency_record"
 
 
+class SubmissionIntent(BaseModel):
+    request_id = CharField(primary_key=True, max_length=128)
+    fingerprint = CharField(max_length=64)
+    operation = CharField(max_length=32)
+    request_json = TextField()
+    state = CharField(max_length=16)
+    response_json = TextField(null=True)
+    created_at = DateTimeField(default=lambda: datetime.now(UTC))
+
+    class Meta:
+        table_name = "submission_intent"
+
+
 class ApprovalMandateStore(BaseModel):
     mandate_id = CharField(primary_key=True, max_length=64)
     status = CharField(max_length=32)
