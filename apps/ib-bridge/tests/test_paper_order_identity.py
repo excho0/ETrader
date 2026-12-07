@@ -6,7 +6,9 @@ from ib_async import Contract, Order
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.core.instrument_types import InstrumentType
+from app.models.trading import OrderPreviewRequest, PositionExitOcaRequest
 from app.services.ib_client import IBGatewayClient
+from app.services.trading import TradingService
 from app.services.products.forex import ForexProductAdapter
 from app.services.products.stocks import StockProductAdapter
 
@@ -78,7 +80,7 @@ async def test_reconnect_during_contract_qualification_is_blocked(monkeypatch):
     with pytest.raises(TradingValidationError):
         await client.place_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
                                  exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
-                                 limit_price=1, stop_price=None, time_in_force="DAY")
+                                 limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"))
     assert client._ib.sent == []
 
 
@@ -91,7 +93,7 @@ async def test_order_bound_to_exact_account(monkeypatch, instrument, adapter):
     monkeypatch.setattr(adapter, "qualify_contract", qualification)
     await client.place_order(instrument_type=instrument, symbol="AAPL", action="BUY", quantity=1,
                              exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
-                             limit_price=1, stop_price=None, time_in_force="DAY")
+                             limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"))
     assert len(client._ib.sent) == 1 and client._ib.sent[0][1].account == "DU123"
 
 
@@ -112,9 +114,38 @@ async def test_bracket_and_oca_bind_every_leg(monkeypatch):
     monkeypatch.setattr(StockProductAdapter, "qualify_contract", qualification)
     await client.place_bracket_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
         exchange="SMART", currency="USD", primary_exchange=None, entry_limit_price=1, take_profit_price=2,
-        stop_loss_price=0.5, time_in_force="DAY")
+        stop_loss_price=0.5, time_in_force="DAY", expected_binding=(1, "DU123"))
     await client.place_position_exit_oca(instrument_type=InstrumentType.STOCK, symbol="AAPL", quantity=1,
         exchange="SMART", currency="USD", primary_exchange=None, take_profit_price=2, stop_loss_price=0.5,
-        time_in_force="DAY")
+        time_in_force="DAY", expected_binding=(1, "DU123"))
     assert len(client._ib.sent) == 5
     assert all(order.account == "DU123" for _, order in client._ib.sent)
+
+
+async def test_reconnect_during_risk_check_blocks_ordinary_order():
+    client = make_client()
+    service = TradingService(Settings(env="test", ib_target_mode="paper", allow_paper_orders=True, ib_read_only=False))
+    service._client = client
+    async def guardrails(_, *, expected_account):
+        assert expected_account == "DU123"
+        client._session_generation += 1
+        return SimpleNamespace(policy_decision="allowed")
+    service.get_execution_guardrails = guardrails
+    with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
+        await service.submit_order(OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1,
+                                                        order_type="LMT", limit_price=1))
+    assert client._ib.sent == []
+
+
+async def test_reconnect_during_position_check_blocks_oca():
+    client = make_client()
+    service = TradingService(Settings(env="test", ib_target_mode="paper", allow_paper_orders=True, ib_read_only=False))
+    service._client = client
+    async def exposure(**kwargs):
+        client._session_generation += 1
+        return SimpleNamespace(current_position=1, open_sell_quantity=0)
+    service.get_symbol_exposure = exposure
+    with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
+        await service.submit_position_exit_oca(PositionExitOcaRequest(symbol="AAPL", quantity=1,
+                                                                      take_profit_price=2, stop_loss_price=1))
+    assert client._ib.sent == []

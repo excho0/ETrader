@@ -117,9 +117,12 @@ connection or successful preview does not establish that execution is safe.
 
 Paper order creation and replacement require an explicit `IB_PAPER_ACCOUNT` that
 matches the sole managed account in the connected paper-target session. The
-bridge binds each order to that account and rejects a changed session before
-submission. This checks configured target and session identity; a port alone
-does not prove the account is simulated, so verify the account in IBKR too.
+bridge captures that session before order risk evaluation or OCA position checks,
+binds each order to that account, and rejects a changed session before submission.
+This checks configured target and session identity; a port alone does not prove
+the account is simulated, so verify the account in IBKR too. This does not make
+concurrent risk decisions atomic or make partial multi-leg submissions recoverable.
+
 Live order submission through the ordinary guardrail path is additionally blocked until
 the system can measure and verify cumulative daily exposure. Live order replacement is
 also blocked until it has equivalent risk checks. A gross-position snapshot is not a

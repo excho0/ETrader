@@ -1939,7 +1939,7 @@ class TradingService:
             warnings=warnings,
         )
 
-    async def get_execution_guardrails(self, request: OrderPreviewRequest) -> ExecutionGuardrailsResponse:
+    async def get_execution_guardrails(self, request: OrderPreviewRequest, *, expected_account: str | None = None) -> ExecutionGuardrailsResponse:
         warnings: list[str] = []
         blockers: list[str] = []
         checks: list[str] = []
@@ -1971,6 +1971,9 @@ class TradingService:
         )
         account_risk = await self.get_account_risk_snapshot()
         profile = self._policy_profile()
+
+        if expected_account is not None and account_risk.account != expected_account:
+            blockers.append("Risk account does not match the broker account selected for submission")
 
         # The current daily limit uses gross holdings, not today's accumulated
         # exposure. Never claim that it protects a live account.
@@ -2325,6 +2328,7 @@ class TradingService:
         if request.take_profit_price <= request.stop_loss_price:
             raise TradingValidationError("Long OCA exit requires take_profit_price above stop_loss_price")
 
+        binding = await self._capture_paper_order_binding()
         exposure = await self.get_symbol_exposure(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
@@ -2369,6 +2373,7 @@ class TradingService:
                     take_profit_price=request.take_profit_price,
                     stop_loss_price=request.stop_loss_price,
                     time_in_force=request.time_in_force,
+                    expected_binding=binding,
                 )
             order_id = f"{take_profit_trade.order.orderId}:{stop_loss_trade.order.orderId}"
             status = f"{take_profit_trade.orderStatus.status}/{stop_loss_trade.orderStatus.status}"
@@ -2447,7 +2452,8 @@ class TradingService:
                 self._runtime.pending_request_ids.add(request.client_request_id)
 
         try:
-            guardrails = await self.get_execution_guardrails(request)
+            binding = await self._capture_paper_order_binding()
+            guardrails = await self.get_execution_guardrails(request, expected_account=binding[1])
             if guardrails.policy_decision == "blocked":
                 raise TradingValidationError("; ".join(guardrails.blockers) or "Order blocked by guardrails")
             if guardrails.policy_decision == "allowed_with_approval":
@@ -2455,7 +2461,7 @@ class TradingService:
                 if mandate is None:
                     raise TradingValidationError("Order requires approval before submission")
 
-            submission = await self._submit_normalized_order(request)
+            submission = await self._submit_normalized_order(request, binding)
             self._store_idempotency_result(request.client_request_id, submission)
             await self._write_audit_event(
                 "order_submitted",
@@ -2841,7 +2847,11 @@ class TradingService:
         self._record_order_lifecycle_from_submission(response, "order_replaced")
         return response
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
+    async def _capture_paper_order_binding(self) -> tuple[int, str]:
+        async with self._request_lock:
+            return await self._client.capture_paper_order_binding()
+
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str]) -> OrderSubmissionResponse:
         async with self._request_lock:
             if request.order_type == "BRACKET":
                 trades = await self._client.place_bracket_order(
@@ -2856,6 +2866,7 @@ class TradingService:
                     take_profit_price=request.take_profit_price or 0.0,
                     stop_loss_price=request.stop_price or 0.0,
                     time_in_force=request.time_in_force,
+                    expected_binding=binding,
                 )
                 parent = trades[0]
                 order_id = f"{parent.order.orderId}:{len(trades)}"
@@ -2874,6 +2885,7 @@ class TradingService:
                     limit_price=request.limit_price or request.entry_limit_price,
                     stop_price=request.stop_price,
                     time_in_force=request.time_in_force,
+                    expected_binding=binding,
                 )
                 order_id = str(trade.order.orderId)
                 status = str(trade.orderStatus.status)
