@@ -2,6 +2,7 @@ import asyncio
 import copy
 import logging
 import math
+from datetime import UTC, datetime
 from typing import Literal, TypedDict
 from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
 
@@ -704,6 +705,30 @@ class IBGatewayClient:
             raise
         req_id = self._ib.wrapper.ticker2ReqId.get("mktData", {}).get(ticker)
         captured_errors: list[tuple[int, str]] = []
+        # A Ticker may be reused by ib_async. Only ticks observed on this
+        # subscription can establish a side's local receipt time.
+        ticker._etrader_bid_received_at = None
+        ticker._etrader_ask_received_at = None
+        ticker._etrader_bid_received_price = None
+        ticker._etrader_ask_received_price = None
+
+        def on_tick(updated):
+            if self.ticker_data_mode(updated) != "live":
+                updated._etrader_bid_received_at = None
+                updated._etrader_ask_received_at = None
+                updated._etrader_bid_received_price = None
+                updated._etrader_ask_received_price = None
+                return
+            now = datetime.now(UTC)
+            for tick in updated.ticks:
+                if tick.tickType == 1:
+                    updated._etrader_bid_received_at = now
+                    updated._etrader_bid_received_price = tick.price
+                elif tick.tickType == 2:
+                    updated._etrader_ask_received_at = now
+                    updated._etrader_ask_received_price = tick.price
+
+        ticker.updateEvent.connect(on_tick)
 
         def on_error(event_req_id: int, error_code: int, error_string: str, _contract: Contract | None):
             if event_req_id != req_id:
@@ -723,7 +748,9 @@ class IBGatewayClient:
         deadline = asyncio.get_running_loop().time() + self._settings.ib_market_data_timeout_seconds
         try:
             while True:
-                if self.ticker_has_value(ticker):
+                if (self.ticker_has_value(ticker) and
+                    (market_data_type != 1 or (ticker._etrader_bid_received_at is not None
+                                               and ticker._etrader_ask_received_at is not None))):
                     self._logger.info(
                         "Market data resolved symbol=%s exchange=%s primary_exchange=%s req_id=%s market_data_type=%s data_mode=%s bid=%s ask=%s last=%s close=%s",
                         symbol,
@@ -773,6 +800,7 @@ class IBGatewayClient:
 
                 await asyncio.sleep(0.2)
         finally:
+            ticker.updateEvent.disconnect(on_tick)
             self._ib.errorEvent.disconnect(on_error)
             try:
                 self._ib.cancelMktData(contract)
