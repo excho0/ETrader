@@ -63,6 +63,7 @@ from app.models.trading import (
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     OptionGreeks,
+    OptionModelSensitivity,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -400,12 +401,26 @@ class TradingService:
         values = generic_quote_values(ticker)
         bid, ask, last, close = (values[field] for field in ("bid", "ask", "last", "close"))
         quote_time = getattr(ticker, "time", None)
+        model_greeks = greeks(getattr(ticker, "modelGreeks", None))
+        sensitivity = None
+        if contract.secType in {"OPT", "FOP"} and data_mode in {"live", "delayed"} and contract.currency:
+            try:
+                multiplier = float(contract.multiplier)
+            except (TypeError, ValueError, OverflowError):
+                multiplier = float("nan")
+            delta = model_greeks.delta if model_greeks is not None else None
+            if (math.isfinite(multiplier) and 0 < multiplier <= 1e9 and delta is not None
+                    and math.isfinite(delta) and -1 <= delta <= 1):
+                sensitivity = OptionModelSensitivity(
+                    multiplier=multiplier, model_delta=delta, quote_currency=contract.currency,
+                    premium_change_per_underlying_unit_for_one_long_contract=delta * multiplier,
+                )
         return GenericContractQuoteResponse(
             con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
             currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
             bid=bid, ask=ask, last=last, close=close,
             quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
-            model_greeks=greeks(getattr(ticker, "modelGreeks", None)),
+            model_greeks=model_greeks, model_sensitivity=sensitivity,
             bid_greeks=greeks(getattr(ticker, "bidGreeks", None)),
             ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
             last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
