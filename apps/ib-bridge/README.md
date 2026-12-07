@@ -453,3 +453,12 @@ than storing separate combination history; availability depends on venue,
 instrument, subscriptions and retention. The returned data mode is unknown,
 and broker-backed testing is still required. See [IBKR historical data](https://interactivebrokers.github.io/tws-api/historical_bars.html)
 and [spread restrictions](https://interactivebrokers.github.io/tws-api/spread_contracts.html).
+
+`POST /api/v1/trading/contracts/stock-symbol-search` and
+`trading_search_stock_symbols` search IBKR stock symbols or security names.
+IBKR returns at most 16 matches; the response indicates local truncation and
+when the broker's result cap may hide additional matches. Derivative security
+types are hints, not qualified contracts. Requests are paced per bridge broker
+connection; independent clients are outside that coordination. An empty result
+is distinct from a broker timeout. This is not a search of every security type;
+use contract discovery to qualify a specific instrument. See [IBKR stock contract search](https://interactivebrokers.github.io/tws-api/matching_symbols.html).

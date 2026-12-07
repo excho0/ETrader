@@ -38,6 +38,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    StockSymbolSearchRequest,
+    StockSymbolSearchResponse,
     ComboQuoteRequest,
     ComboQuoteResponse,
     ComboHistoryRequest,
@@ -165,6 +167,19 @@ async def discover_contracts(query: ContractDiscoveryRequest) -> ContractDiscove
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.discover_contracts(query)
+
+
+@mcp.tool(
+    name="trading_search_stock_symbols",
+    title="Search stock symbols",
+    description="Search IBKR stock symbols and security names; derivative types are hints, not qualified contracts.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def search_stock_symbols(query: StockSymbolSearchRequest) -> StockSymbolSearchResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.search_stock_symbols(query)
 
 
 @mcp.tool(

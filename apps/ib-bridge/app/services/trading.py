@@ -51,6 +51,9 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    StockSymbolSearchRequest,
+    StockSymbolSearchResponse,
+    StockSymbolMatch,
     ContractComboLeg,
     ComboQuoteRequest,
     ComboQuoteResponse,
@@ -265,6 +268,9 @@ class _NullIBGatewayClient:
     ):
         raise TradingConnectionError("IB client is not available in test mode")
 
+    async def search_stock_symbols(self, pattern: str):
+        raise TradingConnectionError("IB client is not available in test mode")
+
     async def news_article(self, *, provider_code: str, article_id: str):
         raise TradingConnectionError("IB client is not available in test mode")
 
@@ -374,6 +380,25 @@ class TradingService:
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
                                          total_matches=len(details), truncated=len(details) > query.limit)
+
+    async def search_stock_symbols(self, query: StockSymbolSearchRequest) -> StockSymbolSearchResponse:
+        async with self._request_lock:
+            descriptions = await self._client.search_stock_symbols(query.pattern)
+        matches = []
+        for item in descriptions[:query.limit]:
+            contract = item.contract
+            if contract is None:
+                raise TradingConnectionError("Broker symbol search returned an incomplete contract")
+            matches.append(StockSymbolMatch(
+                con_id=contract.conId, symbol=contract.symbol, sec_type=contract.secType,
+                primary_exchange=contract.primaryExchange, currency=contract.currency,
+                description=contract.description, issuer_id=contract.issuerId,
+                derivative_sec_types=list(item.derivativeSecTypes or []),
+            ))
+        return StockSymbolSearchResponse(
+            pattern=query.pattern, matches=matches, broker_returned_count=len(descriptions),
+            truncated_by_limit=len(descriptions) > len(matches), broker_may_have_more=len(descriptions) >= 16,
+        )
 
     async def broker_margin_preview(self, query: BrokerMarginPreviewRequest) -> BrokerMarginPreviewResponse:
         try:

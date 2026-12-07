@@ -8,7 +8,7 @@ from ib_async import AccountValue, Contract, ContractDetails, DeltaNeutralContra
 from ib_async import PortfolioItem
 
 from app.core.config import Settings
-from app.core.errors import PreSendQuoteRejected, TradingValidationError
+from app.core.errors import PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import BrokerMarginPreviewRequest, ComboHistoryRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.registry import get_product_adapter
@@ -44,6 +44,8 @@ class IBGatewayClient:
         self._session_generation = 0
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
+        self._symbol_search_lock = asyncio.Lock()
+        self._last_symbol_search_at: float | None = None
 
     @property
     def ib(self) -> IB:
@@ -530,6 +532,22 @@ class IBGatewayClient:
         return list(await asyncio.wait_for(
             self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
         ))
+
+    async def search_stock_symbols(self, pattern: str):
+        # IBKR requires at least one second between matching-symbol requests.
+        # This pacing covers this connection, not independent external clients.
+        async with self._symbol_search_lock:
+            await self.ensure_connected()
+            loop = asyncio.get_running_loop()
+            if self._last_symbol_search_at is not None:
+                delay = 1.05 - (loop.time() - self._last_symbol_search_at)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+            self._last_symbol_search_at = loop.time()
+            result = await self._ib.reqMatchingSymbolsAsync(pattern)
+            if result is None:
+                raise TradingConnectionError("Broker symbol search timed out")
+            return list(result)
 
     async def broker_margin_preview(self, query: BrokerMarginPreviewRequest):
         details = await self.discover_contracts(ContractDiscoveryRequest(con_id=query.con_id, exchange=query.exchange))
