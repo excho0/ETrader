@@ -1792,17 +1792,28 @@ class TradingService:
                 warnings.append(f"Average cost is unavailable for {position.contract.symbol}.")
                 continue
             contract_id = getattr(position.contract, 'conId', 0)
-            matches = [item for item in portfolio if item.account == account and item.contract.conId and item.contract.conId == contract_id and item.position == quantity]
-            broker_item = matches[0] if len(matches) == 1 and position_counts.get(contract_id) == 1 else None
+            if not isinstance(contract_id, int) or isinstance(contract_id, bool) or contract_id <= 0:
+                contract_id = 0
+            sec_type = str(getattr(position.contract, 'secType', '') or '').upper()
+            matches = [item for item in portfolio if item.account == account and item.contract.conId
+                       and item.contract.conId == contract_id and item.position == quantity
+                       and str(getattr(item.contract, 'secType', '') or '').upper() == sec_type]
+            # BAG IDs are shared across different leg definitions.
+            broker_item = matches[0] if len(matches) == 1 and position_counts.get(contract_id) == 1 and sec_type != 'BAG' else None
             estimated_mark_price = self._normalize_optional_float(broker_item.marketPrice) if broker_item else None
             market_value = self._normalize_optional_float(broker_item.marketValue) if broker_item else None
-            estimated_notional = abs(market_value) if market_value is not None else None
+            # Broker market value is not a product-independent gross exposure:
+            # e.g. option premium and futures market value do not bound risk.
+            basic_type = sec_type in {'STK', 'CASH', 'FOREX'}
+            estimated_notional = abs(market_value) if basic_type and market_value is not None else None
+            if not basic_type:
+                warnings.append(f"Gross exposure for broker security type {sec_type or '<missing>'} is not established.")
             currency = position.contract.currency
             rate = 1.0 if currency == base_currency else self._exchange_rate_to_base(summary, account, currency)
             base_notional = estimated_notional * rate if estimated_notional is not None and rate is not None and rate > 0 else None
             if base_notional is not None and not math.isfinite(base_notional):
                 base_notional = None
-            if base_notional is None:
+            if base_notional is None and (basic_type or broker_item is None):
                 warnings.append(f"No matching broker valuation or base-currency exchange rate for {position.contract.symbol} ({currency}).")
             total_gross_notional += base_notional or 0.0
             if not math.isfinite(total_gross_notional):
@@ -1817,12 +1828,17 @@ class TradingService:
                 largest_position_symbol = position.contract.symbol
             items.append(
                 PortfolioRiskItem(
-                    instrument_type=self._instrument_type_from_contract(position.contract),
+                    instrument_type=(InstrumentType.STOCK if sec_type == 'STK' else
+                                     InstrumentType.FOREX if sec_type in {'CASH', 'FOREX'} else None),
+                    sec_type=sec_type,
+                    con_id=contract_id,
+                    multiplier=str(getattr(position.contract, 'multiplier', '') or ''),
                     symbol=position.contract.symbol,
                     currency=position.contract.currency,
                     position=quantity,
                     average_cost=average_cost,
                     estimated_mark_price=estimated_mark_price,
+                    broker_market_value=market_value,
                     estimated_notional=estimated_notional,
                     notional_base_currency=base_notional,
                     concentration_percent=concentration_percent,
