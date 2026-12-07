@@ -226,3 +226,103 @@ async def test_missing_broker_ack_keeps_durable_intent_unresolved(journal_db):
     assert journal.unresolved().intents[0].request_id == 'req-1'
     with pytest.raises(TradingValidationError, match='unresolved'):
         await service.submit_order(request('different-id'))
+
+
+def test_pre_send_rejection_is_terminal_but_request_id_cannot_be_reused(journal_db):
+    journal.begin('order', request(), account='DU123')
+    journal.record_pre_send_quote_rejection('order', request(), account='DU123')
+    assert journal.unresolved().intents == []
+    database.close()
+    initialize_database(journal_db)
+    with pytest.raises(TradingValidationError, match='rejected before submission'):
+        journal.replay('order', request())
+    assert journal.begin('order', request('new-id'), account='DU123') is None
+
+
+@pytest.mark.parametrize('account,changed', [('DU999', False), ('DU123', True)])
+def test_pre_send_rejection_does_not_resolve_mismatched_intent(journal_db, account, changed):
+    journal.begin('order', request(), account='DU123')
+    with pytest.raises(TradingValidationError, match='journal changed'):
+        journal.record_pre_send_quote_rejection('order', request(quantity=2) if changed else request(), account=account)
+    with pytest.raises(TradingValidationError, match='unresolved'):
+        journal.begin('order', request('new-id'), account='DU123')
+
+
+def test_unknown_journal_state_is_not_treated_as_terminal(journal_db):
+    from app.db import SubmissionIntent
+    journal.begin('order', request(), account='DU123')
+    SubmissionIntent.update(state='unknown').where(SubmissionIntent.request_id == 'req-1').execute()
+    assert len(journal.unresolved().intents) == 1
+    with pytest.raises(TradingValidationError, match='unresolved'):
+        journal.begin('order', request('new-id'), account='DU123')
+
+
+async def test_known_pre_send_rejection_does_not_block_other_request_ids(journal_db):
+    from app.core.errors import PreSendQuoteRejected
+    service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    service._runtime = TradingRuntime()
+    async def binding(): return (1, 'DU123')
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision='allowed', con_id=1, bid_received_at=None, ask_received_at=None)
+    async def submit(*args, **kwargs): raise PreSendQuoteRejected('expired before submission')
+    service._capture_paper_order_binding = binding
+    service.get_execution_guardrails = guardrails
+    service._submit_normalized_order = submit
+    req = OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT', client_request_id='mkt-1')
+    with pytest.raises(PreSendQuoteRejected):
+        await service.submit_order(req)
+    assert journal.unresolved().intents == []
+    assert journal.begin('order', request('new-id'), account='DU123') is None
+
+
+async def test_failure_to_persist_pre_send_result_keeps_intent_blocking(journal_db, monkeypatch):
+    from app.core.errors import PreSendQuoteRejected
+    service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    service._runtime = TradingRuntime()
+    async def binding(): return (1, 'DU123')
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision='allowed', con_id=1, bid_received_at=None, ask_received_at=None)
+    async def submit(*args, **kwargs): raise PreSendQuoteRejected('expired')
+    def fail(*args, **kwargs): raise OSError('storage failed')
+    service._capture_paper_order_binding = binding
+    service.get_execution_guardrails = guardrails
+    service._submit_normalized_order = submit
+    monkeypatch.setattr(journal, 'record_pre_send_quote_rejection', fail)
+    req = OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT', client_request_id='mkt-1')
+    with pytest.raises(OSError, match='storage failed'):
+        await service.submit_order(req)
+    with pytest.raises(TradingValidationError, match='unresolved'):
+        journal.begin('order', request('new-id'), account='DU123')
+
+
+async def test_expired_quote_is_recorded_unsent_on_real_single_order_path(journal_db, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from eventkit import Event
+    from ib_async import Contract
+    from app.core.errors import PreSendQuoteRejected
+    from app.services.ib_client import IBGatewayClient
+    from app.services.products.stocks import StockProductAdapter
+
+    settings = Settings(env='test', ib_target_mode='paper', ib_paper_account='DU123',
+                        allow_paper_orders=True, ib_read_only=False, risk_quote_max_age_seconds=1)
+    service = TradingService(settings)
+    service._runtime = TradingRuntime()
+    client = IBGatewayClient(settings)
+    sent = []
+    client._ib = SimpleNamespace(isConnected=lambda: True, managedAccounts=lambda: ['DU123'],
+        orderStatusEvent=Event(), placeOrder=lambda *args: sent.append(args))
+    client._connected_mode = 'paper'
+    client._session_generation = 1
+    service._client = client
+    async def qualification(*_): return Contract(conId=10, secType='STK')
+    monkeypatch.setattr(StockProductAdapter, 'qualify_contract', qualification)
+    async def guardrails(_, *, expected_account):
+        old = datetime.now(UTC) - timedelta(seconds=2)
+        return SimpleNamespace(policy_decision='allowed', con_id=10, bid_received_at=old, ask_received_at=old)
+    service.get_execution_guardrails = guardrails
+    req = OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT', client_request_id='mkt-real-path')
+    with pytest.raises(PreSendQuoteRejected):
+        await service.submit_order(req)
+    assert sent == [] and journal.unresolved().intents == []
+    with pytest.raises(TradingValidationError, match='rejected before submission'):
+        journal.replay('order', req)
