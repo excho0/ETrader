@@ -62,6 +62,7 @@ from app.models.trading import (
     DiscoveredContract,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    OptionGreeks,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -384,12 +385,30 @@ class TradingService:
                     con_id=query.con_id, exchange=query.exchange)
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
+        def greeks(value: object) -> OptionGreeks | None:
+            if value is None:
+                return None
+            def field(name: str, sentinel: int) -> float | None:
+                number = self._normalize_optional_float(getattr(value, name, None))
+                return None if number == sentinel else number
+            return OptionGreeks(
+                implied_volatility=field("impliedVol", -1), delta=field("delta", -2),
+                gamma=field("gamma", -2), vega=field("vega", -2), theta=field("theta", -2),
+                option_price=field("optPrice", -1), underlying_price=field("undPrice", -1),
+                present_value_dividends=field("pvDividend", -1),
+            )
         values = generic_quote_values(ticker)
         bid, ask, last, close = (values[field] for field in ("bid", "ask", "last", "close"))
+        quote_time = getattr(ticker, "time", None)
         return GenericContractQuoteResponse(
             con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
             currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
             bid=bid, ask=ask, last=last, close=close,
+            quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
+            model_greeks=greeks(getattr(ticker, "modelGreeks", None)),
+            bid_greeks=greeks(getattr(ticker, "bidGreeks", None)),
+            ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
+            last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
             quote_available=any(value is not None for value in (bid, ask, last, close)),
         )
 

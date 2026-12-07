@@ -236,6 +236,8 @@ generic path. Quote availability and freshness depend on IBKR permissions and
 reported data mode; a quote does not imply risk or order-execution support.
 Nonpositive bid, ask and last prices require a positive broker size to be
 reported. The displayed values do not establish execution-time freshness.
+Option model, bid, ask and last Greeks are returned separately when IBKR has
+already supplied them; they may be absent even when a price is available.
 
 Examples:
 
