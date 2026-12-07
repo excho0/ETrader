@@ -9,7 +9,7 @@ from app.services.trading import TradingService
 
 
 def trade(order_id, account):
-    return SimpleNamespace(order=SimpleNamespace(orderId=order_id, account=account))
+    return SimpleNamespace(order=SimpleNamespace(orderId=order_id, account=account, clientId=11))
 
 
 def client_for(trades, *, binding=(1, 'DU123')):
@@ -23,7 +23,7 @@ def client_for(trades, *, binding=(1, 'DU123')):
     def cancel(order):
         sent.append(order.orderId)
         return next(t for t in trades if t.order is order)
-    client._ib = SimpleNamespace(openTrades=lambda: trades, cancelOrder=cancel)
+    client._ib = SimpleNamespace(openTrades=lambda: trades, cancelOrder=cancel, client=SimpleNamespace(clientId=11))
     return client, sent
 
 
@@ -97,3 +97,15 @@ def isolated_guard_boundary(monkeypatch):
     from app.services import execution_guard
     monkeypatch.setattr(execution_guard, "assert_owned", lambda: None)
     monkeypatch.setattr(execution_guard, "mark_effect_possible", lambda: None)
+
+
+async def test_cancellation_does_not_target_other_or_unknown_api_clients():
+    own, external = trade(1, 'DU123'), trade(2, 'DU123')
+    external.order.clientId = 12
+    client, sent = client_for([own, external])
+    with pytest.raises(TradingValidationError, match='another or unknown API client'):
+        await client.cancel_paper_orders(binding=(1, 'DU123'))
+    assert sent == []
+    with pytest.raises(TradingValidationError, match='another or unknown API client'):
+        await client.cancel_paper_orders(binding=(1, 'DU123'), order_id=2)
+    assert sent == []

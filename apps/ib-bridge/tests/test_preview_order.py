@@ -521,7 +521,9 @@ async def test_offsetting_orders_remain_visible_and_count_each_order() -> None:
     async def managed_accounts(): return ["DU123"]
     async def qualify_contract(spec): return contract
     service._client.positions = positions
-    service._client.open_trades = open_trades
+    service._client.risk_open_trades = open_trades
+    service._client._session_generation = 1
+    service._client.is_connected = lambda: True
     service._client.managed_accounts = managed_accounts
     service._client.qualify_contract = qualify_contract
     exposure = await service.get_symbol_exposure(symbol="AAPL", exchange="SMART", currency="USD", primary_exchange=None)
@@ -543,7 +545,9 @@ async def test_exposure_uses_qualified_forex_contract_and_rejects_multiple_accou
     async def managed_accounts(): return ["DU123"]
     async def qualify_contract(spec): return contract
     service._client.positions = positions
-    service._client.open_trades = open_trades
+    service._client.risk_open_trades = open_trades
+    service._client._session_generation = 1
+    service._client.is_connected = lambda: True
     service._client.managed_accounts = managed_accounts
     service._client.qualify_contract = qualify_contract
     exposure = await service.get_symbol_exposure(instrument_type="forex", symbol="EURUSD", exchange="IDEALPRO",

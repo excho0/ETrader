@@ -305,3 +305,10 @@ zero or unavailable remaining quantity are conservatively counted at their full
 size. The gross check includes visible same-contract orders at the reference
 price; it does not cover all pending orders, external clients, execution-price
 changes or actual daily turnover. LIVE remains blocked pending reconciliation.
+
+Exposure checks request IBKR's current all-open-orders snapshot and combine it
+with session-cached orders. This widens visibility to other API clients but is
+not a subscription, cannot guarantee manual or external order coverage, and can
+be stale immediately. Snapshot timeout or cancellation blocks further snapshot
+requests until reconnect. Cancellation remains limited to orders associated with
+the connected API client; bulk cancellation refuses mixed-client selections.
