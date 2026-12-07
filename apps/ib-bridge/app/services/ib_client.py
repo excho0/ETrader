@@ -2,12 +2,13 @@ import asyncio
 import logging
 import math
 from typing import Literal, TypedDict
-from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
+from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
 
 from app.core.config import Settings
 from app.core.instrument_types import InstrumentType
 from app.models.trading import ContractDiscoveryRequest, InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
+from ib_async import ComboLeg
 
 
 class QuoteResult(TypedDict):
