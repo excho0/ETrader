@@ -24,6 +24,7 @@ from app.db import (
     IdempotencyRecord,
     OrderLifecycleRecord,
     PositionSnapshotRecord,
+    database,
     dump_json,
     initialize_database,
 )
@@ -2610,8 +2611,11 @@ class TradingService:
             },
         )
         async with self._runtime.approval_lock:
+            with database.atomic("IMMEDIATE"):
+                if ApprovalMandateStore.get_or_none(ApprovalMandateStore.mandate_id == mandate.mandate_id):
+                    raise TradingValidationError("Approval mandate ID already exists")
+                self._persist_approval_mandate(mandate)
             self._runtime.approval_mandates[mandate.mandate_id] = mandate
-        self._persist_approval_mandate(mandate)
         await self._write_audit_event(
             "approval_mandate_created",
             {
@@ -2629,12 +2633,14 @@ class TradingService:
 
     async def approve_mandate(self, mandate_id: str, decision: ApprovalDecisionRequest) -> ApprovalMandateResponse:
         async with self._runtime.approval_lock:
-            mandate = self._approval_mandate_record(mandate_id)
-            self._assert_mandate_pending(mandate)
-            mandate.status = "approved"
-            mandate.note = decision.note
-            mandate.approved_by = decision.actor
-            self._persist_approval_mandate(mandate)
+            with database.atomic("IMMEDIATE"):
+                mandate = self._approval_mandate_record(mandate_id)
+                self._assert_mandate_pending(mandate)
+                mandate.status = "approved"
+                mandate.note = decision.note
+                mandate.approved_by = decision.actor
+                self._persist_approval_mandate(mandate)
+            self._runtime.approval_mandates[mandate_id] = mandate
         await self._write_audit_event(
             "approval_mandate_approved",
             {"mandate_id": mandate_id, "actor": decision.actor, "note": decision.note},
@@ -2643,12 +2649,14 @@ class TradingService:
 
     async def reject_mandate(self, mandate_id: str, decision: ApprovalDecisionRequest) -> ApprovalMandateResponse:
         async with self._runtime.approval_lock:
-            mandate = self._approval_mandate_record(mandate_id)
-            self._assert_mandate_pending(mandate)
-            mandate.status = "rejected"
-            mandate.note = decision.note
-            mandate.approved_by = decision.actor
-            self._persist_approval_mandate(mandate)
+            with database.atomic("IMMEDIATE"):
+                mandate = self._approval_mandate_record(mandate_id)
+                self._assert_mandate_pending(mandate)
+                mandate.status = "rejected"
+                mandate.note = decision.note
+                mandate.approved_by = decision.actor
+                self._persist_approval_mandate(mandate)
+            self._runtime.approval_mandates[mandate_id] = mandate
         await self._write_audit_event(
             "approval_mandate_rejected",
             {"mandate_id": mandate_id, "actor": decision.actor, "note": decision.note},
@@ -2657,13 +2665,15 @@ class TradingService:
 
     async def revoke_mandate(self, mandate_id: str, decision: ApprovalDecisionRequest) -> ApprovalMandateResponse:
         async with self._runtime.approval_lock:
-            mandate = self._approval_mandate_record(mandate_id)
-            if mandate.status not in {"approved", "pending"}:
-                raise TradingValidationError(f"Approval mandate cannot be revoked from status={mandate.status}")
-            mandate.status = "revoked"
-            mandate.note = decision.note
-            mandate.approved_by = decision.actor
-            self._persist_approval_mandate(mandate)
+            with database.atomic("IMMEDIATE"):
+                mandate = self._approval_mandate_record(mandate_id)
+                if mandate.status not in {"approved", "pending"}:
+                    raise TradingValidationError(f"Approval mandate cannot be revoked from status={mandate.status}")
+                mandate.status = "revoked"
+                mandate.note = decision.note
+                mandate.approved_by = decision.actor
+                self._persist_approval_mandate(mandate)
+            self._runtime.approval_mandates[mandate_id] = mandate
         await self._write_audit_event(
             "approval_mandate_revoked",
             {"mandate_id": mandate_id, "actor": decision.actor, "note": decision.note},
@@ -3137,16 +3147,42 @@ class TradingService:
         )
 
     def _approval_mandate_record(self, mandate_id: str) -> ApprovalMandate:
-        mandate = self._runtime.approval_mandates.get(mandate_id)
-        if mandate is None:
+        row = ApprovalMandateStore.get_or_none(ApprovalMandateStore.mandate_id == mandate_id)
+        if row is None:
             raise TradingValidationError(f"Unknown mandate_id={mandate_id}")
+        try:
+            mandate = self._mandate_from_row(row)
+        except Exception as exc:
+            raise TradingValidationError("Approval mandate data is invalid") from exc
         if mandate.status not in {"consumed", "expired", "rejected", "revoked"} and mandate.expires_at <= datetime.now(UTC):
             mandate.status = "expired"
-            self._persist_approval_mandate(mandate)
         if mandate.status == "approved" and mandate.uses_consumed >= mandate.max_uses:
             mandate.status = "consumed"
-            self._persist_approval_mandate(mandate)
         return mandate
+
+    @staticmethod
+    def _mandate_from_row(row: ApprovalMandateStore) -> ApprovalMandate:
+        symbols = json.loads(row.symbols_json)["symbols"]
+        actions = json.loads(row.actions_json)["actions"]
+        if not isinstance(symbols, list) or not isinstance(actions, list):
+            raise ValueError("Invalid approval scope")
+        request = OrderPreviewRequest(**json.loads(row.request_json)) if row.request_json else None
+        guardrails = ExecutionGuardrailsResponse(**json.loads(row.guardrails_json)) if row.guardrails_json else None
+        limit, maximum, used = float(row.max_order_notional), int(row.max_uses), int(row.uses_consumed)
+        if (not math.isfinite(limit) or limit <= 0 or maximum <= 0 or used < 0 or used > maximum
+                or row.expires_at.tzinfo is None or row.expires_at.utcoffset() is None):
+            raise ValueError("Invalid approval limits")
+        if any(not isinstance(value, str) for value in [*symbols, *actions]):
+            raise ValueError("Invalid approval scope")
+        return ApprovalMandate(
+            mandate_id=row.mandate_id, status=row.status, created_at=row.created_at, expires_at=row.expires_at,
+            instrument_type=InstrumentType(row.instrument_type), target_mode=row.target_mode,
+            symbols=[value.upper() for value in symbols], actions=[value.upper() for value in actions],
+            max_order_notional=limit, max_uses=maximum, uses_consumed=used, note=row.note,
+            requester=row.requester, approved_by=row.approved_by, request=request,
+            policy_decision=row.policy_decision, approval_required=bool(row.approval_required) if row.approval_required is not None else None,
+            guardrails=guardrails, request_context=_json_object(row.request_context_json),
+        )
 
     @staticmethod
     def _assert_mandate_pending(mandate: ApprovalMandate) -> None:
@@ -3159,9 +3195,12 @@ class TradingService:
     def _approval_queue_count(self) -> int:
         now = datetime.now(UTC)
         count = 0
-        for mandate in self._runtime.approval_mandates.values():
-            if mandate.status == "pending" and mandate.expires_at > now:
-                count += 1
+        for row in ApprovalMandateStore.select().where(ApprovalMandateStore.status == "pending"):
+            try:
+                if self._mandate_from_row(row).expires_at > now:
+                    count += 1
+            except Exception:
+                continue
         return count
 
     @staticmethod
@@ -3245,14 +3284,24 @@ class TradingService:
             return None
 
         async with self._runtime.approval_lock:
-            for mandate in self._runtime.approval_mandates.values():
-                if not self._mandate_matches_request(mandate, request, connected_mode, estimated_notional,
-                                                     guardrails.account, guardrails.base_currency, guardrails.con_id):
-                    continue
-                mandate.uses_consumed += 1
-                if mandate.uses_consumed >= mandate.max_uses:
-                    mandate.status = "consumed"
-                self._persist_approval_mandate(mandate)
+            mandate = None
+            with database.atomic("IMMEDIATE"):
+                for row in ApprovalMandateStore.select().where(ApprovalMandateStore.status == "approved"):
+                    try:
+                        candidate = self._mandate_from_row(row)
+                    except Exception:
+                        continue
+                    if not self._mandate_matches_request(candidate, request, connected_mode, estimated_notional,
+                                                         guardrails.account, guardrails.base_currency, guardrails.con_id):
+                        continue
+                    candidate.uses_consumed += 1
+                    if candidate.uses_consumed >= candidate.max_uses:
+                        candidate.status = "consumed"
+                    self._persist_approval_mandate(candidate)
+                    mandate = candidate
+                    break
+            if mandate is not None:
+                self._runtime.approval_mandates[mandate.mandate_id] = mandate
                 await self._write_audit_event(
                     "approval_mandate_consumed",
                     {
@@ -3291,12 +3340,8 @@ class TradingService:
         if mandate.status != "approved":
             return False
         if mandate.expires_at <= now:
-            mandate.status = "expired"
-            self._persist_approval_mandate(mandate)
             return False
         if mandate.uses_consumed >= mandate.max_uses:
-            mandate.status = "consumed"
-            self._persist_approval_mandate(mandate)
             return False
         if mandate.instrument_type != request.instrument_type:
             return False
@@ -3476,31 +3521,7 @@ class TradingService:
 
         for row in ApprovalMandateStore.select():
             try:
-                symbols = _json_object(row.symbols_json).get("symbols", [])
-                actions = _json_object(row.actions_json).get("actions", [])
-                request = OrderPreviewRequest(**json.loads(row.request_json)) if row.request_json else None
-                guardrails = ExecutionGuardrailsResponse(**json.loads(row.guardrails_json)) if row.guardrails_json else None
-                self._runtime.approval_mandates[row.mandate_id] = ApprovalMandate(
-                    mandate_id=row.mandate_id,
-                    status=row.status,
-                    created_at=row.created_at,
-                    expires_at=row.expires_at,
-                    instrument_type=InstrumentType(row.instrument_type),
-                    target_mode=row.target_mode,
-                    symbols=[str(symbol).upper() for symbol in symbols if isinstance(symbol, str)],
-                    actions=[str(action).upper() for action in actions if isinstance(action, str)],
-                    max_order_notional=float(row.max_order_notional),
-                    max_uses=int(row.max_uses),
-                    uses_consumed=int(row.uses_consumed),
-                    note=row.note,
-                    requester=row.requester,
-                    approved_by=row.approved_by,
-                    request=request,
-                    policy_decision=row.policy_decision,
-                    approval_required=bool(row.approval_required) if row.approval_required is not None else None,
-                    guardrails=guardrails,
-                    request_context=_json_object(row.request_context_json),
-                )
+                self._runtime.approval_mandates[row.mandate_id] = self._mandate_from_row(row)
             except Exception:
                 continue
 
