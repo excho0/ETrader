@@ -197,6 +197,27 @@ class MarketRuleResponse(BaseModel):
     notice: str = "Use the rule for the intended exchange; it does not validate an order or confer trading permission."
 
 
+class GenericContractQuoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    con_id: int = Field(gt=0)
+    exchange: str = Field(min_length=1, max_length=64)
+
+
+class GenericContractQuoteResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    data_mode: str
+    bid: float | None = None
+    ask: float | None = None
+    last: float | None = None
+    close: float | None = None
+    quote_available: bool
+    notice: str = "A market-data quote does not indicate execution or risk support."
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType

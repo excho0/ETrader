@@ -59,6 +59,8 @@ from app.models.trading import (
     SecurityIdentifier,
     BondContractDetails,
     DiscoveredContract,
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -373,6 +375,24 @@ class TradingService:
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
                                          total_matches=len(details), truncated=len(details) > query.limit)
+
+    async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
+        try:
+            async with self._request_lock:
+                contract, ticker, data_mode = await self._client.generic_contract_quote(
+                    con_id=query.con_id, exchange=query.exchange)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        def price(value: object) -> float | None:
+            number = self._normalize_optional_float(value)
+            return None if number == -1 else number
+        bid, ask, last, close = (price(getattr(ticker, field, None)) for field in ("bid", "ask", "last", "close"))
+        return GenericContractQuoteResponse(
+            con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
+            currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
+            bid=bid, ask=ask, last=last, close=close,
+            quote_available=any(value is not None for value in (bid, ask, last, close)),
+        )
 
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()

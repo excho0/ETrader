@@ -27,6 +27,10 @@ from app.models.trading import (
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
     MarketRuleResponse,
+
+
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -149,6 +153,15 @@ async def discover_contracts(
 async def market_rule(market_rule_id: int, trading_service: TradingService = Depends(get_trading_service),
                       _: object = Depends(require_http_scopes(READ_SCOPE))) -> MarketRuleResponse:
     return await trading_service.get_market_rule(market_rule_id)
+
+
+@router.post("/contracts/quote", response_model=GenericContractQuoteResponse)
+async def generic_contract_quote(
+    query: GenericContractQuoteRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> GenericContractQuoteResponse:
+    return await trading_service.get_generic_contract_quote(query)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)

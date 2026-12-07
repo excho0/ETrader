@@ -39,6 +39,10 @@ from app.models.trading import (
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
     MarketRuleResponse,
+
+
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -158,6 +162,19 @@ async def market_rule(market_rule_id: int) -> MarketRuleResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_market_rule(market_rule_id)
+
+
+@mcp.tool(
+    name="trading_generic_contract_quote",
+    title="Quote a broker contract",
+    description="Request market data for one qualified broker contract ID; excludes combo and continuous-future IDs. Does not enable order execution.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def generic_contract_quote(query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_contract_quote(query)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
