@@ -57,6 +57,8 @@ from app.models.trading import (
     OptionChainsResponse,
     GenericHistoryRequest,
     GenericHistoryResponse,
+    GenericPortfolioItem,
+    GenericPortfolioResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -365,6 +367,50 @@ class TradingService:
             total_bars=len(bars), truncated=len(bars) > len(selected),
             bars=[self._normalize_historical_bar(bar) for bar in selected],
         )
+
+    async def get_generic_portfolio(self, requested_account: str | None = None) -> GenericPortfolioResponse:
+        async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            portfolio = [item for item in await self._client.broker_portfolio() if item.account == account]
+            positions = [item for item in await self._client.positions() if item.account == account and item.position]
+        warnings: list[str] = []
+        items = []
+        for item in portfolio:
+            contract = item.contract
+            if not contract.conId or contract.secType == "BAG":
+                warnings.append("A portfolio item lacks a uniquely reconcilable contract ID (including BAG contracts).")
+            items.append(GenericPortfolioItem(
+                account=item.account, con_id=contract.conId, sec_type=contract.secType,
+                symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+                local_symbol=contract.localSymbol, trading_class=contract.tradingClass,
+                expiry=contract.lastTradeDateOrContractMonth, strike=contract.strike,
+                right=contract.right, multiplier=contract.multiplier,
+                combo_legs=[ContractComboLeg(con_id=leg.conId, ratio=leg.ratio, action=leg.action,
+                    exchange=leg.exchange, open_close=leg.openClose, short_sale_slot=leg.shortSaleSlot,
+                    designated_location=leg.designatedLocation, exempt_code=leg.exemptCode)
+                    for leg in contract.comboLegs],
+                position=float(item.position), market_price=self._normalize_optional_float(item.marketPrice),
+                market_value=self._normalize_optional_float(item.marketValue),
+                average_cost=self._normalize_optional_float(item.averageCost),
+                unrealized_pnl=self._normalize_optional_float(item.unrealizedPNL),
+                realized_pnl=self._normalize_optional_float(item.realizedPNL),
+            ))
+        expected = [(p.contract.conId, p.contract.secType, float(p.position)) for p in positions]
+        actual = [(p.contract.conId, p.contract.secType, float(p.position)) for p in portfolio if p.position]
+        if sorted(expected) != sorted(actual):
+            warnings.append("Portfolio cache does not match the broker positions snapshot.")
+        if any(not p.contract.conId or p.contract.secType == "BAG" for p in positions):
+            warnings.append("At least one position cannot be uniquely reconciled by contract ID.")
+        return GenericPortfolioResponse(account=account, items=items,
+                                        reconciliation_complete=not warnings, warnings=warnings)
 
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()

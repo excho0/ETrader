@@ -247,6 +247,10 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.positions())
 
+    async def broker_portfolio(self):
+        await self.ensure_connected()
+        return list(self._ib.portfolio())
+
     async def open_trades(self) -> list[Trade]:
         await self.ensure_connected()
         return list(self._ib.openTrades())

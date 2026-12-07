@@ -32,6 +32,7 @@ from app.models.trading import (
     OptionChainsResponse,
     GenericHistoryRequest,
     GenericHistoryResponse,
+    GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -158,6 +159,15 @@ async def generic_contract_history(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> GenericHistoryResponse:
     return await trading_service.get_generic_history(query)
+
+
+@router.get("/contracts/portfolio", response_model=GenericPortfolioResponse)
+async def generic_portfolio(
+    account: str | None = None,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> GenericPortfolioResponse:
+    return await trading_service.get_generic_portfolio(account)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
