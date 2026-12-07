@@ -247,10 +247,6 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.positions())
 
-    async def broker_portfolio(self):
-        await self.ensure_connected()
-        return list(self._ib.portfolio())
-
     async def open_trades(self) -> list[Trade]:
         await self.ensure_connected()
         return list(self._ib.openTrades())
@@ -372,6 +368,10 @@ class IBGatewayClient:
         if not details:
             return None
         return details[0]
+
+    async def broker_portfolio(self):
+        await self.ensure_connected()
+        return list(self._ib.portfolio())
 
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
         await self.ensure_connected()
