@@ -1738,6 +1738,7 @@ async def submit_order(
 )
 async def create_approval_mandate(
     max_order_notional: float,
+    contract_ids: list[int],
     max_uses: int = 1,
     instrument_type: InstrumentType = InstrumentType.STOCK,
     target_mode: str = "paper",
@@ -1757,6 +1758,7 @@ async def create_approval_mandate(
                 instrument_type=instrument_type,
                 target_mode=target_mode,
                 symbols=symbols or [],
+                contract_ids=contract_ids,
                 actions=actions or [],
                 max_order_notional=max_order_notional,
                 max_uses=max_uses,

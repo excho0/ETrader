@@ -646,9 +646,9 @@ async def test_mandate_creation_rejects_ambiguous_account_or_mode() -> None:
     service._client.connected_mode = "paper"
     service._client._session_generation = 1
     with pytest.raises(TradingValidationError, match="one account"):
-        await service.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, target_mode="paper"))
+        await service.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, target_mode="paper", contract_ids=[123]))
     with pytest.raises(TradingValidationError, match="explicit target"):
-        await service.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, target_mode="auto"))
+        await service.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, target_mode="auto", contract_ids=[123]))
 
 
 @pytest.mark.asyncio
@@ -672,6 +672,7 @@ async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
         mandate = await service.create_approval_mandate(
             ApprovalMandateRequest(
                 max_order_notional=2_000,
+                contract_ids=[123],
                 max_uses=2,
                 target_mode="paper",
                 symbols=["AAPL"],
@@ -685,19 +686,29 @@ async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
         )
         assert approved.status == "approved"
         assert approved.account == "DU123" and approved.base_currency == "USD"
+        assert approved.contract_ids == [123]
         service._runtime.approval_mandates.clear()
         service._load_persistent_state()
         restored = await service.get_approval_mandate(mandate.mandate_id)
         assert restored.account == "DU123" and restored.base_currency == "USD"
+        assert restored.contract_ids == [123]
         request = OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=10, order_type="LMT", limit_price=100)
         guards = await service.get_execution_guardrails(request)
         assert await service._consume_matching_approval_mandate(request, guards.model_copy(update={"account": "DU999"})) is None
         assert await service._consume_matching_approval_mandate(request, guards.model_copy(update={"base_currency": "ILS"})) is None
+        assert await service._consume_matching_approval_mandate(request, guards.model_copy(update={"con_id": 456})) is None
+        assert await service._consume_matching_approval_mandate(request, guards.model_copy(update={"con_id": None})) is None
         record = service._runtime.approval_mandates[mandate.mandate_id]
         stored_scope = record.request_context.copy()
         record.request_context.pop("risk_currency")
         assert await service._consume_matching_approval_mandate(request, guards) is None
-        record.request_context = stored_scope
+        record.request_context = stored_scope.copy()
+        record.request_context.pop("contract_ids")
+        assert await service._consume_matching_approval_mandate(request, guards) is None
+        for invalid_scope in ([True], [123, "456"], [123, 123], []):
+            record.request_context["contract_ids"] = invalid_scope
+            assert await service._consume_matching_approval_mandate(request, guards) is None
+        record.request_context = stored_scope.copy()
 
         submission = await service.submit_order(
             OrderPreviewRequest(
@@ -895,3 +906,14 @@ async def test_other_contract_unknown_or_mismatched_currency_blocks_gross_risk(c
     guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
                                                                         order_type='LMT', limit_price=100))
     assert any('other' in b and 'gross exposure' in b for b in guard.blockers)
+
+
+@pytest.mark.parametrize('ids', [[], [0], [-1], [True], ['123'], [123, 123], list(range(1, 102))])
+def test_approval_mandate_rejects_unbounded_or_invalid_contract_scope(ids):
+    with pytest.raises(ValidationError):
+        ApprovalMandateRequest(max_order_notional=100, contract_ids=ids)
+
+
+def test_approval_mandate_requires_explicit_contract_ids():
+    with pytest.raises(ValidationError):
+        ApprovalMandateRequest(max_order_notional=100)

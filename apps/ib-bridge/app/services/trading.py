@@ -3048,6 +3048,7 @@ class TradingService:
                 "strategy_id": request.strategy_id,
                 "risk_account": account_risk.account,
                 "risk_currency": account_risk.base_currency,
+                "contract_ids": list(request.contract_ids),
             },
         )
         async with self._runtime.approval_lock:
@@ -3585,6 +3586,7 @@ class TradingService:
             expires_at=mandate.expires_at.isoformat(),
             target_mode=mandate.target_mode,
             symbols=mandate.symbols,
+            contract_ids=self._mandate_contract_ids(mandate),
             actions=mandate.actions,
             max_order_notional=mandate.max_order_notional,
             account=_string_or_none(mandate.request_context.get("risk_account")),
@@ -3701,13 +3703,13 @@ class TradingService:
         connected_mode = self._client.connected_mode or self._settings.ib_target_mode
         estimated_notional = guardrails.estimated_notional_base
         if (estimated_notional is None or estimated_notional <= 0 or not math.isfinite(estimated_notional)
-                or not guardrails.account or not guardrails.base_currency):
+                or not guardrails.account or not guardrails.base_currency or not guardrails.con_id):
             return None
 
         async with self._runtime.approval_lock:
             for mandate in self._runtime.approval_mandates.values():
                 if not self._mandate_matches_request(mandate, request, connected_mode, estimated_notional,
-                                                     guardrails.account, guardrails.base_currency):
+                                                     guardrails.account, guardrails.base_currency, guardrails.con_id):
                     continue
                 mandate.uses_consumed += 1
                 if mandate.uses_consumed >= mandate.max_uses:
@@ -3728,6 +3730,15 @@ class TradingService:
                 return mandate
         return None
 
+    @staticmethod
+    def _mandate_contract_ids(mandate: ApprovalMandate) -> list[int]:
+        values = mandate.request_context.get("contract_ids")
+        if (not isinstance(values, list) or not values or len(values) > 100
+                or any(type(value) is not int or value <= 0 for value in values)
+                or len(values) != len(set(values))):
+            return []
+        return values.copy()
+
     def _mandate_matches_request(
         self,
         mandate: ApprovalMandate,
@@ -3736,6 +3747,7 @@ class TradingService:
         estimated_notional: float,
         account: str,
         base_currency: str,
+        con_id: int,
     ) -> bool:
         now = datetime.now(UTC)
         if mandate.status != "approved":
@@ -3752,6 +3764,8 @@ class TradingService:
             return False
         if (mandate.request_context.get("risk_account") != account
                 or mandate.request_context.get("risk_currency") != base_currency):
+            return False
+        if con_id not in self._mandate_contract_ids(mandate):
             return False
         if mandate.target_mode != "auto" and connected_mode is not None and mandate.target_mode != connected_mode:
             return False
