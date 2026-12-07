@@ -105,10 +105,16 @@ bridge captures that session before order risk evaluation or OCA position checks
 binds each order to that account, and rejects a changed session before submission.
 This checks configured target and session identity; a port alone does not prove
 the account is simulated, so verify the account in IBKR too. This does not make
-concurrent risk decisions atomic or make partial multi-leg submissions recoverable.
+distributed risk decisions atomic or make partial multi-leg submissions recoverable.
 For paper submissions the resolved contract ID must agree across the position,
 conflict, available quote and final order qualification. Reductions also recheck
 the position direction and remaining quantity before submission.
+
+Within one bridge process, creation, replacement, reduction and position-close
+requests serialize their checks and submission. This lock does not cover other
+processes, broker UI or other clients, and it does not prove that broker state is
+fresh or that an interrupted submission was not accepted. Use one bridge worker;
+do not treat the lock as a substitute for durable reservations and reconciliation.
 
 Live order creation is blocked by default even if the bridge is connected to a live broker session.
 Live order submission through the ordinary guardrail path is additionally blocked until

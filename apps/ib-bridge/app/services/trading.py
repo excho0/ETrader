@@ -148,6 +148,7 @@ class TradingRuntime:
     idempotency_records: dict[str, OrderSubmissionResponse] = field(default_factory=dict)
     pending_request_ids: set[str] = field(default_factory=set)
     idempotency_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    execution_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     audit_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     active_database_mode: Literal["paper", "live"] | None = None
     active_database_path: str | None = None
@@ -2332,11 +2333,16 @@ class TradingService:
         )
 
     async def submit_reduce_position(self, request: ReducePositionRequest) -> OrderSubmissionResponse:
-        binding = await self._capture_paper_order_binding()
-        normalized, con_id = await self._normalize_reduce_position_request(request)
-        return await self.submit_order(normalized, _binding=binding, _expected_con_id=con_id)
+        async with self._runtime.execution_lock:
+            binding = await self._capture_paper_order_binding()
+            normalized, con_id = await self._normalize_reduce_position_request(request)
+            return await self._submit_order_locked(normalized, _binding=binding, _expected_con_id=con_id)
 
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
+        async with self._runtime.execution_lock:
+            return await self._submit_position_exit_oca_locked(request)
+
+    async def _submit_position_exit_oca_locked(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
         if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
             raise TradingValidationError("OCA submission requires an explicit paper target until broker session and account verification is implemented; use the broker UI to manage live positions")
         if not self._settings.allow_paper_orders:
@@ -2459,7 +2465,11 @@ class TradingService:
             eligible_for_submission=(guardrails.policy_decision == "allowed" and self._settings.allow_paper_orders),
         )
 
-    async def submit_order(self, request: OrderPreviewRequest, *, _binding: tuple[int, str] | None = None,
+    async def submit_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
+        async with self._runtime.execution_lock:
+            return await self._submit_order_locked(request)
+
+    async def _submit_order_locked(self, request: OrderPreviewRequest, *, _binding: tuple[int, str] | None = None,
                            _expected_con_id: int | None = None) -> OrderSubmissionResponse:
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
@@ -2674,6 +2684,10 @@ class TradingService:
         return submissions
 
     async def close_symbol_position(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
+        async with self._runtime.execution_lock:
+            return await self._close_symbol_position_locked(request)
+
+    async def _close_symbol_position_locked(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
         binding = await self._capture_paper_order_binding()
         exposure = await self.get_symbol_exposure(
             instrument_type=request.instrument_type,
@@ -2728,7 +2742,7 @@ class TradingService:
             strategy_id=request.strategy_id,
             client_request_id=request.client_request_id,
         )
-        submission = await self.submit_order(close_request, _binding=binding, _expected_con_id=exposure.con_id)
+        submission = await self._submit_order_locked(close_request, _binding=binding, _expected_con_id=exposure.con_id)
         await self._write_audit_event(
             "position_close_requested",
             {
@@ -2843,6 +2857,10 @@ class TradingService:
 
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
+        async with self._runtime.execution_lock:
+            return await self._replace_order_locked(request)
+
+    async def _replace_order_locked(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
         if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
             raise TradingValidationError("Order replacement requires an explicit paper target until modification risk checks are implemented")
         if not self._settings.allow_paper_orders or self._settings.ib_read_only:
