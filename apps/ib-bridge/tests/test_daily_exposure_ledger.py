@@ -1,0 +1,91 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    result = DailyExposureLedger(str(tmp_path / "exposure.sqlite"))
+    result.configure("DU1", "USD", "America/New_York")
+    return result
+
+
+def test_partial_fills_are_conservative_and_survive_restart(ledger):
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.reserve("DU1", "request-1", "100.00", "200", now)
+    ledger.record_fill("DU1", "exec-1", "request-1", "40", now)
+    ledger.record_fill("DU1", "exec-1", "request-1", "40", now)
+    snapshot = DailyExposureLedger(ledger.path).snapshot("DU1", now)
+    assert snapshot["reserved_micros"] == 100_000_000
+    assert snapshot["filled_micros"] == 40_000_000
+    assert snapshot["reconciled"] is False and snapshot["authorizes_live_execution"] is False
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "request-2", "61", "200", now)
+    ledger.confirm_terminal("DU1", "request-1", "cancelled", now)
+    # Cancellation alone does not prove all fills have arrived.
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "request-2", "160", "200", now)
+    assert ledger.snapshot("DU1", now)["filled_micros"] == 40_000_000
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "request-1", "100", "200", now)
+
+
+def test_atomic_reservations_across_process_style_connections(ledger):
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    def reserve(i):
+        try:
+            DailyExposureLedger(ledger.path).reserve("DU1", f"request-{i}", "30", "100", now)
+            return True
+        except LedgerError:
+            return False
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        results = list(pool.map(reserve, range(10)))
+    assert sum(results) == 3
+    assert ledger.snapshot("DU1", now)["reserved_micros"] == 90_000_000
+
+
+def test_account_and_execution_id_are_scoped_and_corrections_fail_closed(ledger):
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.configure("DU2", "ILS", "Asia/Jerusalem")
+    ledger.record_fill("DU1", "external-exec", None, "100", now)
+    ledger.record_fill("DU2", "external-exec", None, "20", now)
+    assert ledger.snapshot("DU2", now)["filled_micros"] == 20_000_000
+    with pytest.raises(LedgerError):
+        ledger.record_fill("DU1", "external-exec", None, "101", now)
+    with pytest.raises(LedgerError):
+        ledger.configure("DU1", "ILS", "America/New_York")
+
+
+def test_trading_day_rollover_retains_open_reservations(ledger):
+    before = datetime(2026, 12, 8, 4, 59, tzinfo=UTC)
+    after = before + timedelta(minutes=2)
+    ledger.reserve("DU1", "overnight", "80", "100", before)
+    ledger.record_fill("DU1", "yesterday", "overnight", "10", before)
+    assert ledger.snapshot("DU1", before)["trading_day"] == "2026-12-07"
+    next_day = ledger.snapshot("DU1", after)
+    assert next_day["trading_day"] == "2026-12-08"
+    assert next_day["reserved_micros"] == 80_000_000 and next_day["filled_micros"] == 0
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "next-day", "21", "100", after)
+
+
+@pytest.mark.parametrize("amount", ["0", "-1", "NaN", "Infinity", "0.0000001", "not-a-number",
+                                      "0.0000009999999999999999999999999999999", "1e1000000"])
+def test_invalid_amount_is_rejected(ledger, amount):
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "bad", amount, "100", datetime.now(UTC))
+
+
+def test_invalid_or_conflicting_terminal_updates_rejected(ledger):
+    now = datetime.now(UTC)
+    ledger.reserve("DU1", "r", "10", "100", now)
+    with pytest.raises(LedgerError):
+        ledger.confirm_terminal("DU1", "r", "pending_cancel", now)
+    ledger.confirm_terminal("DU1", "r", "filled", now)
+    with pytest.raises(LedgerError):
+        ledger.confirm_terminal("DU1", "r", "cancelled", now)
+    with pytest.raises(LedgerError):
+        ledger.snapshot("DU1", datetime.now())
