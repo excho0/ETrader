@@ -116,6 +116,20 @@ Operational rule:
 
 ## Authentication
 
+Before a production rollout, inspect the running Docker settings without printing
+tokens or account data:
+
+```sh
+uv run python scripts/deployment_preflight.py --bridge etrader-ib-bridge --broker etrader-ib-tws
+```
+
+Use the gateway container name if applicable. An external broker cannot be
+inspected by this command and must be verified separately. Missing explicit
+security settings are reported as blockers, because image defaults can differ.
+The command exits 1 for blockers and 2 if Docker inspection fails. A clean report
+does not establish firewall coverage, credential strength, broker account mode,
+order safety, or readiness for live trading. This command does not change settings.
+
 The service uses a simplified scoped token model:
 
 - `AUTH_AGENT_TOKEN`
