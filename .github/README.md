@@ -8,10 +8,12 @@
   eligible author, and posts a checklist once. It is deterministic, not an AI
   analysis of the report. Never put secrets or account details in issues.
 - Dependabot proposes grouped weekly updates for GitHub Actions and Python.
-- A successful `Bridge CI` push to `main` triggers a fresh build and publishes a
+- A successful `Bridge CI` push to `dev` triggers a fresh build and publishes a
   commit-SHA-tagged image to GHCR. It does not deploy, connect a broker, or enable
   orders. Repository package permissions and GitHub Actions availability still
   need to be verified after merging these workflows.
+- After a PR merges into `dev`, automation deletes its source branch only if it
+  is local to the repository, unprotected, unchanged, and unused by open PRs.
 
 Workflows take effect after they land on the relevant default branch. This
 repository's existing deployments and credentials require separate migration.
