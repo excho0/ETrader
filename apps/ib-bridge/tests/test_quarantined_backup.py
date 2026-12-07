@@ -64,7 +64,7 @@ def test_backup_never_overwrites_existing_destination_and_rejects_legacy(source,
     with sqlite3.connect(legacy) as db:
         db.execute('CREATE TABLE execution_guard (slot INTEGER PRIMARY KEY, token TEXT)')
     new = tmp_path / 'invalid.sqlite'
-    with pytest.raises(BackupError, match='migration 011'):
+    with pytest.raises(BackupError, match='recognized bridge'):
         create_backup(str(legacy), str(new))
     assert not new.exists()
     assert not list(tmp_path.glob('.etrader-backup-*'))
@@ -76,3 +76,47 @@ def test_backup_rejects_symlink_source(source, tmp_path):
     with pytest.raises(BackupError, match='regular'):
         create_backup(str(link), str(tmp_path / 'copy.sqlite'))
     assert Path(source).exists()
+
+
+def test_legacy_source_copy_is_quarantined_without_migrating_source(source, tmp_path):
+    database.close()
+    with sqlite3.connect(source) as db:
+        db.execute('DROP TABLE execution_guard')
+        db.execute('DROP TABLE submission_intent')
+        db.execute("DELETE FROM schema_migration_record WHERE migration_id >= '008'")
+    destination = tmp_path / 'legacy-copy.sqlite'
+    create_backup(source, str(destination))
+    with sqlite3.connect(source) as db:
+        assert db.execute("SELECT count(*) FROM sqlite_master WHERE name='execution_guard'").fetchone() == (0,)
+        assert db.execute('SELECT max(migration_id) FROM schema_migration_record').fetchone()[0].startswith('007')
+    with sqlite3.connect(destination) as db:
+        assert db.execute('SELECT phase FROM execution_guard').fetchone() == ('unknown',)
+        assert db.execute('SELECT max(migration_id) FROM schema_migration_record').fetchone()[0].startswith('007')
+    initialize_database(str(destination))
+    assert database.execute_sql("SELECT count(*) FROM schema_migration_record WHERE migration_id='011_guard_recovery'").fetchone() == (1,)
+    with pytest.raises(TradingValidationError, match='unresolved guard'):
+        with execution_guard.hold('must-not-execute'):
+            pass
+
+
+def test_future_or_inconsistent_schema_is_not_published(source, tmp_path):
+    database.execute_sql("INSERT INTO schema_migration_record (migration_id, applied_at) VALUES ('999_future', '2026-01-01')")
+    destination = tmp_path / 'future.sqlite'
+    with pytest.raises(BackupError, match='unsupported migrations'):
+        create_backup(source, str(destination))
+    assert not destination.exists()
+
+
+def test_legacy_guard_token_is_retained_and_quarantined(source, tmp_path):
+    database.close()
+    with sqlite3.connect(source) as db:
+        db.execute('DROP TABLE execution_guard')
+        db.execute('CREATE TABLE execution_guard (slot INTEGER PRIMARY KEY, token TEXT NOT NULL, operation TEXT NOT NULL, created_at TEXT NOT NULL)')
+        db.execute("INSERT INTO execution_guard VALUES (1, 'legacy-token', 'pending', '2026-01-01')")
+        db.execute("DELETE FROM schema_migration_record WHERE migration_id = '011_guard_recovery'")
+    destination = tmp_path / 'legacy-guard.sqlite'
+    create_backup(source, str(destination))
+    with sqlite3.connect(destination) as db:
+        assert db.execute('SELECT token, phase, lock_device, lock_inode FROM execution_guard').fetchone() == ('legacy-token', 'unknown', None, None)
+    with sqlite3.connect(source) as db:
+        assert 'phase' not in {row[1] for row in db.execute('PRAGMA table_info(execution_guard)')}
