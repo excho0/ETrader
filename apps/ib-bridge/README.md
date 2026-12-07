@@ -83,6 +83,7 @@ IB_TWS_HOST=docker.host.internal
 IB_TWS_PAPER_PORT=7497
 IB_TWS_LIVE_PORT=7496
 IB_CLIENT_ID=11
+IB_PAPER_ACCOUNT=your-paper-account-id
 IB_READ_ONLY=false
 ALLOW_PAPER_ORDERS=true
 ALLOW_LIVE_ORDERS=false
@@ -97,6 +98,12 @@ MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 ```
 
 ## Live Safety
+
+Paper order creation and replacement require an explicit `IB_PAPER_ACCOUNT` that
+matches the sole managed account in the connected paper-target session. The
+bridge binds each order to that account and rejects a changed session before
+submission. This checks configured target and session identity; a port alone
+does not prove the account is simulated, so verify the account in IBKR too.
 
 Live order creation is blocked by default even if the bridge is connected to a live broker session.
 Live order submission through the ordinary guardrail path is additionally blocked until
