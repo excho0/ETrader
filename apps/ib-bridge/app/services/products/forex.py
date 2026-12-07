@@ -107,8 +107,10 @@ class ForexProductAdapter(ProductAdapter):
         stop_price: float | None,
         time_in_force: str,
         binding: tuple[int, str],
+        expected_con_id: int,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
+        client._assert_expected_contract(qualified_contract, expected_con_id)
         order = Order()
         order.action = action
         order.totalQuantity = quantity
@@ -135,8 +137,10 @@ class ForexProductAdapter(ProductAdapter):
         stop_loss_price: float,
         time_in_force: str,
         binding: tuple[int, str],
+        expected_con_id: int,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
+        client._assert_expected_contract(qualified_contract, expected_con_id)
         orders = client.ib.bracketOrder(
             action=action,
             quantity=quantity,
@@ -160,8 +164,10 @@ class ForexProductAdapter(ProductAdapter):
         stop_loss_price: float,
         time_in_force: str,
         binding: tuple[int, str],
+        expected_con_id: int,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
+        client._assert_expected_contract(qualified_contract, expected_con_id)
         oca_group = f"etrader-exit-{qualified_contract.symbol}{qualified_contract.currency}-{uuid4()}"
 
         take_profit = Order()

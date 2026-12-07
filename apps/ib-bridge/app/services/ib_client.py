@@ -270,6 +270,11 @@ class IBGatewayClient:
         order.account = binding[1]
         return self._ib.placeOrder(contract, order)
 
+    @staticmethod
+    def _assert_expected_contract(contract: Contract, expected_con_id: int) -> None:
+        if expected_con_id <= 0 or contract.conId != expected_con_id:
+            raise TradingValidationError("Qualified order contract differs from the risk-checked contract")
+
     async def account_summary(self) -> list[AccountValue]:
         await self.ensure_connected()
         return await self._ib.accountSummaryAsync()
@@ -543,6 +548,7 @@ class IBGatewayClient:
         stop_price: float | None,
         time_in_force: str,
         expected_binding: tuple[int, str],
+        expected_con_id: int,
     ) -> Trade:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -562,6 +568,7 @@ class IBGatewayClient:
             stop_price=stop_price,
             time_in_force=time_in_force,
             binding=binding,
+            expected_con_id=expected_con_id,
         )
 
     async def place_bracket_order(
@@ -579,6 +586,7 @@ class IBGatewayClient:
         stop_loss_price: float,
         time_in_force: str,
         expected_binding: tuple[int, str],
+        expected_con_id: int,
     ) -> list[Trade]:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -598,6 +606,7 @@ class IBGatewayClient:
             stop_loss_price=stop_loss_price,
             time_in_force=time_in_force,
             binding=binding,
+            expected_con_id=expected_con_id,
         )
 
     async def place_position_exit_oca(
@@ -613,6 +622,7 @@ class IBGatewayClient:
         stop_loss_price: float,
         time_in_force: str,
         expected_binding: tuple[int, str],
+        expected_con_id: int,
     ) -> tuple[str, Trade, Trade]:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -630,6 +640,7 @@ class IBGatewayClient:
             stop_loss_price=stop_loss_price,
             time_in_force=time_in_force,
             binding=binding,
+            expected_con_id=expected_con_id,
         )
 
     async def cancel_order(self, *, order_id: int) -> Trade:
