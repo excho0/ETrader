@@ -228,6 +228,25 @@ async def test_guardrails_require_approval_for_large_paper_order() -> None:
 
 
 @pytest.mark.asyncio
+async def test_account_risk_uses_currency_from_broker_net_liquidation() -> None:
+    service = TradingService(Settings(env="test"))
+
+    async def summary():
+        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="3379233.53"),
+                SimpleNamespace(account="All", tag="RealCurrency", currency="BASE", value="BASE")]
+
+    async def empty():
+        return []
+
+    service._client.account_summary = summary
+    service._client.positions = empty
+    service._client.open_trades = empty
+    snapshot = await service.get_account_risk_snapshot()
+    assert snapshot.base_currency == "ILS"
+    assert snapshot.net_liquidation == pytest.approx(3379233.53)
+
+
+@pytest.mark.asyncio
 async def test_guardrails_convert_exposure_and_fail_closed_without_fx() -> None:
     service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
     original = service.get_account_risk_snapshot
