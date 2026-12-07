@@ -252,6 +252,12 @@ Combination history is not implemented in this path. Response limits retain
 the latest bars and do not limit the upstream broker response. The source does
 not currently report historical data mode, so it is labeled `unknown`.
 
+`POST /api/v1/trading/contracts/option-chains` and MCP
+`trading_discover_option_chains` return IBKR option-chain parameters for a
+qualified underlying. A reported strike and expiry do not guarantee that their
+combination exists; qualify the individual option before using it. Response
+limits do not limit the upstream broker response.
+
 Examples:
 
 - `GET /api/v1/`
