@@ -255,6 +255,15 @@ class IBGatewayClient:
             raise TradingValidationError("Paper account does not match the sole account in the broker session")
         return self._session_generation, account
 
+    async def capture_paper_order_binding(self) -> tuple[int, str]:
+        await self.ensure_connected()
+        return self._paper_order_binding()
+
+    async def _require_paper_order_binding(self, expected: tuple[int, str]) -> None:
+        await self.ensure_connected()
+        if self._paper_order_binding() != expected:
+            raise TradingValidationError("Broker session changed since the risk evaluation")
+
     def _place_bound_paper_order(self, contract: Contract, order: Order, binding: tuple[int, str]) -> Trade:
         if self._paper_order_binding() != binding:
             raise TradingValidationError("Broker session changed during order preparation")
@@ -646,9 +655,10 @@ class IBGatewayClient:
         limit_price: float | None,
         stop_price: float | None,
         time_in_force: str,
+        expected_binding: tuple[int, str],
     ) -> Trade:
-        await self.ensure_connected()
-        binding = self._paper_order_binding()
+        await self._require_paper_order_binding(expected_binding)
+        binding = expected_binding
         return await get_product_adapter(instrument_type).place_order(
             self,
             InstrumentContractSpec(
@@ -681,9 +691,10 @@ class IBGatewayClient:
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        expected_binding: tuple[int, str],
     ) -> list[Trade]:
-        await self.ensure_connected()
-        binding = self._paper_order_binding()
+        await self._require_paper_order_binding(expected_binding)
+        binding = expected_binding
         return await get_product_adapter(instrument_type).place_bracket_order(
             self,
             InstrumentContractSpec(
@@ -714,9 +725,10 @@ class IBGatewayClient:
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        expected_binding: tuple[int, str],
     ) -> tuple[str, Trade, Trade]:
-        await self.ensure_connected()
-        binding = self._paper_order_binding()
+        await self._require_paper_order_binding(expected_binding)
+        binding = expected_binding
         return await get_product_adapter(instrument_type).place_position_exit_oca(
             self,
             InstrumentContractSpec(

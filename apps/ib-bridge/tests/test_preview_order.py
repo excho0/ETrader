@@ -135,7 +135,10 @@ class StubTradingService(TradingService):
             policy_mode="paper",
         )
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
+    async def _capture_paper_order_binding(self) -> tuple[int, str]:
+        return (1, "DU123")
+
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str]) -> OrderSubmissionResponse:
         return OrderSubmissionResponse(
             instrument_type=request.instrument_type,
             order_id="stub-1",
@@ -244,6 +247,17 @@ async def test_account_risk_uses_currency_from_broker_net_liquidation() -> None:
     snapshot = await service.get_account_risk_snapshot()
     assert snapshot.base_currency == "ILS"
     assert snapshot.net_liquidation == pytest.approx(3379233.53)
+
+
+@pytest.mark.asyncio
+async def test_guardrails_reject_mismatched_risk_account() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100),
+        expected_account="DU999",
+    )
+    assert not result.allowed
+    assert any("Risk account does not match" in blocker for blocker in result.blockers)
 
 
 @pytest.mark.asyncio
