@@ -3051,6 +3051,8 @@ class TradingService:
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
         if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
             raise TradingValidationError("Order replacement requires an explicit paper target until modification risk checks are implemented")
+        if not self._settings.allow_paper_orders or self._settings.ib_read_only:
+            raise TradingValidationError("Order replacement is blocked when paper submission is disabled or the broker is read-only")
         try:
             async with self._request_lock:
                 trade = await self._client.replace_order(
