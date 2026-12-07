@@ -1,0 +1,37 @@
+name: Delete merged dev branches
+on:
+  pull_request:
+    types: [closed]
+    branches: [dev]
+permissions:
+  contents: write
+  pull-requests: read
+jobs:
+  delete:
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete unchanged, unprotected source branch when no open PR uses it
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const pr = context.payload.pull_request;
+            const branch = pr.head.ref;
+            if (branch === 'dev' || branch === 'main') return;
+            const open = await github.paginate(github.rest.pulls.list, {owner, repo, state: 'open', per_page: 100});
+            if (open.some(p => p.base.ref === branch || (p.head.repo?.full_name === `${owner}/${repo}` && p.head.ref === branch))) {
+              core.info('Branch is still used by an open PR; keeping it.');
+              return;
+            }
+            try {
+              const current = await github.rest.repos.getBranch({owner, repo, branch});
+              if (current.data.protected || current.data.commit.sha !== pr.head.sha) {
+                core.info('Branch is protected or has changed since merge; keeping it.');
+                return;
+              }
+              await github.rest.git.deleteRef({owner, repo, ref: `heads/${branch}`});
+            } catch (error) {
+              if (error.status === 404) core.info('Branch is already absent.');
+              else throw error;
+            }
