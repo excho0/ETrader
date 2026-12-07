@@ -262,12 +262,15 @@ class IBGatewayClient:
         if self._paper_order_binding() != expected:
             raise TradingValidationError("Broker session changed since the risk evaluation")
 
-    def _place_bound_paper_order(self, contract: Contract, order: Order, binding: tuple[int, str]) -> Trade:
+    def _place_bound_paper_order(self, contract: Contract, order: Order, binding: tuple[int, str],
+                                 order_reference: str | None = None) -> Trade:
         if self._paper_order_binding() != binding:
             raise TradingValidationError("Broker session changed during order preparation")
         if order.account and order.account != binding[1]:
             raise TradingValidationError("Order account does not match the verified broker session")
         order.account = binding[1]
+        if order_reference is not None:
+            order.orderRef = order_reference
         return self._ib.placeOrder(contract, order)
 
     @staticmethod
@@ -549,6 +552,7 @@ class IBGatewayClient:
         time_in_force: str,
         expected_binding: tuple[int, str],
         expected_con_id: int,
+        broker_reference: str,
     ) -> Trade:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -569,6 +573,7 @@ class IBGatewayClient:
             time_in_force=time_in_force,
             binding=binding,
             expected_con_id=expected_con_id,
+            broker_reference=broker_reference,
         )
 
     async def place_bracket_order(
@@ -587,6 +592,7 @@ class IBGatewayClient:
         time_in_force: str,
         expected_binding: tuple[int, str],
         expected_con_id: int,
+        broker_reference: str,
     ) -> list[Trade]:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -607,6 +613,7 @@ class IBGatewayClient:
             time_in_force=time_in_force,
             binding=binding,
             expected_con_id=expected_con_id,
+            broker_reference=broker_reference,
         )
 
     async def place_position_exit_oca(
@@ -623,6 +630,7 @@ class IBGatewayClient:
         time_in_force: str,
         expected_binding: tuple[int, str],
         expected_con_id: int,
+        broker_reference: str,
     ) -> tuple[str, Trade, Trade]:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -641,6 +649,7 @@ class IBGatewayClient:
             time_in_force=time_in_force,
             binding=binding,
             expected_con_id=expected_con_id,
+            broker_reference=broker_reference,
         )
 
     async def cancel_paper_orders(self, *, binding: tuple[int, str], order_id: int | None = None) -> list[Trade]:
@@ -688,9 +697,10 @@ class IBGatewayClient:
         limit_price: float | None,
         stop_price: float | None,
         time_in_force: str | None,
+        expected_binding: tuple[int, str],
     ) -> Trade:
-        await self.ensure_connected()
-        binding = self._paper_order_binding()
+        await self._require_paper_order_binding(expected_binding)
+        binding = expected_binding
         for trade in self._ib.openTrades():
             if trade.order.orderId != order_id:
                 continue

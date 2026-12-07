@@ -89,7 +89,7 @@ async def test_reconnect_during_contract_qualification_is_blocked(monkeypatch):
     with pytest.raises(TradingValidationError):
         await client.place_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
                                  exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
-                                 limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1)
+                                 limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
     assert client._ib.sent == []
 
 
@@ -102,7 +102,7 @@ async def test_changed_contract_during_qualification_is_blocked(monkeypatch):
         await client.place_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
                                  exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
                                  limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"),
-                                 expected_con_id=1)
+                                 expected_con_id=1, broker_reference="ETtest")
     assert client._ib.sent == []
 
 
@@ -115,8 +115,9 @@ async def test_order_bound_to_exact_account(monkeypatch, instrument, adapter):
     monkeypatch.setattr(adapter, "qualify_contract", qualification)
     await client.place_order(instrument_type=instrument, symbol="AAPL", action="BUY", quantity=1,
                              exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
-                             limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1)
+                             limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
     assert len(client._ib.sent) == 1 and client._ib.sent[0][1].account == "DU123"
+    assert client._ib.sent[0][1].orderRef == "ETtest-0"
 
 
 async def test_replace_rejects_different_account_without_mutating_cached_order():
@@ -124,7 +125,7 @@ async def test_replace_rejects_different_account_without_mutating_cached_order()
     order = Order(orderId=42, account="DU999", totalQuantity=1)
     client._ib.trades = [SimpleNamespace(order=order, contract=Contract(conId=1))]
     with pytest.raises(TradingValidationError):
-        await client.replace_order(order_id=42, quantity=2, limit_price=None, stop_price=None, time_in_force=None)
+        await client.replace_order(order_id=42, quantity=2, limit_price=None, stop_price=None, time_in_force=None, expected_binding=(1, "DU123"))
     assert order.totalQuantity == 1 and client._ib.sent == []
 
 
@@ -136,12 +137,22 @@ async def test_bracket_and_oca_bind_every_leg(monkeypatch):
     monkeypatch.setattr(StockProductAdapter, "qualify_contract", qualification)
     await client.place_bracket_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
         exchange="SMART", currency="USD", primary_exchange=None, entry_limit_price=1, take_profit_price=2,
-        stop_loss_price=0.5, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1)
+        stop_loss_price=0.5, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
     await client.place_position_exit_oca(instrument_type=InstrumentType.STOCK, symbol="AAPL", quantity=1,
         exchange="SMART", currency="USD", primary_exchange=None, take_profit_price=2, stop_loss_price=0.5,
-        time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1)
+        time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
     assert len(client._ib.sent) == 5
     assert all(order.account == "DU123" for _, order in client._ib.sent)
+    assert [order.orderRef for _, order in client._ib.sent] == ["ETtest-0", "ETtest-1", "ETtest-2", "ETtest-0", "ETtest-1"]
+
+
+async def test_replacement_preserves_original_broker_reference():
+    client = make_client()
+    order = Order(orderId=42, account="DU123", totalQuantity=1, orderRef="original-ref")
+    client._ib.trades = [SimpleNamespace(order=order, contract=Contract(conId=1))]
+    await client.replace_order(order_id=42, quantity=2, limit_price=None, stop_price=None, time_in_force=None, expected_binding=(1, "DU123"))
+    assert client._ib.sent[0][1].orderRef == "original-ref"
+    assert order.totalQuantity == 1
 
 
 async def test_reconnect_during_risk_check_blocks_ordinary_order():

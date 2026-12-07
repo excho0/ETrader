@@ -20,6 +20,16 @@ def _identity(operation: str, request: BaseModel) -> tuple[str, str]:
     return request_id, hashlib.sha256(encoded).hexdigest()
 
 
+def broker_reference(operation: str, request: BaseModel) -> str | None:
+    request_id, _ = _identity(operation, request)
+    if operation == "replace":
+        # Changing the original order's reference during modification could erase
+        # its identity or be rejected by IBKR. Correlate via its existing order ID.
+        return None
+    digest = hashlib.sha256(("etrader-v1\0" + operation + "\0" + request_id).encode()).hexdigest()
+    return "ET" + digest[:24]
+
+
 def _replay_or_check(request_id: str, fingerprint: str) -> OrderSubmissionResponse | None:
     prior = SubmissionIntent.get_or_none(SubmissionIntent.request_id == request_id)
     if prior is not None:
@@ -41,15 +51,18 @@ def replay(operation: str, request: BaseModel) -> OrderSubmissionResponse | None
     return _replay_or_check(request_id, fingerprint)
 
 
-def begin(operation: str, request: BaseModel) -> OrderSubmissionResponse | None:
+def begin(operation: str, request: BaseModel, *, account: str) -> OrderSubmissionResponse | None:
     request_id, fingerprint = _identity(operation, request)
+    if not account:
+        raise TradingValidationError("Verified broker account is required before submission")
     # A second process cannot insert a competing intent while this transaction runs.
     with database.atomic("IMMEDIATE"):
         result = _replay_or_check(request_id, fingerprint)
         if result is not None:
             return result
         SubmissionIntent.create(request_id=request_id, fingerprint=fingerprint, operation=operation,
-                                request_json=request.model_dump_json(), state="pending")
+                                account=account, request_json=request.model_dump_json(), state="pending",
+                                broker_reference=broker_reference(operation, request))
     return None
 
 
@@ -66,5 +79,12 @@ def complete(operation: str, request: BaseModel, response: OrderSubmissionRespon
 def unresolved() -> UnresolvedSubmissionIntentsResponse:
     rows = SubmissionIntent.select().where(SubmissionIntent.state != "completed").order_by(SubmissionIntent.created_at).limit(100)
     return UnresolvedSubmissionIntentsResponse(intents=[UnresolvedSubmissionIntent(
-        request_id=row.request_id, operation=row.operation, created_at=row.created_at.isoformat(),
-        request=json.loads(row.request_json)) for row in rows])
+        request_id=row.request_id, operation=row.operation, account=row.account, created_at=row.created_at.isoformat(),
+        request=json.loads(row.request_json), broker_reference=row.broker_reference) for row in rows])
+
+
+def pending_intent(request_id: str) -> SubmissionIntent:
+    row = SubmissionIntent.get_or_none((SubmissionIntent.request_id == request_id) & (SubmissionIntent.state == "pending"))
+    if row is None:
+        raise TradingValidationError("No unresolved submission with this request ID")
+    return row

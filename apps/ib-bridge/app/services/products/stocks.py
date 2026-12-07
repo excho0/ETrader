@@ -148,6 +148,7 @@ class StockProductAdapter(ProductAdapter):
         time_in_force: str,
         binding: tuple[int, str],
         expected_con_id: int,
+        broker_reference: str,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id)
@@ -163,7 +164,7 @@ class StockProductAdapter(ProductAdapter):
         if order_type == "STP LMT":
             order.lmtPrice = limit_price
             order.auxPrice = stop_price
-        return client._place_bound_paper_order(qualified_contract, order, binding)
+        return client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-0")
 
     async def place_bracket_order(
         self,
@@ -178,6 +179,7 @@ class StockProductAdapter(ProductAdapter):
         time_in_force: str,
         binding: tuple[int, str],
         expected_con_id: int,
+        broker_reference: str,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id)
@@ -189,9 +191,9 @@ class StockProductAdapter(ProductAdapter):
             stopLossPrice=stop_loss_price,
         )
         trades: list = []
-        for order in orders:
+        for index, order in enumerate(orders):
             order.tif = time_in_force
-            trades.append(client._place_bound_paper_order(qualified_contract, order, binding))
+            trades.append(client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-{index}"))
         return trades
 
     async def place_position_exit_oca(
@@ -205,6 +207,7 @@ class StockProductAdapter(ProductAdapter):
         time_in_force: str,
         binding: tuple[int, str],
         expected_con_id: int,
+        broker_reference: str,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id)
@@ -228,6 +231,6 @@ class StockProductAdapter(ProductAdapter):
         stop_loss.ocaGroup = oca_group
         stop_loss.ocaType = 1
 
-        tp_trade = client._place_bound_paper_order(qualified_contract, take_profit, binding)
-        sl_trade = client._place_bound_paper_order(qualified_contract, stop_loss, binding)
+        tp_trade = client._place_bound_paper_order(qualified_contract, take_profit, binding, f"{broker_reference}-0")
+        sl_trade = client._place_bound_paper_order(qualified_contract, stop_loss, binding, f"{broker_reference}-1")
         return oca_group, tp_trade, sl_trade
