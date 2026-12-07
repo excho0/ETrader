@@ -115,8 +115,11 @@ To permit new live orders, all of the following should be true:
 
 Operational rule:
 
-- `cancel`, `flatten`, and `close-position` remain the preferred emergency actions
-- do not enable `ALLOW_LIVE_ORDERS` until you have completed a paper smoke pass and a live runbook review
+- Do not rely on the bridge for emergency live position management: live order creation and
+  replacement remain blocked while their risk controls are incomplete. Use the broker's
+  own interface to manage live positions and verify the resulting state there.
+- Do not enable `ALLOW_LIVE_ORDERS` until the production blockers are resolved and verified,
+  including broker-backed paper tests and the live runbook review.
 
 ## Authentication
 
