@@ -11,6 +11,9 @@ ETrader is a self-hosted Interactive Brokers (IBKR) bridge and runtime for agent
 
 ## What is included
 
+See the [roadmap](ROADMAP.md) and GitHub milestones for the production and
+instrument-support work in progress.
+
 - `apps/ib-bridge/`: FastAPI service exposing REST endpoints and MCP tools through one application-owned IB client session.
 - `docker-compose.yml`: optional IB Gateway (`gw`), TWS (`tws`), and bridge (`mcp`) services.
 - `infra/nix/`: NixOS modules for the bridge Compose project and standalone IB Gateway.
