@@ -43,6 +43,8 @@ from app.models.trading import (
 
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -175,6 +177,19 @@ async def generic_contract_quote(query: GenericContractQuoteRequest) -> GenericC
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_generic_contract_quote(query)
+
+
+@mcp.tool(
+    name="trading_generic_contract_history",
+    title="Historical bars for a broker contract",
+    description="Read historical bars for one uniquely resolved IBKR contract. Combination contracts are not supported by this path.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def generic_contract_history(query: GenericHistoryRequest) -> GenericHistoryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_history(query)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:

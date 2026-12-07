@@ -238,6 +238,12 @@ Nonpositive bid, ask and last prices require a positive broker size to be
 reported. The displayed values do not establish execution-time freshness.
 Option model, bid, ask and last Greeks are returned separately when IBKR has
 already supplied them; they may be absent even when a price is available.
+`POST /api/v1/trading/contracts/history` and MCP
+`trading_generic_contract_history` request historical bars for one uniquely
+resolved contract, including an explicitly identified continuous future.
+Combination history is not implemented in this path. Response limits retain
+the latest bars and do not limit the upstream broker response. The source does
+not currently report historical data mode, so it is labeled `unknown`.
 
 Examples:
 

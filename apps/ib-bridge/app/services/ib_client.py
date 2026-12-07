@@ -9,7 +9,7 @@ from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeu
 from app.core.config import Settings
 from app.core.errors import PreSendQuoteRejected, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import ContractDiscoveryRequest, InstrumentContractSpec
+from app.models.trading import ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec
 from app.services.products.quote_values import generic_quote_values
 from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
@@ -530,6 +530,22 @@ class IBGatewayClient:
         if not self.is_connected() or self._session_generation != generation:
             raise TradingValidationError("Broker session changed during contract quote")
         return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
+
+    async def generic_contract_history(self, query: GenericHistoryRequest):
+        details = await self.discover_contracts(query.contract)
+        contracts = [item.contract for item in details if item.contract is not None]
+        if len(contracts) != 1:
+            raise ValueError("Historical request must resolve to exactly one broker contract")
+        contract = contracts[0]
+        if contract.secType == "BAG":
+            raise ValueError("Generic history does not yet support combination contracts")
+        if contract.secType == "CONTFUT" and query.contract.sec_type.upper() != "CONTFUT":
+            raise ValueError("Continuous futures history requires explicit CONTFUT security type")
+        bars = await self.request_historical_bars(
+            contract, symbol=contract.symbol, timeframe=query.timeframe, duration=query.duration,
+            what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+        )
+        return contract, bars
 
     async def request_historical_bars(
         self,
