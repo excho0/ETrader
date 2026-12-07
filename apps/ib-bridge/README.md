@@ -429,6 +429,27 @@ try to create a guard after migration. Upgrade all processes together. The guard
 does not coordinate separate databases or external broker clients, or guarantee
 fresh broker state; LIVE remains blocked.
 
+### SQLite backups
+
+For databases already migrated through `011_guard_recovery`, create an isolated,
+consistent backup with `python scripts/quarantined_backup.py SOURCE NEW_BACKUP`.
+The destination must not exist; the tool uses SQLite's online backup API,
+checks integrity, creates a mode-0600 file and publishes it atomically. It
+deliberately sets the backup's durable execution guard to `unknown`, even if the
+source had no active guard. Existing guard identity and submission intents are
+retained in the backup. The running source is not changed. Protect and encrypt
+backups separately: they contain account and trading records.
+
+Test restores only to a separate location with the bridge stopped or isolated;
+never replace a database used by a running process. A restored copy cannot use
+the automatic pre-effect recovery path: broker orders, fills, external activity,
+pending intents and approval mandates may have changed since the snapshot. There
+is currently no verified automated procedure to release a restored backup for
+execution. Do not delete its guard as a workaround. Backups made by copying files
+outside this tool do not receive this quarantine, and all restored deployments
+must use guard-aware code and the same reliable SQLite/lock filesystem. This
+tool is not a substitute for off-host storage, restore drills or reconciliation.
+
 The broker reconciliation endpoint is an observational comparison, not proof
 of reconciliation: its order IDs can collide across clients, account scope and
 snapshot completeness are unverified, and it does not reconcile executions.
