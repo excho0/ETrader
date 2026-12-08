@@ -152,6 +152,7 @@ class StockProductAdapter(ProductAdapter):
         expected_con_id: int,
         broker_reference: str,
         market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+        account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id)
@@ -167,7 +168,8 @@ class StockProductAdapter(ProductAdapter):
         if order_type == "STP LMT":
             order.lmtPrice = limit_price
             order.auxPrice = stop_price
-        return client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-0", market_quote_times=market_quote_times)
+        return client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-0", market_quote_times=market_quote_times,
+            account_observed_at=account_observed_at, require_account_observation=True)
 
     async def place_bracket_order(
         self,
@@ -183,6 +185,7 @@ class StockProductAdapter(ProductAdapter):
         binding: tuple[int, str],
         expected_con_id: int,
         broker_reference: str,
+        account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id)
@@ -200,7 +203,8 @@ class StockProductAdapter(ProductAdapter):
         trades: list = []
         for index, order in enumerate(orders):
             order.tif = time_in_force
-            trades.append(client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-{index}"))
+            trades.append(client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-{index}",
+                account_observed_at=account_observed_at, require_account_observation=(index == 0)))
         return trades
 
     async def place_position_exit_oca(

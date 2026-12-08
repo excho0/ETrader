@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 from types import SimpleNamespace
@@ -134,6 +135,8 @@ class StubTradingService(TradingService):
     async def get_account_risk_snapshot(self) -> AccountRiskSnapshotResponse:
         return AccountRiskSnapshotResponse(
             account="DU123",
+            summary_source="request_scoped",
+            summary_observed_at=datetime.now(UTC),
             base_currency="USD",
             net_liquidation=1_000_000.0,
             available_funds=1_000_000.0,
@@ -152,7 +155,7 @@ class StubTradingService(TradingService):
     async def _capture_paper_order_binding(self) -> tuple[int, str]:
         return (1, "DU123")
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int, broker_reference: str, *, market_quote_times=None) -> OrderSubmissionResponse:
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int, broker_reference: str, *, market_quote_times=None, account_observed_at=None) -> OrderSubmissionResponse:
         return OrderSubmissionResponse(
             instrument_type=request.instrument_type,
             order_id="stub-1",
@@ -998,3 +1001,21 @@ async def test_blocked_oca_does_not_create_submission_intent_or_query_position()
         await service.submit_position_exit_oca(PositionExitOcaRequest(
             symbol='AAPL', quantity=1, take_profit_price=102, stop_loss_price=99, client_request_id='blocked-oca'))
     assert submission_journal.unresolved().intents == []
+
+
+@pytest.mark.parametrize(('source', 'timestamp'), [
+    ('unavailable', datetime.now(UTC)), ('request_scoped', None),
+    ('request_scoped', datetime(2000, 1, 1, tzinfo=UTC)),
+    ('request_scoped', datetime(2999, 1, 1, tzinfo=UTC)),
+])
+async def test_guardrails_show_invalid_account_receipt_as_blocked(source, timestamp):
+    service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
+    original = service.get_account_risk_snapshot
+    async def snapshot():
+        return (await original()).model_copy(update={'summary_source': source, 'summary_observed_at': timestamp})
+    service.get_account_risk_snapshot = snapshot
+    guardrails = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='LMT', limit_price=100))
+    assert guardrails.policy_decision == 'blocked'
+    assert any('account observation' in message.lower() for message in guardrails.blockers)
+    assert guardrails.account_summary_source == source and guardrails.account_summary_observed_at == timestamp

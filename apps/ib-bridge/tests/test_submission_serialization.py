@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import asyncio
 from types import SimpleNamespace
 from uuid import uuid4
@@ -42,7 +43,7 @@ async def test_concurrent_services_recheck_risk_after_first_submission():
     state = {"open": False, "checks": 0, "sent": 0}
     async def guardrails(request, *, expected_account):
         state["checks"] += 1
-        return SimpleNamespace(policy_decision="blocked" if state["open"] else "allowed", con_id=1,
+        return SimpleNamespace(policy_decision="blocked" if state["open"] else "allowed", con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC),
                                blockers=["existing order"] if state["open"] else [])
     async def submit(request, binding, con_id, broker_reference, **kwargs):
         entered.set()
