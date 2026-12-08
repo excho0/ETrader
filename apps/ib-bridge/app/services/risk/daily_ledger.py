@@ -109,7 +109,11 @@ class DailyExposureLedger:
     class alone to authorize live orders.
     """
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, broker_mode: str):
+        if not isinstance(broker_mode, str) or broker_mode not in {"paper", "live"}:
+            raise LedgerError("An explicit paper or live broker mode is required")
+        self._broker_mode = broker_mode
+        self._initializing = True
         # Require a pre-provisioned private directory. Do not follow symlinks or
         # silently alter permissions on existing files.
         self.path = os.path.abspath(os.fspath(path))
@@ -128,6 +132,15 @@ class DailyExposureLedger:
         self._identity = (info.st_dev, info.st_ino)
         _check_sidecars(target)
         with self._transaction() as db:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")}
+            if "exposure_ledger_identity" not in tables:
+                if tables:
+                    raise LedgerError("Legacy ledger lacks broker mode identity; explicit offline migration is required")
+                db.execute("""CREATE TABLE exposure_ledger_identity (
+                    slot INTEGER PRIMARY KEY CHECK(slot=1), provider TEXT NOT NULL, broker_mode TEXT NOT NULL,
+                    schema_version INTEGER NOT NULL)""")
+                db.execute("INSERT INTO exposure_ledger_identity VALUES (1, 'IBKR', ?, 1)", (broker_mode,))
+            self._assert_mode_identity(db)
             db.execute("CREATE TABLE IF NOT EXISTS exposure_account (account TEXT PRIMARY KEY, currency TEXT NOT NULL, timezone TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS exposure_reservation (
                 account TEXT NOT NULL, request_id TEXT NOT NULL, amount INTEGER NOT NULL,
@@ -141,6 +154,15 @@ class DailyExposureLedger:
                 account TEXT NOT NULL, execution_id TEXT NOT NULL, evidence_json TEXT NOT NULL,
                 PRIMARY KEY(account, execution_id),
                 FOREIGN KEY(account, execution_id) REFERENCES exposure_fill(account, execution_id))""")
+        self._initializing = False
+
+    def _assert_mode_identity(self, db) -> None:
+        try:
+            rows = db.execute("SELECT slot, provider, broker_mode, schema_version FROM exposure_ledger_identity").fetchall()
+        except sqlite3.DatabaseError as exc:
+            raise LedgerError("Ledger broker mode identity is unavailable or invalid") from exc
+        if rows != [(1, "IBKR", self._broker_mode, 1)]:
+            raise LedgerError("Ledger broker mode identity does not match")
 
     def _assert_file_identity(self) -> None:
         path = Path(self.path)
@@ -158,8 +180,11 @@ class DailyExposureLedger:
             self._assert_file_identity()
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
+            if not self._initializing:
+                self._assert_mode_identity(db)
             yield db
             self._assert_file_identity()
+            self._assert_mode_identity(db)
             db.commit()
         except BaseException:
             db.rollback()
@@ -335,7 +360,7 @@ class DailyExposureLedger:
                         exact += 1
                     else:
                         conflicting.append(fill.execution_id)
-        return {"observed_count": len(fills), "exact_evidence_count": exact,
+        return {"broker_mode": self._broker_mode, "observed_count": len(fills), "exact_evidence_count": exact,
                 "observed_not_recorded_count": len(missing), "conflicting_count": len(conflicting),
                 "local_not_observed_count": local_count - found, "local_total_count": local_count,
                 "observed_not_recorded_sample": missing[:50], "conflicting_sample": conflicting[:50],
@@ -365,6 +390,6 @@ class DailyExposureLedger:
             currency, timezone = self._config(db, account)
             day = _day(at, timezone)
             reserved, filled = self._totals(db, account, day)
-            return {"account": account, "currency": currency, "trading_day": day,
+            return {"account": account, "broker_mode": self._broker_mode, "currency": currency, "trading_day": day,
                     "reserved_micros": reserved, "filled_micros": filled,
                     "reconciled": False, "authorizes_live_execution": False}

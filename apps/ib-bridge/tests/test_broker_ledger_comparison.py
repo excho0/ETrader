@@ -11,7 +11,7 @@ NOW = datetime(2026, 12, 8, 12, tzinfo=UTC)
 
 @pytest.fixture
 def ledger(tmp_path):
-    result = DailyExposureLedger(str(tmp_path / 'ledger.sqlite'))
+    result = DailyExposureLedger(str(tmp_path / 'ledger.sqlite'), broker_mode='paper')
     result.configure('DU1', 'USD', 'America/New_York')
     return result
 
@@ -26,7 +26,7 @@ def execution(execution_id, **updates):
 
 
 def snapshot(*rows, **updates):
-    values = dict(account='DU1', observed_at=NOW, observed_count=len(rows), truncated=False, executions=list(rows))
+    values = dict(account='DU1', broker_mode='paper', observed_at=NOW, observed_count=len(rows), truncated=False, executions=list(rows))
     values.update(updates)
     return BrokerExecutionSnapshot(**values)
 
@@ -79,3 +79,9 @@ def test_missing_samples_are_bounded_and_count_is_preserved(ledger):
     assert result['observed_not_recorded_count'] == 51
     assert len(result['observed_not_recorded_sample']) == 50 and result['samples_truncated']
     assert not result['reconciled']
+
+
+def test_comparison_rejects_snapshot_with_unknown_or_different_mode(ledger):
+    for mode in ('live', None):
+        with pytest.raises(LedgerError, match='broker mode'):
+            compare_stock_observations(ledger, snapshot(execution('x.01'), broker_mode=mode), account='DU1')

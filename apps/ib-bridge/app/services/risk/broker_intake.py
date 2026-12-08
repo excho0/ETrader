@@ -34,6 +34,8 @@ def _prepare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExe
         raise LedgerError("A truncated or inconsistent snapshot cannot be ingested")
     ledger_state = ledger.snapshot(account, datetime.now(UTC))
     base_currency = ledger_state['currency']
+    if snapshot.broker_mode not in ('paper', 'live') or snapshot.broker_mode != ledger_state['broker_mode']:
+        raise LedgerError("Execution snapshot broker mode does not match ledger mode")
     prepared = []
     for execution in snapshot.executions:
         if execution.account != account:

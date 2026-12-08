@@ -22,7 +22,7 @@ def fake_service(rows, accounts=('DU1',)):
     async def managed(): return list(accounts)
     async def snapshot(*, account): return rows, True
     service._client = SimpleNamespace(managed_accounts=managed, request_execution_snapshot=snapshot,
-                                      _session_generation=1, is_connected=lambda: True)
+                                      _session_generation=1, is_connected=lambda: True, connected_mode='paper')
     return service
 
 
@@ -198,3 +198,17 @@ async def test_strike_metadata_does_not_turn_defaults_or_sentinels_into_values(s
     row.contract.secType, row.contract.strike = sec_type, raw
     result = await fake_service([row]).get_broker_execution_snapshot()
     assert result.executions[0].strike == expected
+
+
+async def test_snapshot_rejects_unknown_or_changing_broker_mode():
+    service = fake_service([])
+    service._client.connected_mode = None
+    with pytest.raises(TradingValidationError, match='mode is unavailable'):
+        await service.get_broker_execution_snapshot()
+    service = fake_service([])
+    async def snapshot(*, account):
+        service._client.connected_mode = 'live'
+        return [], True
+    service._client.request_execution_snapshot = snapshot
+    with pytest.raises(TradingValidationError, match='mode changed'):
+        await service.get_broker_execution_snapshot()
