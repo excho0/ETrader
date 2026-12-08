@@ -2757,7 +2757,10 @@ class TradingService:
                 raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
             sec_type = str(getattr(position.contract, "secType", "") or "").upper()
             multiplier = str(getattr(position.contract, "multiplier", "") or "")
-            if position_quantity and (sec_type not in {"STK", "CASH"} or multiplier not in {"", "1"}):
+            # IBKR's GrossPositionValue covers stocks and equity options, not
+            # all FX positions or balances. Until account-wide FX valuation is
+            # independently verified, do not treat CASH positions as covered.
+            if position_quantity and (sec_type != "STK" or multiplier not in {"", "1"}):
                 unmodeled_position_count += 1
             if not position.contract.conId:
                 raise TradingValidationError("Cannot assess exposure: a position has no contract ID")

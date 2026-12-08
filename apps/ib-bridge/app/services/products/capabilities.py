@@ -23,6 +23,8 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
             item.notes.append("Paper execution remains subject to account, risk and approval controls.")
         else:
             item.notes.append("Product-specific order execution and risk controls are not implemented.")
+        if sec_type == "CASH":
+            item.notes.append("Existing FX positions block execution while account-wide FX exposure valuation is unverified.")
         if sec_type in {"OPT", "FOP"}:
             item.option_greeks = "conditional"
             item.notes.append("Greeks are returned only when supplied by the broker.")
