@@ -70,3 +70,47 @@ async def test_incomplete_metadata_is_not_presented_as_verified():
 def test_incomplete_identifiers_and_noncombo_delta_are_rejected(kwargs):
     with pytest.raises(ValidationError):
         ContractDiscoveryRequest(**kwargs)
+
+
+@pytest.mark.parametrize(("venues", "rules", "expected", "warn"), [
+    ("SMART,NYSE,ARCA", "26,27,28", [("SMART", 26), ("NYSE", 27), ("ARCA", 28)], False),
+    ("SMART,NYSE", "26,", [("SMART", 26), ("NYSE", None)], True),
+    ("SMART,NYSE", "26", [], True),
+    ("SMART,smart", "26,27", [], True),
+    ("SMART,,NYSE", "26,27,28", [], True),
+    ("SMART", "2147483647", [("SMART", None)], True),
+    ("", "", [], True),
+])
+async def test_exchange_rules_preserve_broker_alignment(venues, rules, expected, warn):
+    service = TradingService(Settings(env="test"))
+    async def discover(query):
+        return [ContractDetails(contract=Contract(conId=123, secType="STK"),
+                                validExchanges=venues, marketRuleIds=rules)]
+    service._client.discover_contracts = discover
+    result = (await service.discover_contracts(ContractDiscoveryRequest(con_id=123))).results[0]
+    assert [(v.exchange, v.market_rule_id) for v in result.venue_market_rules] == expected
+    assert bool(result.venue_rule_warning) is warn
+
+
+async def test_signed_futures_discovery_fields_are_forwarded_without_enabling_execution():
+    client = IBGatewayClient(Settings(env='test'))
+    seen = []
+    async def connected(): pass
+    async def details(contract):
+        seen.append(contract)
+        return []
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(reqContractDetailsAsync=details, isConnected=lambda: True)
+    await client.discover_contracts(ContractDiscoveryRequest(sec_type='FOP', symbol='CL', expiry='202701', strike=-5))
+    await client.discover_contracts(ContractDiscoveryRequest(sec_type='BAG', exchange='SMART',
+        combo_legs=[ContractComboLeg(con_id=123, ratio=1, action='BUY', exchange='SMART')],
+        delta_neutral=DeltaNeutralFields(con_id=456, delta=-0.5, price=-10)))
+    assert seen[0].strike == -5 and seen[1].deltaNeutralContract.price == -10
+
+
+@pytest.mark.parametrize('number', [float('nan'), float('inf'), float('-inf')])
+def test_signed_discovery_still_rejects_nonfinite_values(number):
+    with pytest.raises(ValidationError):
+        ContractDiscoveryRequest(con_id=1, strike=number)
+    with pytest.raises(ValidationError):
+        DeltaNeutralFields(con_id=1, delta=0, price=number)

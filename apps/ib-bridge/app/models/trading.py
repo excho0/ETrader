@@ -1,6 +1,6 @@
-from decimal import Decimal
 from datetime import datetime
-from typing import Literal
+from decimal import Decimal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -114,7 +114,8 @@ class ContractDiscoveryRequest(BaseModel):
                 (self.sec_type and (self.symbol or self.local_symbol)) or
                 (self.sec_type.upper() == "BAG" and self.combo_legs and self.exchange)):
             raise ValueError("Provide con_id, a security identifier, or sec_type with symbol/local_symbol")
-        # Result limits are applied after the broker responds, so prevent broad IOPT requests.
+        # IBKR warns that incomplete IOPT lookups can return thousands of
+        # instruments and disconnect TWS; a client-side result limit is too late.
         if self.sec_type.upper() == "IOPT" and not (self.con_id or self.local_symbol):
             raise ValueError("IOPT discovery requires con_id or local_symbol")
         if (self.sec_type.upper() in {"OPT", "FOP", "WAR", "IOPT"} and not
@@ -125,6 +126,11 @@ class ContractDiscoveryRequest(BaseModel):
         if self.delta_neutral is not None and self.sec_type.upper() != "BAG":
             raise ValueError("Delta-neutral fields require sec_type BAG")
         return self
+
+
+class VenueMarketRule(BaseModel):
+    exchange: str
+    market_rule_id: int | None
 
 
 class DiscoveredContract(BaseModel):
@@ -154,6 +160,8 @@ class DiscoveredContract(BaseModel):
     order_types: str
     valid_exchanges: str
     market_rule_ids: str
+    venue_market_rules: list[VenueMarketRule] = Field(default_factory=list)
+    venue_rule_warning: str | None = None
     time_zone: str
     trading_hours: str
     liquid_hours: str
@@ -194,8 +202,8 @@ class MarketRuleResponse(BaseModel):
     increments: list[PriceIncrementItem]
     observed_at: datetime
     from_cache: bool
-    notice: str = ("Rules may change and may be cached for this session; this observation "
-                   "does not validate or authorize an order.")
+    notice: str = ("A rule can be cached for this client session and may change. Use the intended exchange; "
+                   "this observation does not validate an order or confer trading permission.")
 
 
 class ContractVenueMarketRuleRequest(BaseModel):
@@ -239,23 +247,6 @@ class ContractVenueMarketRuleResponse(BaseModel):
                    "validate a price or authorize an order.")
 
 
-class MarketDepthVenue(BaseModel):
-    exchange: str
-    sec_type: str
-    listing_exchange: str
-    service_data_type: str
-    aggregation_group: int
-
-
-class MarketDepthVenuesResponse(BaseModel):
-    venues: list[MarketDepthVenue]
-    total_returned_by_broker: int
-    truncated: bool
-    notice: str = ("Broker venue catalogue only; it does not establish market-data entitlement, "
-                   "contract support, order-book completeness or trading permission. "
-                   "The response limit does not limit the upstream broker response.")
-
-
 class StockSymbolSearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     pattern: str = Field(min_length=1, max_length=64)
@@ -294,6 +285,23 @@ class GenericContractQuoteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     con_id: int = Field(strict=True, gt=0, lt=2147483647)
     exchange: str = Field(min_length=1, max_length=64)
+
+
+class MarketDepthVenue(BaseModel):
+    exchange: str
+    sec_type: str
+    listing_exchange: str
+    service_data_type: str
+    aggregation_group: int
+
+
+class MarketDepthVenuesResponse(BaseModel):
+    venues: list[MarketDepthVenue]
+    total_returned_by_broker: int
+    truncated: bool
+    notice: str = ("Broker venue catalogue only; it does not establish market-data entitlement, "
+                   "contract support, order-book completeness or trading permission. "
+                   "The response limit does not limit the upstream broker response.")
 
 
 class ComboQuoteRequest(BaseModel):
@@ -463,33 +471,6 @@ class GenericOpenOrdersResponse(BaseModel):
     notice: str = "Only open orders visible to this broker session are reported; other sessions may have additional orders."
 
 
-class GenericContractPnLRequest(BaseModel):
-    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
-    con_id: int = Field(strict=True, gt=0, lt=2147483647)
-    exchange: str = Field(min_length=1, max_length=64)
-    account: str | None = Field(default=None, min_length=1, max_length=128)
-    model_code: str = Field(default='', max_length=128)
-
-
-class GenericContractPnLResponse(BaseModel):
-    account: str
-    model_code: str
-    con_id: int
-    sec_type: str
-    symbol: str
-    exchange: str
-    contract_currency: str
-    position: float | None = None
-    value: float | None = None
-    value_currency: str | None = None
-    daily_pnl: float | None = None
-    unrealized_pnl: float | None = None
-    realized_pnl: float | None = None
-    observed_at: str | None = None
-    notice: str = ("Local receipt time is not broker data time; values, currencies, completeness and "
-                   "freshness are not independently verified. P&L is not product risk or trading approval.")
-
-
 class ContractCapability(BaseModel):
     sec_type: str
     description: str
@@ -503,7 +484,7 @@ class ContractCapability(BaseModel):
     explicit_combo_history: Literal['conditional', 'unsupported'] = 'unsupported'
     option_greeks: Literal['conditional', 'unsupported'] = 'unsupported'
     risk_preview: Literal['estimate_only', 'conditional', 'unsupported'] = 'unsupported'
-    paper_margin_preview: Literal['conditional', 'unsupported'] = 'unsupported'
+    paper_margin_preview: Literal['conditional', 'unsupported', 'experimental_paper_opt_in'] = 'unsupported'
     paper_order_adapter: Literal['conditional', 'unsupported'] = 'unsupported'
     guarded_paper_execution: Literal['blocked', 'unsupported'] = 'unsupported'
     paper_execution: Literal['blocked'] = 'blocked'
@@ -511,10 +492,36 @@ class ContractCapability(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class PaperMarginPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    account: str = Field(min_length=3, max_length=64)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    exchange: str = Field(min_length=1, max_length=64)
+    action: Literal["BUY", "SELL"]
+    quantity: float = Field(gt=0, strict=True, allow_inf_nan=False)
+    limit_price: float = Field(strict=True, allow_inf_nan=False)
+
+
+class PaperMarginPreviewResponse(BaseModel):
+    account: str
+    con_id: int
+    security_type: str
+    exchange: str
+    initial_margin_change: str | None = None
+    maintenance_margin_change: str | None = None
+    equity_with_loan_change: str | None = None
+    commission: str | None = None
+    commission_currency: str | None = None
+    warning: str | None = None
+    warning_truncated: bool = False
+    notice: str = ("Paper broker what-if estimate only; it is not an executable order, execution authorization, "
+                   "independent risk control, or guarantee of final margin, currency or permissions.")
+
+
 class ContractCapabilitiesResponse(BaseModel):
     products: list[ContractCapability]
-    notice: str = ("Conditional describes a software path, not verified broker availability, entitlement, "
-                   "data completeness or trading permission. Unlisted security types are not guaranteed. "
+    notice: str = ("Conditional means a software path exists; broker availability, account entitlements, "
+                   "data completeness and execution permission are not verified. Unlisted types are not guaranteed. "
                    "The running deployment may differ from this build.")
 
 
@@ -539,8 +546,10 @@ class QualifiedContractResponse(InstrumentTypeAwareModel):
 class PositionResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     account: str
+    con_id: int | None = Field(default=None, gt=0)
     symbol: str
     exchange: str
+    primary_exchange: str | None = None
     currency: str
     position: float
     average_cost: float
@@ -587,17 +596,31 @@ class SymbolPnLResponse(InstrumentTypeAwareModel):
     notice: str = "A recent callback is not proof of complete or continuously current position data."
 
 
-class CancelPnLSubscriptionRequest(BaseModel):
+class GenericContractPnLRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
-    account: str = Field(min_length=1, max_length=128)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    exchange: str = Field(min_length=1, max_length=64)
+    account: str | None = Field(default=None, min_length=1, max_length=128)
     model_code: str = Field(default='', max_length=128)
-    con_id: int | None = Field(default=None, strict=True, gt=0, lt=2147483647)
 
 
-class CancelPnLSubscriptionResponse(BaseModel):
-    cancellation_requested: bool
-    notice: str = ("Only the matching subscription on this connection is affected. "
-                   "Broker-side cancellation acknowledgement is not established; no orders are canceled.")
+class GenericContractPnLResponse(BaseModel):
+    account: str
+    model_code: str
+    con_id: int
+    sec_type: str
+    symbol: str
+    exchange: str
+    contract_currency: str
+    position: float | None = None
+    value: float | None = None
+    value_currency: str | None = None
+    daily_pnl: float | None = None
+    unrealized_pnl: float | None = None
+    realized_pnl: float | None = None
+    observed_at: str | None = None
+    notice: str = ("Local receipt time is not broker data time; values, currencies, completeness and "
+                   "freshness are not independently verified. P&L is not product risk or trading approval.")
 
 
 class PnLSubscriptionItem(BaseModel):
@@ -609,6 +632,19 @@ class PnLSubscriptionItem(BaseModel):
 
 class PnLSubscriptionsResponse(BaseModel):
     subscriptions: list[PnLSubscriptionItem]
+
+
+class CancelPnLSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    account: str = Field(min_length=1, max_length=128)
+    model_code: str = Field(default='', max_length=128)
+    con_id: int | None = Field(default=None, strict=True, gt=0, lt=2147483647)
+
+
+class CancelPnLSubscriptionResponse(BaseModel):
+    cancellation_requested: bool
+    notice: str = ("Only the matching subscription on this connection is affected. "
+                   "Broker-side cancellation acknowledgement is not established; no orders are canceled.")
 
 
 class ConnectivityProbeResponse(BaseModel):
@@ -634,11 +670,14 @@ class QualifiedStockContractResponse(InstrumentTypeAwareModel):
 class MarketQuoteResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
     exchange: str
     currency: str
     data_mode: str
     quote_available: bool = True
     availability_note: str | None = None
+    bid_received_at: datetime | None = None
+    ask_received_at: datetime | None = None
     bid: float | None = None
     ask: float | None = None
     last: float | None = None
@@ -648,12 +687,15 @@ class MarketQuoteResponse(InstrumentTypeAwareModel):
 class MarketSnapshotResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
     exchange: str
     currency: str
     primary_exchange: str | None = None
     data_mode: str
     quote_available: bool = True
     availability_note: str | None = None
+    bid_received_at: datetime | None = None
+    ask_received_at: datetime | None = None
     bid: float | None = None
     ask: float | None = None
     last: float | None = None
@@ -711,6 +753,35 @@ class GenericHistoryRequest(BaseModel):
     what_to_show: str = Field(default="TRADES", min_length=1, max_length=32)
     use_rth: bool = True
     max_bars: int = Field(default=500, ge=1, le=5000)
+
+
+class ComboLegHistoryItem(BaseModel):
+    leg: ContractComboLeg
+    sec_type: str | None = None
+    symbol: str | None = None
+    currency: str | None = None
+    total_bars: int = 0
+    truncated: bool = False
+    bars: list[HistoricalBarResponse] = Field(default_factory=list)
+    error: str | None = None
+    broker_error_codes: list[int] = Field(default_factory=list)
+
+
+class ComboLegHistoryResponse(BaseModel):
+    symbol: str
+    currency: str
+    exchange: str
+    timeframe: str
+    duration: str
+    what_to_show: str
+    use_rth: bool
+    complete: bool
+    session_consistent: bool
+    legs: list[ComboLegHistoryItem]
+    data_mode: str = "unknown"
+    notice: str = ("Each leg is an independent broker history request, not a combo price or synchronized "
+                   "execution quote. Bar timestamps, currencies and data availability can differ. "
+                   "Results do not establish product risk, entitlement or execution support.")
 
 
 class GenericHistoryResponse(BaseModel):
@@ -897,7 +968,15 @@ class AccountRiskSnapshotResponse(BaseModel):
 class SymbolExposureResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    notice: str = "Only locally visible positions and orders are observed; completeness and freshness are not established."
     con_id: int | None = None
+    exchange: str
+    currency: str
+    primary_exchange: str | None = None
+    current_position: float
+    average_cost: float | None = None
+    open_buy_quantity: float
+    open_sell_quantity: float
     open_order_count: int = 0
     highest_known_open_order_price: float | None = None
     open_orders_without_known_price: int = 0
@@ -906,23 +985,18 @@ class SymbolExposureResponse(InstrumentTypeAwareModel):
     other_open_orders_unvalued: int = 0
     other_open_order_base_currency: str | None = None
     other_open_order_estimated_base_notional: float = 0
-    notice: str = "Only locally visible positions and orders are observed; completeness and freshness are not established."
-    exchange: str
-    currency: str
-    primary_exchange: str | None = None
-    current_position: float
-    average_cost: float | None = None
-    open_buy_quantity: float
-    open_sell_quantity: float
     net_open_order_quantity: float
     has_position: bool
     has_open_orders: bool
     directional_exposure: str
+    order_visibility_notice: str = ("Broker snapshot and session cache are point-in-time observations; "
+                                    "manual or external orders may be absent or change immediately.")
 
 
 class SymbolConflictResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
     conflict_detected: bool
     severity: str
     reasons: list[str] = []
@@ -999,6 +1073,8 @@ class PolicyProfileResponse(BaseModel):
     max_position_notional: float
     max_symbol_concentration_pct: float
     max_daily_new_exposure: float
+    daily_exposure_accounting_available: bool = False
+    daily_exposure_notice: str = "The configured daily threshold currently limits an estimated gross exposure, not cumulative daily exposure."
     max_open_orders_per_symbol: int
     block_delayed_market_orders: bool
     max_market_spread_bps: float
@@ -1010,12 +1086,13 @@ class PolicyProfileResponse(BaseModel):
     live_order_submission_enabled: bool
     paper_order_submission_configured: bool = False
     live_order_submission_configured: bool = False
-    submission_status_notice: str = "Submission is blocked pending account-value and FX verification."
+    submission_status_notice: str = "Paper submission is blocked pending account-value and FX verification; LIVE is blocked."
 
 
 class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
     action: str
     quantity: float
     order_type: str
@@ -1031,8 +1108,18 @@ class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
     checks: list[str] = []
     estimated_notional: float | None = None
     estimated_resulting_position_notional: float | None = None
+    notional_currency: str | None = None
+    account: str | None = None
+    base_currency: str | None = None
+    exchange_rate_to_base: float | None = None
+    account_summary_source: Literal["request_scoped", "unavailable"] = "unavailable"
+    account_summary_observed_at: datetime | None = None
+    estimated_notional_base: float | None = None
+    estimated_resulting_position_notional_base: float | None = None
     concentration_after_trade_percent: float | None = None
     execution_quality: str | None = None
+    bid_received_at: datetime | None = None
+    ask_received_at: datetime | None = None
 
 
 class OrderAdvisorResponse(InstrumentTypeAwareModel):
@@ -1066,8 +1153,9 @@ class ApprovalMandateRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     target_mode: str = Field(default="paper", pattern="^(paper|live|auto)$")
     symbols: list[str] = Field(default_factory=list)
+    contract_ids: list[Annotated[int, Field(strict=True, gt=0, lt=2147483647)]] = Field(min_length=1, max_length=100)
     actions: list[str] = Field(default_factory=list)
-    max_order_notional: float = Field(gt=0)
+    max_order_notional: float = Field(gt=0, allow_inf_nan=False)
     max_uses: int = Field(default=1, ge=1)
     expires_in_seconds: int | None = Field(default=None, gt=0)
     requester: str | None = None
@@ -1076,17 +1164,63 @@ class ApprovalMandateRequest(InstrumentTypeAwareModel):
     run_id: str | None = Field(default=None, min_length=1, max_length=128)
     strategy_id: str | None = Field(default=None, min_length=1, max_length=128)
 
+    @field_validator("contract_ids")
+    @classmethod
+    def unique_contract_ids(cls, values: list[int]) -> list[int]:
+        if len(values) != len(set(values)):
+            raise ValueError("Contract IDs must be unique")
+        return values
+
+
+class OcaPairApprovalScope(InstrumentTypeAwareModel):
+    model_config = ConfigDict(extra="forbid")
+    scope_version: Literal[1, 2] = 1
+    order_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    target_mode: Literal["paper"] = "paper"
+    account: str = Field(min_length=3, max_length=64)
+    base_currency: str = Field(pattern=r"^[A-Z]{3}$")
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    instrument_type: InstrumentType
+    symbol: str = Field(min_length=1, max_length=64)
+    exchange: str = Field(min_length=1, max_length=64)
+    currency: str = Field(min_length=1, max_length=12)
+    primary_exchange: str | None = Field(default=None, max_length=64)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
+    take_profit_price: float = Field(gt=0, allow_inf_nan=False)
+    stop_loss_price: float = Field(gt=0, allow_inf_nan=False)
+    time_in_force: Literal["DAY", "GTC"]
+    client_request_id: str = Field(min_length=1, max_length=128)
+    requester: str | None = None
+    request_source: str | None = None
+    agent_id: str | None = Field(default=None, min_length=1, max_length=128)
+    run_id: str | None = Field(default=None, min_length=1, max_length=128)
+    strategy_id: str | None = Field(default=None, min_length=1, max_length=128)
+    estimated_combined_notional_base: float = Field(gt=0, allow_inf_nan=False)
+    estimated_position_base: float = Field(ge=0, allow_inf_nan=False)
+    estimated_concentration_percent: float = Field(ge=0, allow_inf_nan=False)
+    estimated_gross_proxy_base: float = Field(ge=0, allow_inf_nan=False)
+    preview_observed_at: datetime
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    authorizes_execution: Literal[False] = False
+    notice: str = ("This is a one-use request for pair-specific approval, not execution authorization. "
+                   "These non-atomic estimates do not bound prices or prove complete risk; OCA submission remains blocked.")
+
 
 class ApprovalMandateResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
+    scope_kind: Literal["single_order", "oca_pair"] = "single_order"
+    oca_pair_scope: OcaPairApprovalScope | None = None
     mandate_id: str
     status: str
     created_at: str
     expires_at: str
     target_mode: str
     symbols: list[str] = []
+    contract_ids: list[int] = Field(default_factory=list)
     actions: list[str] = []
     max_order_notional: float
+    account: str | None = None
+    base_currency: str | None = None
     max_uses: int
     uses_consumed: int
     note: str | None = None
@@ -1142,24 +1276,98 @@ class AuditBehaviorSummaryResponse(BaseModel):
 
 class OrderReplaceRequest(BaseModel):
     order_id: str
-    quantity: float | None = Field(default=None, gt=0)
-    limit_price: float | None = Field(default=None, gt=0)
-    stop_price: float | None = Field(default=None, gt=0)
+    client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
+    quantity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    stop_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     time_in_force: str | None = Field(default=None, pattern="^(DAY|GTC)$")
+
+
+class OcaLegJournalObservation(BaseModel):
+    leg_index: Literal[0, 1]
+    broker_reference: str
+    state: Literal["planned", "attempted"]
+    updated_at: str
+
+
+class UnresolvedSubmissionIntent(BaseModel):
+    request_id: str
+    operation: str
+    account: str | None
+    broker_reference: str | None = None
+    created_at: str
+    request: dict[str, object]
+    oca_legs: list[OcaLegJournalObservation] | None = None
+
+
+class UnresolvedSubmissionIntentsResponse(BaseModel):
+    intents: list[UnresolvedSubmissionIntent]
+    notice: str = ("Local journal states are not broker acknowledgements, fills, or proof of non-submission. "
+                   "Missing leg records are not proof of safety; verify independently with the broker.")
+
+
+class ExecutionGuardStatus(BaseModel):
+    held: bool
+    guard_id: str | None = None
+    operation: str | None = None
+    created_at: str | None = None
+    phase: str | None = None
+    unresolved_intents: int
+    notice: str = ("A pre-effect phase is only a recovery candidate; the owner lock and journal must also be checked. "
+                   "Any possible broker side effect or legacy guard requires separate investigation.")
+
+
+class PreEffectGuardRecoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    guard_id: str = Field(pattern=r"^[a-f0-9]{24}$")
+    actor: str = Field(min_length=1, max_length=128)
+
+
+class ObservedSubmissionOrder(BaseModel):
+    order_id: str
+    order_reference: str
+    status: str
+    contract_id: int
+
+
+class ObservedSubmissionFill(BaseModel):
+    execution_id: str
+    order_reference: str
+    order_id: str
+    quantity: float | None = None
+    price: float | None = None
+
+
+class SubmissionBrokerObservation(BaseModel):
+    request_id: str
+    account: str
+    broker_reference: str | None
+    orders: list[ObservedSubmissionOrder]
+    fills: list[ObservedSubmissionFill]
+    notice: str = ("Only records cached by this broker session are shown. Missing records do not prove an order "
+                   "was not accepted; this observation does not resolve the journal or authorize trading.")
 
 
 class OrderCancellationResponse(BaseModel):
     order_id: str
     status: str
+    notice: str = "Cancellation requested; confirm final status with the broker."
 
 
 class CancelAllOrdersResponse(BaseModel):
-    canceled_order_ids: list[str]
+    requested_order_ids: list[str]
     count: int
+    notice: str = ("IDs are cancellation requests, not confirmed cancellations; "
+                   "check broker state, including after errors or disconnects.")
 
 
-class OrderStatusResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+class OrderStatusResponse(BaseModel):
+    instrument_type: InstrumentType | None = None
+    sec_type: str | None = None
+    contract_id: int | None = None
+    account: str
+    client_id: int | None = None
+    perm_id: int | None = None
     order_id: str
     status: str
     symbol: str | None = None
@@ -1193,13 +1401,19 @@ class OrderLifecycleEventResponse(InstrumentTypeAwareModel):
 
 class MarketSessionStatusResponse(BaseModel):
     market: str
-    timezone: str
+    timezone: str | None
     current_time: str
     session: str
-    is_open: bool
-    allows_market_orders: bool
-    allows_limit_orders: bool
+    is_open: bool | None
+    liquid_open: bool | None = None
+    allows_market_orders: bool | None = None
+    allows_limit_orders: bool | None = None
+    contract_id: int | None = None
+    exchange: str | None = None
+    source: str = "unverified"
     next_session_transition: str | None = None
+    notice: str = ("Broker schedules are indicative and can be incomplete or stale; they do not establish "
+                   "order-type eligibility, permissions, market-data freshness or execution approval.")
 
 
 class BrokerReconciliationResponse(BaseModel):
@@ -1210,6 +1424,7 @@ class BrokerReconciliationResponse(BaseModel):
     unknown_broker_order_ids: list[str] = []
     stale_local_active_order_ids: list[str] = []
     unexpected_position_symbols: list[str] = []
+    reconciliation_complete: bool = False
     healthy: bool
     summary: list[str] = []
 
@@ -1227,8 +1442,13 @@ class PositionSnapshotResponse(InstrumentTypeAwareModel):
     source: str
 
 
-class ExecutionQualityResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+class ExecutionQualityResponse(BaseModel):
+    instrument_type: InstrumentType | None = None
+    account: str
+    client_id: int
+    perm_id: int
+    sec_type: str
+    contract_id: int
     order_id: str
     symbol: str
     action: str | None = None
@@ -1241,11 +1461,21 @@ class ExecutionQualityResponse(InstrumentTypeAwareModel):
     estimated_slippage_bps: float | None = None
     data_mode: str | None = None
     quality: str
+    observed_fill_count: int
+    observed_fill_quantity: float
+    execution_ids: list[str]
+    coverage: str = "cached_session_only"
     notes: list[str] = []
 
 
-class ExecutionReportResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+class ExecutionReportResponse(BaseModel):
+    instrument_type: InstrumentType | None = None
+    sec_type: str
+    contract_id: int
+    account: str
+    execution_id: str | None = None
+    client_id: int | None = None
+    order_reference: str | None = None
     symbol: str
     side: str
     shares: float
@@ -1253,22 +1483,79 @@ class ExecutionReportResponse(InstrumentTypeAwareModel):
     time: str
     order_id: str | None = None
     perm_id: str | None = None
+    notice: str = ("Cached execution observation only; a fill may be partial, corrected or incomplete. "
+                   "This does not establish final order status or broker history completeness.")
+
+
+class BrokerExecutionLegObservation(BaseModel):
+    contract_id: int | None = None
+    ratio: int | None = None
+    action: str
+    exchange: str
+    open_close: int | None = None
+    short_sale_slot: int | None = None
+    designated_location: str
+    exempt_code: int | None = None
+
+
+class BrokerExecutionObservation(BaseModel):
+    execution_id: str
+    account: str
+    client_id: int | None = None
+    order_id: int | None = None
+    permanent_id: int | None = None
+    order_reference: str | None = None
+    contract_id: int | None = None
+    security_type: str
+    symbol: str
+    local_symbol: str
+    trading_class: str
+    contract_exchange: str
+    execution_exchange: str
+    expiry: str
+    strike: str | None = None
+    right: str = ""
+    combo_legs: list[BrokerExecutionLegObservation] = Field(default_factory=list)
+    combo_legs_observed_count: int | None = None
+    combo_legs_truncated: bool = False
+    currency: str
+    multiplier: str
+    model_code: str = ""
+    side: str
+    quantity: str
+    price: str
+    pending_price_revision: bool | None = None
+    executed_at: str | None = None
+
+
+class BrokerExecutionSnapshot(BaseModel):
+    account: str
+    broker_mode: Literal["paper", "live"] | None = None
+    observed_at: datetime
+    observed_count: int
+    truncated: bool
+    executions: list[BrokerExecutionObservation]
+    history_complete: bool = False
+    authorizes_trading: bool = False
+    notice: str = ("Broker-requested executions are limited by account permissions, API session and TWS/Gateway history settings; "
+                   "an empty result is not proof of complete history. Mode reflects the connection target, not independent account verification. Corrections are separate records. "
+                   "Contract metadata and combination legs may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
 class OrderPreviewRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
     action: str = Field(pattern="^(BUY|SELL)$")
-    quantity: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
     position_intent: str = Field(default="auto", pattern="^(auto|reduce|open_short)$")
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
     order_type: str = Field(default="MKT", pattern="^(MKT|LMT|STP|STP LMT|BRACKET)$")
-    limit_price: float | None = Field(default=None, gt=0)
-    stop_price: float | None = Field(default=None, gt=0)
-    take_profit_price: float | None = Field(default=None, gt=0)
-    entry_limit_price: float | None = Field(default=None, gt=0)
+    limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    stop_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    take_profit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    entry_limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     time_in_force: str = Field(default="DAY", pattern="^(DAY|GTC)$")
     requester: str | None = None
     request_source: str | None = None
@@ -1329,15 +1616,15 @@ class OpenPositionRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
     side: str = Field(pattern="^(long|short)$")
-    quantity: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
     entry_order_type: str = Field(default="MKT", pattern="^(MKT|LMT|STP|STP LMT|BRACKET)$")
-    limit_price: float | None = Field(default=None, gt=0)
-    stop_price: float | None = Field(default=None, gt=0)
-    take_profit_price: float | None = Field(default=None, gt=0)
-    entry_limit_price: float | None = Field(default=None, gt=0)
+    limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    stop_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    take_profit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    entry_limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     time_in_force: str = Field(default="DAY", pattern="^(DAY|GTC)$")
     requester: str | None = None
     request_source: str | None = None
@@ -1351,7 +1638,7 @@ class OpenPositionRequest(InstrumentTypeAwareModel):
 class ReducePositionRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
-    quantity: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
@@ -1367,9 +1654,9 @@ class ReducePositionRequest(InstrumentTypeAwareModel):
 class PositionExitOcaRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
-    quantity: float = Field(gt=0)
-    take_profit_price: float = Field(gt=0)
-    stop_loss_price: float = Field(gt=0)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
+    take_profit_price: float = Field(gt=0, allow_inf_nan=False)
+    stop_loss_price: float = Field(gt=0, allow_inf_nan=False)
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
@@ -1380,6 +1667,40 @@ class PositionExitOcaRequest(InstrumentTypeAwareModel):
     run_id: str | None = Field(default=None, min_length=1, max_length=128)
     strategy_id: str | None = Field(default=None, min_length=1, max_length=128)
     client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class OcaPairApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order: PositionExitOcaRequest
+    expires_in_seconds: int | None = Field(default=None, gt=0, le=3600)
+
+
+class OcaPairRiskPreviewResponse(BaseModel):
+    account: str
+    con_id: int
+    observed_position: float
+    observed_open_sell_quantity: float
+    quantity_per_leg: float
+    both_legs_and_observed_sells_position: float
+    potential_short_quantity: float
+    combined_estimated_notional_base: float | None = None
+    combined_estimated_position_base: float | None = None
+    estimated_pair_concentration_percent: float | None = None
+    estimated_pair_gross_proxy_base: float | None = None
+    estimate_base_currency: str | None = None
+    pair_approval_may_be_required: bool | None = None
+    partial_pair_policy_blockers: list[str] = Field(default_factory=list)
+    take_profit_guardrails: ExecutionGuardrailsResponse
+    stop_loss_guardrails: ExecutionGuardrailsResponse
+    observed_at: datetime
+    pair_approval_verified: Literal[False] = False
+    authorizes_execution: Literal[False] = False
+    notice: str = ("Independent full fills of both OCA legs and observed pending sells are a scenario, "
+                   "not a bound on execution, broker visibility, price or future position. Observations are not atomic. Per-leg guardrails "
+                   "and combined estimates do not establish full pair limits or approval. Aggregate notional "
+                   "is twice the larger observed leg estimate. Position, concentration and gross are partial proxies, "
+                   "not price bounds, complete broker exposure or cumulative daily exposure. "
+                   "OCA submission remains blocked.")
 
 
 class PositionActionPlanResponse(BaseModel):

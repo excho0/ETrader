@@ -62,7 +62,7 @@ def test_capabilities_distinguish_explicit_legs_from_shared_combo_id():
     bag = next(item for item in contract_capabilities().products if item.sec_type == 'BAG')
     assert bag.generic_quote == bag.generic_history == 'unsupported'
     assert bag.explicit_combo_quote == bag.explicit_combo_history == 'conditional'
-    assert bag.paper_execution == 'blocked'
+    assert bag.guarded_paper_execution == 'unsupported'
 
 
 @pytest.mark.asyncio

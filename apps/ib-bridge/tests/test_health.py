@@ -1,10 +1,12 @@
 from fastapi.testclient import TestClient
 
 from app.app import create_app
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 
-def test_health() -> None:
-    app = create_app(Settings(env="test", auto_connect_on_startup=False, auth_enabled=False))
+def test_health(tmp_path) -> None:
+    settings = get_settings().model_copy(update={"env": "test", "auto_connect_on_startup": False,
+                                                 "data_dir": str(tmp_path), "log_dir": str(tmp_path)})
+    app = create_app(settings)
 
     with TestClient(app) as client:
         response = client.get("/api/v1/health")

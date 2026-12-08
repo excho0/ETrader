@@ -16,8 +16,8 @@ def make_service(positions=None, trades=None):
     async def empty(): return []
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(managed_accounts=accounts, qualify_contract=qualify,
-        positions=get_positions, open_trades=get_trades, account_summary=empty, portfolio=empty,
-        is_connected=lambda: True, _session_generation=1)
+        positions=get_positions, risk_open_trades=get_trades, account_summary=empty, portfolio=empty,
+        is_connected=lambda: True, _session_generation=1, ib=object())
     return service
 
 
@@ -82,7 +82,7 @@ async def test_reconnect_during_observation_is_rejected():
     async def changed():
         svc._client._session_generation += 1
         return []
-    svc._client.open_trades = changed
+    svc._client.risk_open_trades = changed
     with pytest.raises(TradingValidationError, match='session changed'):
         await exposure(svc)
 
@@ -112,6 +112,7 @@ async def test_zero_and_other_account_rows_do_not_create_false_duplicates():
     result = await exposure(make_service(positions=[position(quantity=3), position(quantity=0),
                                                      position(account='DU2', quantity=-3)]))
     assert result.current_position == 3
+    assert result.average_cost is None
 
 
 async def test_boolean_average_cost_is_not_coerced_to_one():

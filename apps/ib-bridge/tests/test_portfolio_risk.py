@@ -18,7 +18,7 @@ class RiskSession:
     async def managed_accounts(self): return ['DU1']
 
 
-@pytest.mark.parametrize('method', ['get_portfolio_risk_snapshot'])
+@pytest.mark.parametrize('method', ['get_account_risk_snapshot', 'get_portfolio_risk_snapshot'])
 @pytest.mark.parametrize('change', ['disconnect', 'reconnect', 'mutated_accounts'])
 async def test_risk_observation_rechecks_session_after_final_account_read(method, change):
     shared = ['DU1']

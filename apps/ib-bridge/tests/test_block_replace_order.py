@@ -15,7 +15,8 @@ async def test_replacement_never_connects_mutates_or_submits():
 
     with pytest.raises(TradingValidationError, match="Order replacement is blocked"):
         await client.replace_order(
-            order_id=123, quantity=20, limit_price=50, stop_price=None, time_in_force="DAY"
+            order_id=123, quantity=20, limit_price=50, stop_price=None, time_in_force="DAY",
+            expected_binding=(1, "DU_TEST")
         )
 
     client.ensure_connected.assert_not_awaited()

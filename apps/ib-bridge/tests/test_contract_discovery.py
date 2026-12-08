@@ -5,6 +5,7 @@ from ib_async import Contract, ContractDetails
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.core.errors import TradingValidationError
 from app.models.trading import ContractComboLeg, ContractDiscoveryRequest
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
@@ -49,35 +50,7 @@ async def test_client_forwards_contract_identity_to_broker():
     assert [(leg.conId, leg.ratio, leg.action) for leg in seen[1].comboLegs] == [(101, 1, "BUY"), (102, 2, "SELL")]
 
 
-def test_discovery_rejects_unbounded_derivative_search():
-    with pytest.raises(ValidationError):
-        ContractDiscoveryRequest(sec_type="OPT", symbol="SPY")
-    with pytest.raises(ValidationError):
-        ContractDiscoveryRequest()
-
-
-@pytest.mark.parametrize("identity", [
-    {"sec_type": "IOPT", "symbol": "XYZ", "expiry": "202712"},
-    {"sec_type": "iopt", "symbol": "XYZ", "sec_id_type": "ISIN", "sec_id": "DE000EXAMPLE"},
-    {"con_id": True}, {"con_id": 1.5}, {"con_id": 2147483647},
-])
-def test_discovery_rejects_broad_iopt_and_invalid_contract_ids(identity):
-    with pytest.raises(ValidationError):
-        ContractDiscoveryRequest(**identity)
-
-
-def test_specific_iopt_and_signed_derivative_prices_are_supported():
-    assert ContractDiscoveryRequest(sec_type="IOPT", local_symbol="ABC123").local_symbol == "ABC123"
-    assert ContractDiscoveryRequest(sec_type="FOP", symbol="XYZ", expiry="202712", strike=-5).strike == -5
-    from app.models.trading import ContractDiscoveryResponse
-    assert "does not limit the upstream broker response" in ContractDiscoveryResponse(
-        results=[], returned_count=0, total_matches=0, truncated=False
-    ).notice
-
-
-async def test_discovery_rejects_changed_session_even_after_reconnect():
-    from app.core.errors import TradingValidationError
-
+async def test_discovery_rejects_results_after_reconnect():
     client = IBGatewayClient(Settings(env="test"))
     async def connected(): pass
     async def request(contract):
@@ -89,16 +62,38 @@ async def test_discovery_rejects_changed_session_even_after_reconnect():
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
 
 
-@pytest.mark.parametrize("timeout", [0, -1, float("inf"), 301])
-async def test_discovery_rejects_unbounded_timeout_before_connecting(timeout):
-    from unittest.mock import AsyncMock
-    from app.core.errors import TradingValidationError
+def test_discovery_rejects_unbounded_derivative_search():
+    with pytest.raises(ValidationError):
+        ContractDiscoveryRequest(sec_type="OPT", symbol="SPY")
+    with pytest.raises(ValidationError):
+        ContractDiscoveryRequest()
 
-    client = IBGatewayClient(Settings(env="test").model_copy(update={"ib_request_timeout_seconds": timeout}))
-    client.ensure_connected = AsyncMock()
-    with pytest.raises(TradingValidationError, match="finite timeout"):
-        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
-    client.ensure_connected.assert_not_awaited()
+
+@pytest.mark.parametrize('sec_type', ['IOPT', 'iopt'])
+@pytest.mark.parametrize('extra', [
+    {'expiry': '20271217'},
+    {'sec_id_type': 'ISIN', 'sec_id': 'DE000EXAMPLE'},
+    {'expiry': '20271217', 'sec_id_type': 'ISIN', 'sec_id': 'DE000EXAMPLE'},
+])
+def test_iopt_rejects_broad_lookups_even_with_expiry_or_security_id(sec_type, extra):
+    with pytest.raises(ValidationError, match='IOPT discovery requires'):
+        ContractDiscoveryRequest(sec_type=sec_type, symbol='XYZ', exchange='SMART', **extra)
+
+
+@pytest.mark.parametrize('identity', [
+    {'con_id': 123}, {'local_symbol': 'ABC123', 'sec_type': 'IOPT'},
+    {'local_symbol': 'ABC123', 'sec_type': 'iopt', 'sec_id_type': 'ISIN', 'sec_id': 'DE000EXAMPLE'},
+])
+def test_iopt_accepts_contract_or_local_symbol(identity):
+    query = ContractDiscoveryRequest(**identity)
+    assert query.con_id == 123 or query.local_symbol == 'ABC123'
+
+
+def test_other_derivative_discovery_still_accepts_expiry_and_notice_explains_limit():
+    from app.models.trading import ContractDiscoveryResponse
+    assert ContractDiscoveryRequest(sec_type='OPT', symbol='SPY', expiry='20271217').expiry == '20271217'
+    response = ContractDiscoveryResponse(results=[], returned_count=0, total_matches=0, truncated=False)
+    assert 'does not limit the upstream broker response' in response.notice
 
 
 async def test_discovery_redacts_broker_exception():
@@ -120,6 +115,19 @@ async def test_null_client_reports_discovery_unavailable():
     service = TradingService(Settings(_env_file=None, env="test"))
     with pytest.raises(TradingConnectionError, match="not available"):
         await service.discover_contracts(ContractDiscoveryRequest(con_id=123))
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), 301])
+async def test_discovery_rejects_unbounded_timeout_before_connecting(timeout):
+    from unittest.mock import AsyncMock
+    from app.core.errors import TradingValidationError
+
+    client = IBGatewayClient(Settings(env="test").model_copy(update={"ib_request_timeout_seconds": timeout}))
+    client.ensure_connected = AsyncMock()
+    with pytest.raises(TradingValidationError, match="finite timeout"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    client.ensure_connected.assert_not_awaited()
+
 
 @pytest.mark.parametrize('identity', [
     {'sec_type': 'IOPT', 'con_id': 123},

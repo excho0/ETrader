@@ -101,37 +101,41 @@ class Settings(BaseSettings):
     ib_tws_paper_port: int = 7497
     ib_tws_live_port: int = 7496
     ib_client_id: int = 11
+    ib_paper_account: str | None = None
     ib_read_only: bool = True
     ib_connect_timeout_seconds: float = 10.0
     ib_request_timeout_seconds: float = Field(default=30.0, gt=0, le=300, allow_inf_nan=False)
     ib_market_data_timeout_seconds: float = Field(default=4.0, gt=0, allow_inf_nan=False)
     pnl_max_active_subscriptions: int = Field(default=50, ge=1, le=500)
     ib_auto_reconnect: bool = True
-    ib_reconnect_interval_seconds: float = Field(default=10.0, gt=0)
-    ib_reconnect_backoff_max_seconds: float = Field(default=60.0, gt=0)
+    ib_reconnect_interval_seconds: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    ib_reconnect_backoff_max_seconds: float = Field(default=60.0, gt=0, allow_inf_nan=False)
 
     auto_connect_on_startup: bool = True
     allow_paper_orders: bool = False
     allow_live_orders: bool = False
-    max_order_quantity: float = Field(default=1000.0, gt=0)
-    risk_max_trade_notional: float = Field(default=25000.0, gt=0)
-    risk_max_position_notional: float = Field(default=50000.0, gt=0)
-    risk_max_symbol_concentration_pct: float = Field(default=5.0, gt=0, le=100)
-    risk_max_daily_new_exposure: float = Field(default=100000.0, gt=0)
+    enable_paper_margin_preview: bool = False
+    max_order_quantity: float = Field(default=1000.0, gt=0, allow_inf_nan=False)
+    risk_max_trade_notional: float = Field(default=25000.0, gt=0, allow_inf_nan=False)
+    risk_max_position_notional: float = Field(default=50000.0, gt=0, allow_inf_nan=False)
+    risk_max_symbol_concentration_pct: float = Field(default=5.0, gt=0, allow_inf_nan=False, le=100)
+    risk_max_daily_new_exposure: float = Field(default=100000.0, gt=0, allow_inf_nan=False)
     risk_max_open_orders_per_symbol: int = Field(default=4, ge=0)
     risk_block_delayed_market_orders: bool = True
+    risk_quote_max_age_seconds: float = Field(default=5.0, gt=0, le=60, allow_inf_nan=False)
+    risk_account_observation_max_age_seconds: float = Field(default=30.0, gt=0, le=300, allow_inf_nan=False)
     risk_allow_orders_without_quote: bool = False
-    risk_max_market_spread_bps: float = Field(default=50.0, gt=0)
+    risk_max_market_spread_bps: float = Field(default=50.0, gt=0, allow_inf_nan=False)
     risk_require_limit_for_wide_spread: bool = True
-    risk_wide_spread_bps: float = Field(default=10.0, gt=0)
-    risk_live_trade_notional: float = Field(default=10000.0, gt=0)
-    risk_live_position_notional: float = Field(default=25000.0, gt=0)
-    risk_live_symbol_concentration_pct: float = Field(default=2.5, gt=0, le=100)
-    risk_live_daily_new_exposure: float = Field(default=25000.0, gt=0)
+    risk_wide_spread_bps: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    risk_live_trade_notional: float = Field(default=10000.0, gt=0, allow_inf_nan=False)
+    risk_live_position_notional: float = Field(default=25000.0, gt=0, allow_inf_nan=False)
+    risk_live_symbol_concentration_pct: float = Field(default=2.5, gt=0, allow_inf_nan=False, le=100)
+    risk_live_daily_new_exposure: float = Field(default=25000.0, gt=0, allow_inf_nan=False)
     risk_live_max_open_orders_per_symbol: int = Field(default=2, ge=0)
     risk_live_require_approval: bool = True
-    risk_paper_approval_trade_notional: float = Field(default=15000.0, gt=0)
-    risk_live_approval_trade_notional: float = Field(default=5000.0, gt=0)
+    risk_paper_approval_trade_notional: float = Field(default=15000.0, gt=0, allow_inf_nan=False)
+    risk_live_approval_trade_notional: float = Field(default=5000.0, gt=0, allow_inf_nan=False)
     approval_ttl_seconds: int = Field(default=900, gt=0)
     data_dir: str = str((Path(__file__).resolve().parents[2] / "data/ib-bridge"))
     log_dir: str | None = None

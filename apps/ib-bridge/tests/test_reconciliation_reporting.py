@@ -1,0 +1,51 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from app.core.config import Settings
+from app.db import OrderLifecycleRecord, database, initialize_database
+from app.services.trading import TradingService
+
+
+@pytest.fixture
+def service(tmp_path):
+    initialize_database(str(tmp_path / 'reconcile.sqlite'))
+    result = TradingService(Settings(env='test'))
+    yield result
+    if not database.is_closed():
+        database.close()
+
+
+def set_broker(service, ids, positions=(), connected=True):
+    async def trades():
+        return [SimpleNamespace(order=SimpleNamespace(orderId=order_id)) for order_id in ids]
+    async def position_snapshot():
+        return list(positions)
+    service._client.open_trades = trades
+    service._client.positions = position_snapshot
+    service._client.is_connected = lambda: connected
+
+
+def test_observation_keeps_discrepancies_and_does_not_rewrite_history(service):
+    service._record_order_lifecycle(order_id='10', source_event_type='submission', payload={},
+                                    latest_status='Submitted', symbol='AAPL')
+    set_broker(service, [20])
+    before = list(OrderLifecycleRecord.select().dicts())
+    first = asyncio.run(service.reconcile_broker_state())
+    second = asyncio.run(service.reconcile_broker_state())
+    assert first.unknown_broker_order_ids == second.unknown_broker_order_ids == ['20']
+    assert first.stale_local_active_order_ids == second.stale_local_active_order_ids == ['10']
+    assert list(OrderLifecycleRecord.select().dicts()) == before
+    assert not first.healthy and not first.reconciliation_complete
+
+
+def test_matching_or_disconnected_snapshot_never_claims_complete(service):
+    set_broker(service, [], connected=False)
+    result = asyncio.run(service.reconcile_broker_state())
+    assert not result.connected and not result.healthy and not result.reconciliation_complete
+    assert 'incomplete' in result.summary[-1]
+    set_broker(service, [], connected=True)
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.connected and not result.healthy and not result.reconciliation_complete
+    assert not result.unknown_broker_order_ids and not result.stale_local_active_order_ids

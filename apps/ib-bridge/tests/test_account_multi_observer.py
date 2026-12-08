@@ -11,7 +11,7 @@ from app.services.account_multi_observer import MAX_ROWS, AccountMultiObserver
 class Client:
     def __init__(self, scenario="success"):
         self._settings = Settings(
-            env="test", ib_request_timeout_seconds=0.02
+            env="test", ib_request_timeout_seconds=0.02, ib_paper_account="DU123"
         )
         self._session_generation = 1
         self.connected_mode = "paper"
@@ -195,7 +195,7 @@ async def test_cancel_failure_poisoning_requires_reconnect():
     assert len((await observer.observe(account="DU123", ledger_only=True)).rows) == 2
 
 
-@pytest.mark.parametrize("account,mode", [(" U123", True), ("DU123", None)])
+@pytest.mark.parametrize("account,mode", [("DU999", True), (" U123", True), ("DU123", None)])
 async def test_invalid_scope_rejected_before_request(account, mode):
     client = Client()
     observer = AccountMultiObserver(client)
