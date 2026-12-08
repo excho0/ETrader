@@ -3,7 +3,8 @@ import hashlib
 import hmac
 import json
 
-from app.models.trading import OcaPairApprovalScope
+from app.models.trading import OcaPairApprovalScope, PositionExitOcaRequest
+from app.services.submission_journal import _identity
 
 
 def fingerprint(scope: OcaPairApprovalScope) -> str:
@@ -27,4 +28,14 @@ def validated_scope(raw: object) -> OcaPairApprovalScope:
             or not hmac.compare_digest(scope.fingerprint, fingerprint(scope))
             or scope.take_profit_price <= scope.stop_loss_price):
         raise ValueError('Invalid OCA approval scope')
+    if scope.scope_version == 2:
+        order = PositionExitOcaRequest(instrument_type=scope.instrument_type, symbol=scope.symbol,
+            quantity=scope.quantity, take_profit_price=scope.take_profit_price, stop_loss_price=scope.stop_loss_price,
+            exchange=scope.exchange, currency=scope.currency, primary_exchange=scope.primary_exchange,
+            time_in_force=scope.time_in_force, client_request_id=scope.client_request_id,
+            requester=scope.requester, request_source=scope.request_source, agent_id=scope.agent_id,
+            run_id=scope.run_id, strategy_id=scope.strategy_id)
+        _, complete_order_fingerprint = _identity('oca', order)
+        if not hmac.compare_digest(scope.order_fingerprint, complete_order_fingerprint):
+            raise ValueError('OCA approval scope and order fingerprint differ')
     return scope
