@@ -308,7 +308,8 @@ copies and revalidates supplied settings, including production requirements.
 the independently confirmed expected Paper account via `AUTH_AGENT_TOKEN` and
 `IB_PAPER_ACCOUNT` in the environment or the selected `--env-file`. The script
 requires a loopback MCP URL, checks that anonymous access is rejected, confirms
-the sole connected Paper account, and runs a small read-only contract search.
+the sole connected Paper account, and runs a small read-only contract search
+when the server offers that optional tool.
 It prints counts only, does not accept an execution token and never submits,
 cancels, replaces or flattens orders. The old `--no-execution` flag remains a
 no-op for compatibility; no execution mode exists. A successful smoke is not

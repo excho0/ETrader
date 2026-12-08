@@ -6,17 +6,20 @@ from scripts.mcp_smoke import REQUIRED_TOOLS, SmokeError, check_session, resolve
 
 
 class Session:
-    def __init__(self, *, mode='paper', account='DU123', connected=True):
+    def __init__(self, *, mode='paper', account='DU123', connected=True, optional=True):
         self.mode, self.account, self.connected = mode, account, connected
+        self.available = REQUIRED_TOOLS | ({'trading_contract_capabilities', 'trading_search_stock_symbols'} if optional else set())
         self.calls = []
     async def initialize(self): pass
     async def list_tools(self):
-        return SimpleNamespace(tools=[SimpleNamespace(name=name) for name in REQUIRED_TOOLS])
+        return SimpleNamespace(tools=[SimpleNamespace(name=name) for name in self.available])
     async def call_tool(self, name, arguments):
         self.calls.append((name, arguments))
         if name == 'trading_health_ready':
             data = {'target_mode':self.mode, 'connected_mode':self.mode, 'connected':self.connected,
                     'managed_accounts':[self.account]}
+        elif name == 'trading_supported_instrument_types':
+            data = {'supported_instrument_types':['stock', 'forex']}
         elif name == 'trading_contract_capabilities':
             data = {'products':[{'sec_type':'STK'}]}
         elif name == 'trading_search_stock_symbols':
@@ -31,7 +34,15 @@ async def test_smoke_calls_only_explicit_read_tools_after_account_check():
     session = Session()
     result = await check_session(session, 'DU123')
     assert result['orders_sent'] == 0 and result['paper_session_verified']
-    assert [name for name, _ in session.calls] == ['trading_health_ready', 'trading_contract_capabilities', 'trading_search_stock_symbols']
+    assert [name for name, _ in session.calls] == ['trading_health_ready', 'trading_supported_instrument_types', 'trading_contract_capabilities', 'trading_search_stock_symbols']
+
+
+@pytest.mark.asyncio
+async def test_smoke_supports_dev_without_optional_new_tools():
+    session = Session(optional=False)
+    result = await check_session(session, 'DU123')
+    assert result['instrument_type_count'] == 2 and result['capability_count'] == 0
+    assert [name for name, _ in session.calls] == ['trading_health_ready', 'trading_supported_instrument_types']
 
 
 @pytest.mark.asyncio

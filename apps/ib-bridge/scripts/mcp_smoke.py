@@ -16,7 +16,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 DEFAULT_URL = 'http://127.0.0.1:8040/mcp/'
 DEFAULT_ENV_PATH = Path(__file__).resolve().parents[1] / '.env'
-REQUIRED_TOOLS = {'trading_health_ready', 'trading_contract_capabilities', 'trading_search_stock_symbols'}
+REQUIRED_TOOLS = {'trading_health_ready', 'trading_supported_instrument_types'}
 
 
 class SmokeError(Exception):
@@ -73,15 +73,25 @@ async def check_session(session, expected_account: str) -> dict[str, object]:
     if (health.get('target_mode') != 'paper' or health.get('connected_mode') != 'paper'
             or health.get('connected') is not True or health.get('managed_accounts') != [expected_account]):
         raise SmokeError('The broker session does not match the expected sole Paper account')
-    capabilities = payload(await session.call_tool('trading_contract_capabilities', {}))
-    if not isinstance(capabilities.get('products'), list) or not capabilities['products']:
-        raise SmokeError('Contract capabilities were unavailable')
-    matches = payload(await session.call_tool('trading_search_stock_symbols',
-        {'query': {'pattern': 'IBKR', 'limit': 3}}))
-    if not isinstance(matches.get('matches'), list) or not matches['matches']:
-        raise SmokeError('Broker stock search returned no results')
+    supported = payload(await session.call_tool('trading_supported_instrument_types', {}))
+    if not isinstance(supported.get('supported_instrument_types'), list) or not supported['supported_instrument_types']:
+        raise SmokeError('Supported instrument types were unavailable')
+    capability_count = 0
+    search_count = 0
+    if 'trading_contract_capabilities' in available:
+        capabilities = payload(await session.call_tool('trading_contract_capabilities', {}))
+        if not isinstance(capabilities.get('products'), list) or not capabilities['products']:
+            raise SmokeError('Contract capabilities were unavailable')
+        capability_count = len(capabilities['products'])
+    if 'trading_search_stock_symbols' in available:
+        matches = payload(await session.call_tool('trading_search_stock_symbols',
+            {'query': {'pattern': 'IBKR', 'limit': 3}}))
+        if not isinstance(matches.get('matches'), list) or not matches['matches']:
+            raise SmokeError('Broker stock search returned no results')
+        search_count = len(matches['matches'])
     return {'status': 'passed', 'paper_session_verified': True,
-            'capability_count': len(capabilities['products']), 'search_match_count': len(matches['matches']),
+            'instrument_type_count': len(supported['supported_instrument_types']),
+            'capability_count': capability_count, 'search_match_count': search_count,
             'orders_sent': 0}
 
 
@@ -121,7 +131,8 @@ def main() -> int:
     except Exception:
         print('Smoke failed: MCP protocol or connection error', file=sys.stderr)
         return 1
-    print(f"Read-only Paper smoke passed: {result['capability_count']} capabilities, {result['search_match_count']} search results, no orders sent.")
+    print(f"Read-only Paper smoke passed: {result['instrument_type_count']} instrument types, "
+          f"{result['capability_count']} optional capabilities, {result['search_match_count']} optional search results, no orders sent.")
     return 0
 
 
