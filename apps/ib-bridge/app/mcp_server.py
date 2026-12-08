@@ -38,6 +38,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     ComboQuoteRequest,
@@ -155,6 +157,19 @@ async def combo_contract_quote(query: ComboQuoteRequest) -> ComboQuoteResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_combo_quote(query)
+
+
+@mcp.tool(
+    name="trading_generic_contract_history",
+    title="Historical bars for a broker contract",
+    description="Read historical bars for one uniquely resolved IBKR contract. Combination contracts are not supported by this path.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def generic_contract_history(query: GenericHistoryRequest) -> GenericHistoryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_history(query)
 
 
 @mcp.tool(name="trading_generic_portfolio", title="Observe broker portfolio contracts",
@@ -988,9 +1003,8 @@ async def multi_timeframe_bars(
     name="trading_level_map",
     title="Level Map",
     description=(
-        "Return factual market structure levels derived from raw bars, such as session high/low, "
-        "prior close, rolling highs/lows, and intraday VWAP. The tool stays descriptive and does "
-        "not classify patterns."
+        "Summarize returned historical bar ranges and prior bars. Session coverage, current "
+        "prices and session VWAP are not verified; the tool does not classify patterns."
     ),
     annotations=READ_ONLY,
     structured_output=True,

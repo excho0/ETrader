@@ -26,6 +26,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     ComboQuoteRequest,
@@ -149,6 +151,14 @@ async def combo_contract_quote(
 ) -> ComboQuoteResponse:
     return await trading_service.get_combo_quote(query)
 
+
+@router.post("/contracts/history", response_model=GenericHistoryResponse)
+async def generic_contract_history(
+    query: GenericHistoryRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> GenericHistoryResponse:
+    return await trading_service.get_generic_history(query)
 
 @router.get("/contracts/portfolio", response_model=GenericPortfolioResponse)
 async def generic_portfolio(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
