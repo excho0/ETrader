@@ -136,7 +136,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
         add("blocker", "target_not_explicit", "IB_TARGET_MODE must explicitly select paper or live.")
     return {"blocker_count": sum(item["severity"] == "blocker" for item in findings),
             "findings": findings,
-            "notice": "Configuration inspection only; it does not verify firewall rules, access from container networks, tokens, broker identity, order safety, or production readiness."}
+            "notice": "Configuration inspection only; it does not verify firewall rules, access from container networks, tokens, broker identity, broker-side read-only enforcement, order safety, or production readiness."}
 
 
 def _inspect(name: str) -> dict[str, Any]:

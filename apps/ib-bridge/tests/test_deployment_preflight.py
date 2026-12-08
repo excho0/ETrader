@@ -28,6 +28,7 @@ def test_safe_explicit_configuration_and_no_credential_leak():
     serialized = json.dumps(result)
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
     assert "does not verify" in result["notice"]
+    assert "broker-side read-only enforcement" in result["notice"]
 
 
 def test_wildcard_ipv4_ipv6_and_auth_bypasses_are_blockers():

@@ -262,7 +262,9 @@ inspected by this command and must be verified separately. Missing explicit
 security settings are reported as blockers, because image defaults can differ.
 This conservative check requires explicit `IB_READ_ONLY=true` and
 `ALLOW_PAPER_ORDERS=false`; enabling Paper submissions or omitting either setting
-is a blocker. It is intended for a read-only migration, not order authorization.
+is a blocker. `IB_READ_ONLY` is a bridge setting, not verification that TWS or
+Gateway enforces read-only access for this or other clients. Verify the broker
+setting separately. This check is for a read-only migration, not order authorization.
 Security-relevant environment names must appear once, in canonical uppercase:
 case variants or duplicate entries are blocked because application settings are
 case-insensitive and could resolve to a different value. Malformed environment
