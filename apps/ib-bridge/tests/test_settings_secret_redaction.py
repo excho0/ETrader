@@ -56,7 +56,7 @@ def test_model_level_validation_error_never_exposes_tokens(construct):
         {"api_port": "not-a-number"},
         {"ib_target_mode": "invalid-mode"},
         {"risk_max_trade_notional": -1},
-        {"risk_quote_max_age_seconds": float("inf")},
+        {"risk_max_symbol_concentration_pct": float("inf")},
         {"auth_agent_token": {"token": AGENT}},
     ],
 )
