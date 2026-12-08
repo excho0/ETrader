@@ -35,6 +35,8 @@ from app.models.trading import (
 
     ComboQuoteRequest,
     ComboQuoteResponse,
+    ComboHistoryRequest,
+    ComboHistoryResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     GenericHistoryRequest,
@@ -216,6 +218,12 @@ async def generic_open_orders(account: str | None = None, trading_service: Tradi
 @router.get("/contracts/capabilities", response_model=ContractCapabilitiesResponse)
 async def generic_contract_capabilities(_: object = Depends(require_http_scopes(READ_SCOPE))) -> ContractCapabilitiesResponse:
     return contract_capabilities()
+
+
+@router.post("/contracts/combo-history", response_model=ComboHistoryResponse)
+async def combo_contract_history(query: ComboHistoryRequest, trading_service: TradingService = Depends(get_trading_service),
+                                 _: object = Depends(require_http_scopes(READ_SCOPE))) -> ComboHistoryResponse:
+    return await trading_service.get_combo_history(query)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)

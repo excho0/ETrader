@@ -30,6 +30,7 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
             item.generic_quote = "unsupported"
             item.generic_history = "unsupported"
             item.explicit_combo_quote = "conditional"
+            item.explicit_combo_history = "conditional"
             item.notes.append("BAG IDs are shared; quote identity requires explicit legs.")
         result.append(item)
     return ContractCapabilitiesResponse(products=result)

@@ -270,6 +270,10 @@ an order without a broker-reported account is rejected as ambiguous.
 `trading_contract_capabilities` list implemented paths by security type.
 Conditional paths do not establish broker availability, permissions, complete
 data or readiness for execution. LIVE execution remains blocked.
+`POST /api/v1/trading/contracts/combo-history` and MCP
+`trading_combo_contract_history` request broker-derived historical bars for
+explicit combination legs. Availability depends on the broker and entitlements;
+the returned data mode is unknown and the data does not approve execution.
 
 Examples:
 

@@ -47,6 +47,8 @@ from app.models.trading import (
 
     ComboQuoteRequest,
     ComboQuoteResponse,
+    ComboHistoryRequest,
+    ComboHistoryResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     GenericHistoryRequest,
@@ -251,6 +253,15 @@ async def generic_open_orders(account: str | None = None) -> GenericOpenOrdersRe
 async def generic_contract_capabilities() -> ContractCapabilitiesResponse:
     require_mcp_scopes(READ_SCOPE)
     return contract_capabilities()
+
+
+@mcp.tool(name="trading_combo_contract_history", title="Read combination history",
+          description="Read broker-derived history for explicit combination legs; not execution approval.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def combo_contract_history(query: ComboHistoryRequest) -> ComboHistoryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_combo_history(query)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
