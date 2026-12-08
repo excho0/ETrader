@@ -967,6 +967,7 @@ class AccountRiskSnapshotResponse(BaseModel):
 class SymbolExposureResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    notice: str = "Only locally visible positions and orders are observed; completeness and freshness are not established."
     con_id: int | None = None
     exchange: str
     currency: str

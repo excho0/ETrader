@@ -535,7 +535,7 @@ async def test_forex_pair_sizing_uses_pair_quote_currency() -> None:
 async def test_offsetting_orders_remain_visible_and_count_each_order() -> None:
     service = TradingService(Settings(env="test"))
     contract = SimpleNamespace(conId=123, symbol="AAPL", currency="USD")
-    trades = [SimpleNamespace(contract=contract, order=SimpleNamespace(action=side, totalQuantity=10),
+    trades = [SimpleNamespace(contract=contract, order=SimpleNamespace(account="DU123", action=side, totalQuantity=10),
                               orderStatus=SimpleNamespace(remaining=remaining))
               for side, remaining in [("BUY", 5), ("BUY", 5), ("SELL", 10)]]
 
