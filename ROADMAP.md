@@ -25,16 +25,17 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest release evidence: [#481](https://github.com/excho0/ETrader/pull/481) merged
-as `26984768df2fb500545fe96854e2f8abf7302f39`; the tested bridge image was
-published as `sha256:772f46fc56e561582cb34b00ec6c1e997008beded1526f621c037ef8f689ace4`,
-and its OCI source-revision label was checked against the merge SHA. The label is
-self-reported metadata; the digest identifies the immutable artifact. The
-read-only preflight against the running bridge and broker reported 14 blockers,
-including wildcard port bindings, unsafe or missing authentication and execution
-settings, and missing image revision metadata. No service was changed or
-restarted. These checks do not establish firewall reachability, account identity,
-broker-side read-only enforcement, complete reconciliation or LIVE readiness.
+Latest release evidence: [#483](https://github.com/excho0/ETrader/pull/483) merged
+as `4127274048fbbf4c51bf9791ed56f6a10b4eced1`; CI published the bridge image
+digest `sha256:fe6fce199ed96aedae8aaf887e5dddefbbb6f5bbb0dbedd4eaade2bffe4a2cd3`,
+and the image's OCI source-revision label was checked against the merge SHA. The
+label is self-reported metadata; the digest identifies the immutable artifact.
+A read-only preflight using the current `dev` checker reports 12 blockers for
+the running bridge, including an exposed port, unsafe or missing authentication
+and execution settings, missing image revision metadata and an uninspected
+external broker. No service was changed or restarted. These checks do not
+establish firewall reachability, account identity, broker-side read-only
+enforcement, complete reconciliation or LIVE readiness.
 
 Automatic deletion of merged source branches is **disabled**: an observed GitHub
 retargeting behavior and the race between a dependency check and deletion can
@@ -104,7 +105,7 @@ that it is running in production.
 - **Repository foundation is in `dev`:** protected `dev`, required CI, dependency
   and image SBOMs, tested image publication, issue enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `26984768df2fb500545fe96854e2f8abf7302f39` passed
+  drift checks. `dev` commit `4127274048fbbf4c51bf9791ed56f6a10b4eced1` passed
   CI and published the immutable image digest above.
 - **Risk and account readiness remain gated:** account values and account-wide
   FX exposure are not independently verified by the connected runtime; the
@@ -112,11 +113,14 @@ that it is running in production.
   unverified. Track valuation and FX evidence in [#311](https://github.com/excho0/ETrader/issues/311)
   and [#314](https://github.com/excho0/ETrader/issues/314), with durable risk
   and reconciliation work under [#8](https://github.com/excho0/ETrader/issues/8).
-- **Contract support is capability-specific:** `dev` includes discovery and
-  generic observation paths for supported contract types, but broker
-  entitlements and product-specific order/risk behavior still need validation.
-  See [#18](https://github.com/excho0/ETrader/issues/18),
-  [#22](https://github.com/excho0/ETrader/issues/22), and
+- **Contract support is capability-specific:** `dev` inventories 18 `ib_async`
+  contract types and has guarded generic discovery/observation fallbacks, but
+  broker entitlements and product-specific order/risk behavior still need
+  validation. The currently connected MCP catalog exposes only the stock/forex
+  instrument wrappers; the `dev` discovery, generic observation and capability
+  matrix tools are not yet present in that runtime. See the runtime/source audit
+  in [#18](https://github.com/excho0/ETrader/issues/18), plus
+  [#22](https://github.com/excho0/ETrader/issues/22) and
   [#177](https://github.com/excho0/ETrader/issues/177).
 - **Execution observation:** [#458](https://github.com/excho0/ETrader/pull/458)
   is the only open PR directly targeting `dev`; it remains a draft pending
@@ -124,6 +128,6 @@ that it is running in production.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The running
   bridge is still on Paper with runtime/schema drift from `dev`; the latest
-  preflight reports 14 blockers. A coordinated deployment, credential
-  migration, protected off-host backup, account
+  preflight against the current `dev` checker reports 12 blockers. A coordinated
+  deployment, credential migration, protected off-host backup, account
   verification, and operational rehearsal remain before any LIVE order path.
