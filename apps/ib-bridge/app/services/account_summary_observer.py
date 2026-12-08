@@ -26,14 +26,39 @@ class AccountSummaryObserver:
         self.owned = {}
         self.original = self.ib.wrapper.accountSummary
         self.original_end = self.ib.wrapper.accountSummaryEnd
+        self.decoder = self.ib.client.decoder
+        self.original_decoder = self.decoder.handlers[63]
+        self.decoder.handlers[63] = self._decode_summary
         self.ib.wrapper.accountSummary = self._on_summary
         self.ib.wrapper.accountSummaryEnd = self._on_end
         self.poisoned_generation = None
 
     def _hooks_intact(self):
         return (self.client.ib is self.ib
+                and self.ib.client.decoder is self.decoder
+                and self.decoder.handlers.get(63) == self._decode_summary
                 and self.ib.wrapper.accountSummary == self._on_summary
                 and self.ib.wrapper.accountSummaryEnd == self._on_end)
+
+    def _decode_summary(self, fields):
+        # ib_async's decoder normally catches malformed callback arguments and
+        # continues to the end marker. Reject owned incomplete rows; if the
+        # request ID cannot be decoded, conservatively invalidate active reads.
+        try:
+            req_id = int(fields[2])
+        except (IndexError, TypeError, ValueError, OverflowError):
+            for state in self.owned.values():
+                if state is not None and not state['ended']:
+                    state['invalid'] = True
+            return
+        if req_id in self.owned:
+            state = self.owned[req_id]
+            if state is None or state['ended']:
+                return
+            if len(fields) < 7 or any(not isinstance(field, str) for field in fields[2:7]):
+                state['invalid'] = True
+                return
+        self.original_decoder(fields)
 
     def _on_summary(self, req_id, account, tag, value, currency):
         # Keep owned IDs for this client lifetime so late callbacks cannot
