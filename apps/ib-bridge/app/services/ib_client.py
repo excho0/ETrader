@@ -1204,14 +1204,14 @@ class IBGatewayClient:
         try:
             ticker = self._ib.reqMktData(contract, "", False, False)
         except Exception:
-            self._logger.exception(
+            self._logger.warning(
                 "reqMktData failed symbol=%s exchange=%s primary_exchange=%s market_data_type=%s",
                 symbol,
                 exchange,
                 primary_exchange,
                 market_data_type,
             )
-            raise
+            raise TradingConnectionError("Broker market data request failed") from None
         ticker.marketDataType = market_data_type
         req_id = self._ib.wrapper.ticker2ReqId.get("mktData", {}).get(ticker)
         captured_errors: list[tuple[int, str]] = []
@@ -1316,7 +1316,7 @@ class IBGatewayClient:
             try:
                 self._ib.cancelMktData(contract)
             except Exception:
-                self._logger.exception(
+                self._logger.warning(
                     "cancelMktData failed symbol=%s exchange=%s primary_exchange=%s req_id=%s",
                     symbol,
                     exchange,

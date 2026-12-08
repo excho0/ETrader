@@ -383,3 +383,42 @@ async def test_retry_never_exposes_raw_text_even_if_a_ticker_is_supplied():
     with pytest.raises(ValueError, match='Market data error 354') as error:
         await client.request_delayed_market_data_with_retry(Contract(symbol='ABC'), symbol='ABC')
     assert secret not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_subscription_exception_is_sanitized(caplog):
+    import logging
+    from eventkit import Event
+    from ib_async import Contract
+    from app.core.errors import TradingConnectionError
+
+    secret = 'PRIVATE_SUBSCRIPTION_CANARY'
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    def subscribe(*args): raise RuntimeError(secret)
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(errorEvent=Event(), wrapper=SimpleNamespace(tickers={}, ticker2ReqId={}),
+        reqMarketDataType=lambda _: None, reqMktData=subscribe)
+    with caplog.at_level(logging.WARNING), pytest.raises(TradingConnectionError) as error:
+        await client.request_market_data(Contract(conId=10), market_data_type=1)
+    assert secret not in str(error.value) and secret not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_unsubscribe_exception_is_not_logged(caplog):
+    import logging
+    from eventkit import Event
+    from ib_async import Contract, Ticker
+
+    secret = 'PRIVATE_UNSUBSCRIPTION_CANARY'
+    client = IBGatewayClient(Settings(env='test', ib_market_data_timeout_seconds=0.01))
+    contract = Contract(conId=10)
+    ticker = Ticker(contract=contract)
+    async def connected(): pass
+    def cancel(*args): raise RuntimeError(secret)
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(errorEvent=Event(), wrapper=SimpleNamespace(tickers={}, ticker2ReqId={'mktData': {ticker: 1}}),
+        reqMarketDataType=lambda _: None, reqMktData=lambda *_: ticker, cancelMktData=cancel)
+    with caplog.at_level(logging.WARNING):
+        await client.request_market_data(contract, market_data_type=3)
+    assert secret not in caplog.text
