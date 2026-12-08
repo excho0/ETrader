@@ -172,7 +172,11 @@ def hold(operation: str):
                     row = database.execute_sql('SELECT phase FROM execution_guard WHERE slot = 1 AND token = ?', (token,)).fetchone()
                     if row is None or row[0] not in {'pre_effect', 'effect_possible'}:
                         raise TradingValidationError('Execution guard phase is invalid')
-                    if not failed or row[0] == 'pre_effect':
+                    unresolved = database.execute_sql(
+                        "SELECT EXISTS(SELECT 1 FROM submission_intent WHERE state NOT IN ('completed', 'not_sent'))"
+                    ).fetchone()[0]
+                    # A normal return is not evidence that a pending broker effect resolved.
+                    if row[0] == 'pre_effect' or (not failed and not unresolved):
                         cursor = database.execute_sql('DELETE FROM execution_guard WHERE slot = 1 AND token = ?', (token,))
                         if cursor.rowcount != 1:
                             raise TradingValidationError('Durable execution guard ownership was lost')
