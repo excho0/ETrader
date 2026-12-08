@@ -1,5 +1,10 @@
 # IB Bridge
 
+The dependency constraints intentionally retain ib_async 2.x and MCP 1.x.
+ib_async 3.x changes broker data types and requires TWS/IB Gateway 10.51 or
+later; do not upgrade major versions without the migration and paper-broker
+verification tracked in issue #208. The current lock update is tracked in #204.
+
 Async-safe IB bridge and MCP layer for ETrader.
 
 This service sits between AI agents and Interactive Brokers API backends. It is responsible for:
