@@ -11,7 +11,7 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends curl libstdc++6 && \
     rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir uv
+RUN pip install --no-cache-dir uv==0.11.22
 
 COPY . /app
 RUN rm -rf /app/.venv /app/.pytest_cache /app/.ruff_cache /app/.mypy_cache && \

@@ -1,0 +1,33 @@
+from app.services.products.capabilities import contract_capabilities
+
+
+def test_matrix_reflects_current_paths_and_blocks_execution():
+    response = contract_capabilities()
+    rows = {item.sec_type: item for item in response.products}
+    assert len(rows) == len(response.products)
+    assert {'STK', 'CASH', 'OPT', 'FUT', 'FOP', 'BOND', 'BAG', 'CONTFUT'} <= rows.keys()
+    assert all(row.paper_execution == row.live_execution == 'blocked' for row in rows.values())
+    assert all(row.paper_margin_preview == 'unsupported' for row in rows.values())
+    assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'unsupported'
+    assert rows['OPT'].option_greeks == 'conditional'
+    assert rows['BAG'].explicit_combo_quote == 'conditional'
+    assert rows['BAG'].generic_quote == rows['BAG'].generic_history == rows['BAG'].generic_position_pnl == 'unsupported'
+    assert rows['BAG'].explicit_combo_history == 'conditional'
+    assert rows['CONTFUT'].generic_quote == rows['CONTFUT'].generic_position_pnl == 'unsupported'
+    assert 'not verified broker' in response.notice and 'running deployment may differ' in response.notice
+
+
+def test_capability_endpoint_requires_read_access():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.routes.trading import router
+    from app.core.config import Settings, get_settings
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, env='test', auth_enabled=True,
+                                                               auth_agent_token='read-only-test-token')
+    with TestClient(app) as http:
+        assert http.get('/trading/contracts/capabilities').status_code == 401
+        response = http.get('/trading/contracts/capabilities', headers={'Authorization': 'Bearer read-only-test-token'})
+    assert response.status_code == 200 and response.json()['products']

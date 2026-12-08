@@ -1,0 +1,162 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    result = DailyExposureLedger(str(tmp_path / "exposure.sqlite"), broker_mode='paper')
+    result.configure("DU1", "USD", "America/New_York")
+    return result
+
+
+def test_partial_fills_are_conservative_and_survive_restart(ledger):
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.reserve("DU1", "request-1", "100.00", "200", now)
+    ledger.record_fill("DU1", "exec-1", "request-1", "40", now)
+    ledger.record_fill("DU1", "exec-1", "request-1", "40", now)
+    snapshot = DailyExposureLedger(ledger.path, broker_mode='paper').snapshot("DU1", now)
+    assert snapshot["reserved_micros"] == 100_000_000
+    assert snapshot["filled_micros"] == 40_000_000
+    assert snapshot["reconciled"] is False and snapshot["authorizes_execution"] is False and snapshot["authorizes_live_execution"] is False
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "request-2", "61", "200", now)
+    ledger.confirm_terminal("DU1", "request-1", "cancelled", now)
+    # Cancellation alone does not prove all fills have arrived.
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "request-2", "160", "200", now)
+    assert ledger.snapshot("DU1", now)["filled_micros"] == 40_000_000
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "request-1", "100", "200", now)
+
+
+def test_atomic_reservations_across_process_style_connections(ledger):
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    def reserve(i):
+        try:
+            DailyExposureLedger(ledger.path, broker_mode='paper').reserve("DU1", f"request-{i}", "30", "100", now)
+            return True
+        except LedgerError:
+            return False
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        results = list(pool.map(reserve, range(10)))
+    assert sum(results) == 3
+    assert ledger.snapshot("DU1", now)["reserved_micros"] == 90_000_000
+
+
+def test_account_and_execution_id_are_scoped_and_corrections_fail_closed(ledger):
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.configure("DU2", "ILS", "Asia/Jerusalem")
+    ledger.record_fill("DU1", "external-exec", None, "100", now)
+    ledger.record_fill("DU2", "external-exec", None, "20", now)
+    assert ledger.snapshot("DU2", now)["filled_micros"] == 20_000_000
+    with pytest.raises(LedgerError):
+        ledger.record_fill("DU1", "external-exec", None, "101", now)
+    with pytest.raises(LedgerError):
+        ledger.configure("DU1", "ILS", "America/New_York")
+
+
+def test_trading_day_rollover_retains_open_reservations(ledger):
+    before = datetime(2026, 12, 8, 4, 59, tzinfo=UTC)
+    after = before + timedelta(minutes=2)
+    ledger.reserve("DU1", "overnight", "80", "100", before)
+    ledger.record_fill("DU1", "yesterday", "overnight", "10", before)
+    assert ledger.snapshot("DU1", before)["trading_day"] == "2026-12-07"
+    next_day = ledger.snapshot("DU1", after)
+    assert next_day["trading_day"] == "2026-12-08"
+    assert next_day["reserved_micros"] == 80_000_000 and next_day["filled_micros"] == 0
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "next-day", "21", "100", after)
+
+
+@pytest.mark.parametrize("amount", ["0", "-1", "NaN", "Infinity", "0.0000001", "not-a-number",
+                                      "0.0000009999999999999999999999999999999", "1e1000000"])
+def test_invalid_amount_is_rejected(ledger, amount):
+    with pytest.raises(LedgerError):
+        ledger.reserve("DU1", "bad", amount, "100", datetime.now(UTC))
+
+
+def test_invalid_or_conflicting_terminal_updates_rejected(ledger):
+    now = datetime.now(UTC)
+    ledger.reserve("DU1", "r", "10", "100", now)
+    with pytest.raises(LedgerError):
+        ledger.confirm_terminal("DU1", "r", "pending_cancel", now)
+    ledger.confirm_terminal("DU1", "r", "filled", now)
+    with pytest.raises(LedgerError):
+        ledger.confirm_terminal("DU1", "r", "cancelled", now)
+    with pytest.raises(LedgerError):
+        ledger.snapshot("DU1", datetime.now())
+
+
+def test_batch_replay_is_idempotent_and_scoped_to_account(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    batch = [ExposureFill('broker-a.01', None, '12', now), ExposureFill('broker-b.01', 'r1', '8', now)]
+    ledger.record_fills('DU1', batch)
+    DailyExposureLedger(ledger.path, broker_mode='paper').record_fills('DU1', batch)
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 20_000_000
+    ledger.configure('DU2', 'USD', 'America/New_York')
+    ledger.record_fills('DU2', [ExposureFill('broker-a.02', None, '7', now)])
+    assert ledger.snapshot('DU2', now)['filled_micros'] == 7_000_000
+
+
+def test_conflicting_batch_rolls_back_all_earlier_rows(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.record_fill('DU1', 'old.01', None, '10', now)
+    with pytest.raises(LedgerError, match='corrections'):
+        ledger.record_fills('DU1', [ExposureFill('new.01', None, '5', now), ExposureFill('old.02', None, '11', now)])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 10_000_000
+    with pytest.raises(LedgerError, match='different details'):
+        ledger.record_fills('DU1', [ExposureFill('new.01', None, '5', now), ExposureFill('old.01', None, '11', now)])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 10_000_000
+
+
+def test_corrections_in_same_batch_and_single_fill_fail_closed(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    with pytest.raises(LedgerError, match='corrections'):
+        ledger.record_fills('DU1', [ExposureFill('a.01', None, '4', now), ExposureFill('a.02', None, '6', now)])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 0
+    ledger.record_fill('DU1', 'a.01', None, '4', now)
+    with pytest.raises(LedgerError, match='corrections'):
+        ledger.record_fill('DU1', 'a.02', None, '6', now)
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 4_000_000
+
+
+def test_bad_timestamp_and_invalid_batch_leave_no_partial_records(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    with pytest.raises(LedgerError, match='timezone-aware'):
+        ledger.record_fills('DU1', [ExposureFill('good.01', None, '4', now), ExposureFill('bad.01', None, '2', datetime(2026, 12, 7))])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 0
+    with pytest.raises(LedgerError, match='bounded list'):
+        ledger.record_fills('DU1', [ExposureFill('a', None, '1', now)] * 2001)
+
+
+def test_concurrent_duplicate_batches_are_recorded_once(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    batch = [ExposureFill('a.01', None, '4', now), ExposureFill('b.01', None, '6', now)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: DailyExposureLedger(ledger.path, broker_mode='paper').record_fills('DU1', batch), range(4)))
+    result = ledger.snapshot('DU1', now)
+    assert result['filled_micros'] == 10_000_000
+    assert result['reconciled'] is False and result['authorizes_live_execution'] is False
+
+
+def test_legacy_conflicting_corrections_block_further_ingestion(ledger):
+    import sqlite3
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.record_fill('DU1', 'legacy.01', None, '4', now)
+    with sqlite3.connect(ledger.path) as db:
+        db.execute('INSERT INTO exposure_fill VALUES (?, ?, ?, ?, ?, ?)',
+                   ('DU1', 'legacy.02', None, '2026-12-07', 6_000_000, now.isoformat()))
+    with pytest.raises(LedgerError, match='corrections'):
+        ledger.record_fills('DU1', [ExposureFill('other.01', None, '3', now)])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 10_000_000
+    assert ledger.snapshot('DU1', now)['reconciled'] is False

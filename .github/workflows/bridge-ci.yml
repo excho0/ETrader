@@ -14,8 +14,8 @@ jobs:
       run:
         working-directory: apps/ib-bridge
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
       - name: Install uv
@@ -28,5 +28,32 @@ jobs:
         run: uv run python -m pytest -q
       - name: Test repository automation
         run: uv run python -m pytest -q ../../.github/tests
+      - name: Audit locked production dependencies
+        run: |
+          uv export --locked --no-dev --no-hashes --no-emit-project --format requirements-txt --output-file "$RUNNER_TEMP/etrader-requirements.txt" > /dev/null
+          uv run --locked pip-audit --disable-pip --no-deps --progress-spinner off -r "$RUNNER_TEMP/etrader-requirements.txt"
       - name: Build container
         run: docker build -t etrader-bridge-ci .
+      - name: Smoke test isolated container
+        run: |
+          docker run --rm --network none \
+            -e ENV=test -e AUTH_ENABLED=true \
+            -e AUTH_AGENT_TOKEN=synthetic-agent-token-0123456789 \
+            -e AUTH_EXECUTE_TOKEN=synthetic-execute-token-0123456789 \
+            -e MCP_HTTP_LOCALHOST_AUTH_BYPASS=false -e MCP_STDIO_AUTH_BYPASS=false \
+            -e AUTO_CONNECT_ON_STARTUP=false -e IB_AUTO_RECONNECT=false \
+            -e IB_TARGET_MODE=paper -e IB_READ_ONLY=true \
+            -e ALLOW_PAPER_ORDERS=false -e ALLOW_LIVE_ORDERS=false \
+            etrader-bridge-ci python -m scripts.container_release_smoke
+      - name: Package the tested image for publication
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: python scripts/image_artifact.py create --directory "$RUNNER_TEMP/etrader-tested-image" --commit "$GITHUB_SHA" --image etrader-bridge-ci:latest
+      - name: Upload tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: etrader-tested-image
+          path: ${{ runner.temp }}/etrader-tested-image/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
