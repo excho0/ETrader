@@ -688,9 +688,12 @@ class IBGatewayClient:
                                 shortSaleSlot=leg.short_sale_slot, designatedLocation=leg.designated_location,
                                 exemptCode=leg.exempt_code) for leg in query.combo_legs],
         )
-        details = list(await asyncio.wait_for(
-            self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
-        ))
+        try:
+            details = list(await asyncio.wait_for(
+                self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
+            ))
+        except Exception:
+            raise TradingConnectionError("Broker contract discovery failed or timed out") from None
         if not self.is_connected() or self._session_generation != generation:
             raise TradingValidationError("Broker session changed during contract discovery")
         return details
