@@ -1920,7 +1920,7 @@ async def cancel_all_open_orders() -> CancelAllOrdersResponse:
 @mcp.tool(
     name="trading_flatten_all_positions",
     title="Flatten All Positions",
-    description="Submit price-controlled close orders for every current non-zero position. Use only as an emergency flattening action.",
+    description="Request price-controlled close orders for visible non-zero positions. Orders can remain unfilled; inspect the broker after success or failure, including for partial submissions.",
     annotations=EXECUTION,
     structured_output=True,
     meta={"category": "execution", "risk_tier": "high", "side_effects": "submits_multiple_broker_close_orders"},

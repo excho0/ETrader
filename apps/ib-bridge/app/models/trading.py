@@ -1153,7 +1153,7 @@ class OrderCancellationResponse(BaseModel):
 
 
 class CancelAllOrdersResponse(BaseModel):
-    canceled_order_ids: list[str]
+    requested_order_ids: list[str]
     count: int
     notice: str = ("IDs are cancellation requests, not confirmed cancellations; "
                    "check broker state, including after errors or disconnects.")
