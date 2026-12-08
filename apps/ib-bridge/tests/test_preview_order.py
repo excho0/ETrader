@@ -268,7 +268,10 @@ async def test_account_risk_uses_currency_from_broker_net_liquidation() -> None:
     async def empty():
         return []
 
+    from datetime import UTC, datetime
+    async def observe(*, account): return await summary(), datetime.now(UTC)
     service._client.account_summary = summary
+    service._client.observe_account_summary = observe
     service._client.positions = empty
     service._client.open_trades = empty
     async def accounts(): return ['DU123']

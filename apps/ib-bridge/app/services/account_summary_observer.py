@@ -13,7 +13,7 @@ from app.core.errors import TradingConnectionError, TradingValidationError
 
 MAX_ROWS = 2048
 MAX_OWNED_REQUESTS = 4096
-TAGS = 'NetLiquidation,GrossPositionValue,BuyingPower,AvailableFunds,TotalCashValue'
+TAGS = 'NetLiquidation,GrossPositionValue,BuyingPower,AvailableFunds,TotalCashValue,Cushion'
 
 
 class AccountSummaryObserver:

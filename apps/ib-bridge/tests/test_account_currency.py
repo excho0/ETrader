@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +17,8 @@ async def risk_snapshot(rows):
     async def summary(): return rows
     async def empty(): return []
     async def accounts(): return sorted({item.account for item in rows if item.account != 'All'})
-    service._client = SimpleNamespace(account_summary=summary, positions=empty, open_trades=empty, connected_mode='paper',
+    async def observe(*, account): return await summary(), datetime.now(UTC)
+    service._client = SimpleNamespace(account_summary=summary, observe_account_summary=observe, positions=empty, open_trades=empty, connected_mode='paper',
                                       managed_accounts=accounts, _session_generation=1, is_connected=lambda: True)
     return await service.get_account_risk_snapshot()
 
@@ -80,7 +82,8 @@ async def test_risk_counts_are_account_scoped_and_missing_identity_is_unknown():
     orders = [SimpleNamespace(order=SimpleNamespace(account='DU123')), SimpleNamespace(order=SimpleNamespace(account=''))]
     async def trades(): return orders
     async def accounts(): return ['DU123']
-    service._client = SimpleNamespace(account_summary=summary, positions=positions, open_trades=trades,
+    async def observe(*, account): return await summary(), datetime.now(UTC)
+    service._client = SimpleNamespace(account_summary=summary, observe_account_summary=observe, positions=positions, open_trades=trades,
         connected_mode='paper', managed_accounts=accounts, _session_generation=1, is_connected=lambda: True)
     result = await service.get_account_risk_snapshot()
     assert result.position_count == 1 and result.open_order_count is None
@@ -104,7 +107,8 @@ async def test_risk_snapshot_rejects_session_changes(method, change):
             client.connected = False
         return [row('NetLiquidation', 1000, 'USD')]
     async def empty(): return []
-    client.managed_accounts, client.account_summary = accounts, summary
+    async def observe(*, account): return await summary(), datetime.now(UTC)
+    client.managed_accounts, client.account_summary, client.observe_account_summary = accounts, summary, observe
     client.positions = client.portfolio = client.open_trades = empty
     client.is_connected = lambda: client.connected
     service._client = client
@@ -131,3 +135,44 @@ async def test_percent_sizing_rejects_foreign_only_buying_power():
 async def test_gross_position_value_must_be_a_nonnegative_finite_magnitude(value, expected):
     result = await risk_snapshot([row('NetLiquidation', 1000, 'USD'), row('GrossPositionValue', value, 'USD')])
     assert result.gross_position_value == expected
+
+
+async def test_account_risk_uses_correlated_rows_never_the_conflicting_cache():
+    service = TradingService(Settings(env='test'))
+    timestamp = datetime.now(UTC)
+    async def accounts(): return ['DU123']
+    async def observe(*, account):
+        assert account == 'DU123'
+        return [row('NetLiquidation', 1000, 'USD'), row('GrossPositionValue', 100, 'USD')], timestamp
+    async def stale_cache():
+        pytest.fail('Cached account summary must not be used')
+    async def empty(): return []
+    service._client = SimpleNamespace(managed_accounts=accounts, observe_account_summary=observe,
+        account_summary=stale_cache, positions=empty, open_trades=empty, connected_mode='paper',
+        _session_generation=1, is_connected=lambda: True)
+    result = await service.get_account_risk_snapshot()
+    assert result.net_liquidation == 1000 and result.gross_position_value == 100
+    assert result.summary_source == 'request_scoped' and result.summary_observed_at == timestamp
+    assert result.broker_value_freshness_verified is False
+
+
+async def test_failed_correlated_observation_does_not_fall_back_to_cache():
+    from app.core.errors import TradingConnectionError
+    service = TradingService(Settings(env='test'))
+    async def accounts(): return ['DU123']
+    async def observe(*, account): raise TradingConnectionError('snapshot failed')
+    async def stale_cache(): pytest.fail('Cached account summary must not be used')
+    service._client = SimpleNamespace(managed_accounts=accounts, observe_account_summary=observe,
+        account_summary=stale_cache, _session_generation=1, is_connected=lambda: True)
+    with pytest.raises(TradingConnectionError, match='snapshot failed'):
+        await service.get_account_risk_snapshot()
+
+
+async def test_single_account_risk_rejects_naive_observation_timestamp():
+    service = TradingService(Settings(env='test'))
+    async def accounts(): return ['DU123']
+    async def observe(*, account): return [], datetime(2026, 1, 1)
+    service._client = SimpleNamespace(managed_accounts=accounts, observe_account_summary=observe,
+        _session_generation=1, is_connected=lambda: True)
+    with pytest.raises(TradingValidationError, match='observation time'):
+        await service.get_account_risk_snapshot()
