@@ -29,6 +29,7 @@ async def setup_client(handler):
     async def connected(): pass
     async def historical(contract, **kwargs): return await handler(event, len(modes))
     client.ensure_connected = connected
+    client.is_connected = lambda: True
     client._ib = SimpleNamespace(errorEvent=event, reqMarketDataType=modes.append, reqHistoricalDataAsync=historical)
     return client, modes, event
 
@@ -90,3 +91,18 @@ async def test_historical_ip_conflict_remains_actionable_without_logging_payload
             await request(client)
     assert secret not in str(error.value)
     assert secret not in caplog.text
+
+
+async def test_replaced_broker_never_leaks_listener_or_retries_on_new_client():
+    from app.core.errors import TradingValidationError
+    calls = []
+    client, modes, event = await setup_client(lambda *_: None)
+    old_broker = client.ib
+    async def historical(_contract, **_kwargs):
+        calls.append(True)
+        client._ib = SimpleNamespace()
+        return Bars(1, ['bar'])
+    old_broker.reqHistoricalDataAsync = historical
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await request(client)
+    assert calls == [True] and modes == [1] and not event.handlers

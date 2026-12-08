@@ -705,3 +705,10 @@ and define retention separately before production rollout.
 The [experimental daily exposure ledger](docs/daily-exposure-ledger.md) is an
 internal, unreconciled storage prototype; it is not connected to order
 submission and cannot authorize trades. LIVE execution remains blocked.
+
+`POST /api/v1/trading/contracts/combo-history` and MCP
+`trading_combo_contract_history` request broker-derived history for explicit,
+ordered combination legs. Results depend on contract qualification, venue,
+entitlements and broker retention; data mode is unknown, and response limits do
+not cap the upstream broker response. This is not combination execution support
+or order approval.

@@ -719,16 +719,6 @@ class HistoricalBarResponse(BaseModel):
     bar_count: int | None = None
 
 
-class GenericHistoryRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    contract: ContractDiscoveryRequest
-    timeframe: str = Field(default="1 day", min_length=1, max_length=32)
-    duration: str = Field(default="1 M", min_length=1, max_length=32)
-    what_to_show: str = Field(default="TRADES", min_length=1, max_length=32)
-    use_rth: bool = True
-    max_bars: int = Field(default=500, ge=1, le=5000)
-
-
 class ComboHistoryRequest(ComboQuoteRequest):
     timeframe: str = Field(default="1 day", min_length=1, max_length=32)
     duration: str = Field(default="1 M", min_length=1, max_length=32)
@@ -751,7 +741,17 @@ class ComboHistoryResponse(BaseModel):
     bars: list[HistoricalBarResponse]
     data_mode: str = "unknown"
     notice: str = ("IBKR historical combo data is derived from leg data, not a separate traded combo history. "
-                   "Availability depends on contract, venue, entitlements and broker retention; not execution approval.")
+                   "Availability depends on contract, venue, entitlements and broker retention; response limits do not cap upstream data; not execution approval.")
+
+
+class GenericHistoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    contract: ContractDiscoveryRequest
+    timeframe: str = Field(default="1 day", min_length=1, max_length=32)
+    duration: str = Field(default="1 M", min_length=1, max_length=32)
+    what_to_show: str = Field(default="TRADES", min_length=1, max_length=32)
+    use_rth: bool = True
+    max_bars: int = Field(default=500, ge=1, le=5000)
 
 
 class ComboLegHistoryItem(BaseModel):

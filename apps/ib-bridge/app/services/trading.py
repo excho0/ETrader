@@ -273,6 +273,9 @@ class _NullIBGatewayClient:
     async def market_rule(self, market_rule_id: int):
         raise TradingConnectionError("IB client is not available in test mode")
 
+    async def combo_contract_history(self, query: ComboHistoryRequest):
+        raise TradingConnectionError("IB client is not available in test mode")
+
     async def discover_contracts(self, query: ContractDiscoveryRequest):
         raise TradingConnectionError("IB client is not available in test mode")
 
@@ -551,6 +554,25 @@ class TradingService:
             truncated_by_limit=len(descriptions) > len(matches), broker_may_have_more=True,
         )
 
+    async def get_combo_history(self, query: ComboHistoryRequest) -> ComboHistoryResponse:
+        try:
+            async with self._request_lock:
+                contract, bars = await self._client.combo_contract_history(query)
+        except ValueError:
+            failed = True
+        else:
+            failed = False
+        if failed:
+            raise TradingValidationError("Combination history request failed")
+        selected = bars[-query.max_bars:]
+        return ComboHistoryResponse(
+            symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+            legs=[leg.model_copy(update={"exchange": leg.exchange.upper()}) for leg in query.legs],
+            timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show.upper(),
+            use_rth=query.use_rth, total_bars=len(bars), truncated=len(bars) > len(selected),
+            bars=[self._normalize_historical_bar(bar) for bar in selected],
+        )
+
     async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
         try:
             async with self._request_lock:
@@ -619,21 +641,6 @@ class TradingService:
             data_mode=data_mode, bid=bid, bid_size=bid_size, ask=ask, ask_size=ask_size,
             quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
             quote_available=bid is not None or ask is not None, availability_note=note,
-        )
-
-    async def get_combo_history(self, query: ComboHistoryRequest) -> ComboHistoryResponse:
-        try:
-            async with self._request_lock:
-                contract, bars = await self._client.combo_contract_history(query)
-        except ValueError as exc:
-            raise TradingValidationError(str(exc)) from exc
-        selected = bars[-query.max_bars:]
-        return ComboHistoryResponse(
-            symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
-            legs=[leg.model_copy(update={"exchange": leg.exchange.upper()}) for leg in query.legs],
-            timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show.upper(),
-            use_rth=query.use_rth, total_bars=len(bars), truncated=len(bars) > len(selected),
-            bars=[self._normalize_historical_bar(bar) for bar in selected],
         )
 
     async def get_combo_leg_history(self, query: ComboHistoryRequest) -> ComboLegHistoryResponse:

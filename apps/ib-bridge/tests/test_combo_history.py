@@ -54,7 +54,7 @@ async def test_combo_history_propagates_broker_unavailability():
     client.request_historical_bars = no_data
     service = TradingService(Settings(env='test'))
     service._client = client
-    with pytest.raises(TradingValidationError, match='did not return'):
+    with pytest.raises(TradingValidationError, match='Combination history request failed'):
         await service.get_combo_history(request())
 
 
@@ -77,3 +77,53 @@ async def test_combo_history_rejects_reconnect():
     client.request_historical_bars = history
     with pytest.raises(TradingValidationError, match='session changed'):
         await client.combo_contract_history(request())
+
+
+async def test_combo_history_rejects_replaced_broker_object():
+    from ib_async import IB
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    async def history(contract, **kwargs):
+        client._ib = IB()
+        return []
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.request_historical_bars = history
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await client.combo_contract_history(request())
+
+
+async def test_combo_history_redacts_unexpected_value_error():
+    service = TradingService(Settings(env='test'))
+    async def history(_query): raise ValueError('PRIVATE_BROKER_CANARY')
+    service._client.combo_contract_history = history
+    with pytest.raises(TradingValidationError) as captured:
+        await service.get_combo_history(request())
+    assert 'PRIVATE_BROKER_CANARY' not in str(captured.value)
+    assert captured.value.__context__ is None
+
+
+def test_combo_history_http_requires_read_scope():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.deps import get_trading_service
+    from app.api.routes.trading import router
+    from app.core.config import get_settings
+    from app.models.trading import ComboHistoryResponse
+    settings = Settings(env='test', auth_enabled=True, auth_agent_token='read-token', auth_execute_token='execute-token')
+    class Service:
+        async def get_combo_history(self, query):
+            return ComboHistoryResponse(symbol=query.symbol, currency=query.currency, exchange=query.exchange,
+                legs=query.legs, timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show,
+                use_rth=query.use_rth, total_bars=0, truncated=False, bars=[])
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_trading_service] = lambda: Service()
+    with TestClient(app) as http:
+        payload = request().model_dump(mode='json')
+        url = '/trading/contracts/combo-history'
+        assert http.post(url, json=payload).status_code == 401
+        response = http.post(url, json=payload, headers={'Authorization': 'Bearer read-token'})
+        assert response.status_code == 200 and response.json()['data_mode'] == 'unknown'
+        assert 'response limits do not cap upstream' in response.json()['notice']
