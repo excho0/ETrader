@@ -122,6 +122,13 @@ management while new submissions are blocked.
 This repository change does not update a running deployment. Check the deployed
 version and settings before relying on any of these safeguards.
 
+Historical bars with missing, nonfinite or inconsistent OHLC values are rejected
+instead of filling missing prices with zero. Level maps now expose explicitly
+named range and previous-bar fields. Legacy current-price, session, prior-day,
+rolling-day and VWAP fields remain `null` because session coverage is not
+established. A range volume-weighted bar average is available only for trade
+bars with usable broker averages and volume; it is not a verified session VWAP.
+
 ## Authentication
 
 Before a production rollout, inspect the running Docker settings without printing
@@ -163,8 +170,9 @@ of data requested from IBKR. IOPT requests require a contract ID or local symbol
 to avoid large broker responses. Requests use a finite timeout, and results from
 a changed broker session are rejected. Discovery is read-only and does **not** indicate
 that a contract is supported by ETrader's quote, history, risk or execution
-paths. Those paths currently support stocks and forex only. In particular, the
-broker's shared combo contract ID is not a unique identity for a combination.
+paths. Generic read-only quote and history coverage varies by product, venue and
+entitlement; execution remains separately restricted. The broker's shared combo
+contract ID is not a unique identity for a combination.
 Additional broker-supplied fields include security identifiers, underlying and
 expiration metadata, price magnifiers, optional delta-neutral components and
 bond details. Bond flags with the library's default false and a zero coupon are
@@ -208,6 +216,13 @@ and exchange for each leg. A combination ID alone is not sufficient. A quoted
 bid or ask is reported only with a positive size; a close or last trade alone
 does not end the wait for a sized side. Quotes may be delayed or unavailable
 and do not establish freshness, trading permission or product-specific risk.
+
+`POST /api/v1/trading/contracts/history` and MCP `trading_generic_contract_history`
+request historical bars for one uniquely resolved broker contract. Combination
+contracts require separate handling; continuous futures require an explicit
+`CONTFUT` type. Returned data mode is unknown and the bar limit truncates the
+broker response after receipt. Response order, freshness, entitlements and
+execution permission are not established.
 
 Examples:
 
