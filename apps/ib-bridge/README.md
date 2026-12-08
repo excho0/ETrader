@@ -339,6 +339,11 @@ consumers because those IDs indicate requests, not broker-confirmed cancellation
 The `position_close_requests_submitted` audit event likewise records submissions,
 not confirmed flat positions; inspect broker orders and positions after success or
 failure, including when a bulk action stops after a partial submission.
+Bulk position close preserves each observed account, contract ID and primary
+exchange, validates the batch before submission, and rejects a requalified
+contract or verified Paper account that differs from the observed position.
+Positions may change after observation, and this does not prove a fill or a
+complete broker snapshot.
 If a request fails partway through, some cancellations may already have been
 sent; inspect the broker directly. LIVE cancellation is blocked until a
 protective-order and emergency policy has been reviewed.
