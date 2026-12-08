@@ -576,10 +576,12 @@ async def level_map(
 
 @router.get("/market-session", response_model=MarketSessionStatusResponse)
 async def market_session(
+    con_id: int | None = Query(default=None, gt=0),
+    exchange: str | None = Query(default=None, min_length=1, max_length=64),
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> MarketSessionStatusResponse:
-    return await trading_service.get_market_session_status()
+    return await trading_service.get_market_session_status(con_id=con_id, exchange=exchange)
 
 
 @router.get("/exposure/{symbol}", response_model=SymbolExposureResponse)

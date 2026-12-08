@@ -1504,46 +1504,42 @@ class TradingService:
             breakdown=breakdown,
         )
 
-    async def get_market_session_status(self) -> MarketSessionStatusResponse:
-        ny = ZoneInfo("America/New_York")
-        now = datetime.now(ny)
-        weekday = now.weekday()
-        minutes = now.hour * 60 + now.minute
-        if weekday >= 5:
-            session = "weekend"
-            is_open = False
-            allows_market_orders = False
-            allows_limit_orders = False
-        elif 4 * 60 <= minutes < 9 * 60 + 30:
-            session = "pre_market"
-            is_open = False
-            allows_market_orders = False
-            allows_limit_orders = True
-        elif 9 * 60 + 30 <= minutes < 16 * 60:
-            session = "regular"
-            is_open = True
-            allows_market_orders = True
-            allows_limit_orders = True
-        elif 16 * 60 <= minutes < 20 * 60:
-            session = "after_hours"
-            is_open = False
-            allows_market_orders = False
-            allows_limit_orders = True
-        else:
-            session = "closed"
-            is_open = False
-            allows_market_orders = False
-            allows_limit_orders = False
-        return MarketSessionStatusResponse(
-            market="US_EQUITIES",
-            timezone="America/New_York",
-            current_time=now.isoformat(),
-            session=session,
-            is_open=is_open,
-            allows_market_orders=allows_market_orders,
-            allows_limit_orders=allows_limit_orders,
-            next_session_transition=None,
-        )
+    async def get_market_session_status(self, *, con_id: int | None = None,
+                                        exchange: str | None = None) -> MarketSessionStatusResponse:
+        now = datetime.now(UTC)
+        if con_id is None and exchange is None:
+            return MarketSessionStatusResponse(market="UNSPECIFIED", timezone=None, current_time=now.isoformat(),
+                session="unknown", is_open=None)
+        if (isinstance(con_id, bool) or not isinstance(con_id, int) or con_id <= 0
+                or not isinstance(exchange, str) or not exchange.strip() or len(exchange.strip()) > 64):
+            raise TradingValidationError("Provide a positive contract ID and exchange together")
+        exchange = exchange.strip().upper()
+        try:
+            async with self._request_lock:
+                await self._client.ensure_connected()
+                generation = self._client._session_generation
+                details = await self._client.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
+                if not self._client.is_connected() or self._client._session_generation != generation:
+                    raise TradingValidationError("Broker session changed during schedule lookup")
+            matches = [item for item in details if item.contract is not None and item.contract.conId == con_id]
+            if len(matches) != 1 or matches[0].contract.secType == "BAG":
+                raise TradingValidationError("Contract schedule requires one unique non-combination contract")
+            item = matches[0]
+            timezone = str(getattr(item, "timeZoneId", "") or "")
+            is_open = self._evaluate_broker_hours(getattr(item, "tradingHours", ""), timezone, now)
+            liquid_open = self._evaluate_broker_hours(getattr(item, "liquidHours", ""), timezone, now)
+            session = ("liquid" if is_open is True and liquid_open is True else
+                       "non_liquid" if is_open is True and liquid_open is False else
+                       "open" if is_open is True else "closed" if is_open is False else "unknown")
+            return MarketSessionStatusResponse(market="BROKER_CONTRACT", timezone=timezone or None,
+                current_time=now.isoformat(), session=session, is_open=is_open, liquid_open=liquid_open,
+                contract_id=con_id, exchange=exchange, source="broker_schedule")
+        except TradingValidationError:
+            raise
+        except Exception:
+            return MarketSessionStatusResponse(market="BROKER_CONTRACT", timezone=None,
+                current_time=now.isoformat(), session="unknown", is_open=None,
+                contract_id=con_id, exchange=exchange, source="unavailable")
 
     async def reconcile_broker_state(self) -> BrokerReconciliationResponse:
         async with self._request_lock:
@@ -1763,51 +1759,75 @@ class TradingService:
         if not token:
             return None
         if ":" in token:
+            if not re.fullmatch(r"[0-9]{8}:[0-9]{4}", token):
+                return None
             normalized = token.replace(":", "")
         else:
+            if not re.fullmatch(r"[0-9]{4}", token):
+                return None
             normalized = f"{default_date}{token}"
+        if not re.fullmatch(r"[0-9]{12}", normalized):
+            return None
         try:
             parsed = datetime.strptime(normalized, "%Y%m%d%H%M")
         except ValueError:
             return None
-        return parsed.replace(tzinfo=tz)
-
-    def _contract_is_open_now(self, details: "ContractDetails") -> bool | None:
-        hours_blob = getattr(details, "liquidHours", None) or getattr(details, "tradingHours", None)
-        if not hours_blob:
+        candidates = [parsed.replace(tzinfo=tz, fold=fold) for fold in (0, 1)]
+        valid = [value for value in candidates
+                 if value.astimezone(UTC).astimezone(tz).replace(tzinfo=None) == parsed]
+        if not valid or len({value.utcoffset() for value in valid}) != 1:
             return None
+        return valid[0]
 
-        timezone_name = getattr(details, "timeZoneId", None) or "UTC"
+    @classmethod
+    def _evaluate_broker_hours(cls, hours: str, timezone_name: str, now: datetime) -> bool | None:
+        if not hours or not timezone_name or now.tzinfo is None or now.utcoffset() is None:
+            return None
+        # Fixed-offset abbreviations can be ambiguous about daylight saving.
+        if timezone_name.upper() in {'EST', 'EDT', 'CST', 'CDT', 'MST', 'MDT', 'PST', 'PDT'}:
+            return None
         try:
             timezone = ZoneInfo(timezone_name)
         except Exception:
-            timezone = ZoneInfo("UTC")
-
-        now = datetime.now(timezone)
-        saw_window = False
-
-        for segment in str(hours_blob).split(";"):
-            if not segment or ":" not in segment:
+            return None
+        local_now = now.astimezone(timezone)
+        covered = set()
+        windows = []
+        for segment in str(hours).split(';'):
+            if not segment or ':' not in segment:
+                return None
+            day, ranges = segment.split(':', 1)
+            if not re.fullmatch(r'[0-9]{8}', day):
+                return None
+            try:
+                date = datetime.strptime(day, '%Y%m%d').date()
+            except ValueError:
+                return None
+            if date in covered:
+                return None
+            covered.add(date)
+            if ranges == 'CLOSED':
                 continue
-            trade_date, ranges_blob = segment.split(":", 1)
-            if ranges_blob == "CLOSED":
-                continue
-
-            for window in ranges_blob.split(","):
-                if "-" not in window:
-                    continue
-                start_raw, end_raw = window.split("-", 1)
-                start_at = self._parse_ib_hours_timestamp(start_raw, trade_date, timezone)
-                end_at = self._parse_ib_hours_timestamp(end_raw, trade_date, timezone)
-                if start_at is None or end_at is None:
-                    continue
-                saw_window = True
-                if start_at <= now <= end_at:
-                    return True
-
-        if saw_window:
+            for window in ranges.split(','):
+                if window.count('-') != 1:
+                    return None
+                start, end = window.split('-', 1)
+                start_at = cls._parse_ib_hours_timestamp(start, day, timezone)
+                end_at = cls._parse_ib_hours_timestamp(end, day, timezone)
+                if start_at is None or end_at is None or start_at.astimezone(UTC) >= end_at.astimezone(UTC):
+                    return None
+                windows.append((start_at.astimezone(UTC), end_at.astimezone(UTC)))
+        instant = now.astimezone(UTC)
+        if any(start <= instant < end for start, end in windows):
+            return True
+        # A previous day's overnight window might otherwise be missing.
+        if {local_now.date(), local_now.date() - timedelta(days=1)} <= covered:
             return False
         return None
+
+    def _contract_is_open_now(self, details: "ContractDetails") -> bool | None:
+        hours_blob = getattr(details, "liquidHours", None) or getattr(details, "tradingHours", None)
+        return self._evaluate_broker_hours(hours_blob, getattr(details, "timeZoneId", ""), datetime.now(UTC))
 
     async def _instrument_closed_note(self, spec: InstrumentContractSpec) -> str | None:
         try:

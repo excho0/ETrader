@@ -461,6 +461,15 @@ arbitrary order. Shared BAG IDs are not used to correlate separate combo
 records. The response is still a cached session observation and cannot prove
 that no other orders or fills exist; composite bracket IDs are not accepted.
 
+Market-session status without a contract is `unknown`; fixed weekday and clock
+hours do not establish holidays, early closes or venue-specific trading. Supply
+`con_id` and `exchange` to inspect one broker contract's indicative trading and
+liquid schedules. Missing coverage, invalid/ambiguous time zones and malformed
+or incomplete schedules produce unknown rather than a guessed state. Order-type
+eligibility is not inferred. Broker schedules can be stale and are not trading
+authorization. See [IBKR contract schedules](https://interactivebrokers.github.io/tws-api/contract_details.html).
+Consumers must handle nullable session and permission fields.
+
 Portfolio risk valuation cross-checks known position and portfolio rows by
 account, contract and quantity. `valuation_complete` only describes those
 observed rows; both collections come from broker caches and matching or empty
