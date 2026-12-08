@@ -109,21 +109,15 @@ MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 
 ## Live Safety
 
-Live order creation is blocked by default even if the bridge is connected to a live broker session.
+Real-money order submission is **not ready**. Keep `ALLOW_LIVE_ORDERS=false`
+and `IB_READ_ONLY=true` until the outstanding risk, reconciliation and
+operational blockers have been resolved and independently reviewed. A live
+connection or successful preview does not establish that execution is safe.
 
-To permit new live orders, all of the following should be true:
-
-- `IB_TARGET_MODE=live` or the bridge actually resolves to `connected_mode=live`
-- `IB_READ_ONLY=false`
-- `ALLOW_LIVE_ORDERS=true`
-- the execute token is used
-- approval and preview flows pass
-- approval mandates, if used, are scoped narrowly and reviewed before approval
-
-Operational rule:
-
-- `cancel`, `flatten`, and `close-position` remain the preferred emergency actions
-- do not enable `ALLOW_LIVE_ORDERS` until you have completed a paper smoke pass and a live runbook review
+For read-only live-account observation and the required review, see the
+[production runbook](../../docs/production-runbook.md). If order state or
+connectivity is uncertain, inspect and manage orders directly in TWS or Gateway;
+the bridge may be disconnected or unable to see orders from other clients.
 
 ## Authentication
 

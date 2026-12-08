@@ -6,6 +6,11 @@ until the open execution-risk and deployment-security issues are resolved, the
 changes are reviewed, and the checks below have been completed. Never assume a
 paper account's balances or positions describe a live account.
 
+For the currently exposed Paper installation, use the staged
+[Paper hardening migration](paper-security-migration.md). These are proposed
+changes; the running deployment does not become safe until it is migrated and
+verified. Configuration flags in isolation are not a live-readiness test.
+
 ## Secure the deployment
 
 - Bind the bridge, broker API and remote desktop ports to loopback or an explicitly
