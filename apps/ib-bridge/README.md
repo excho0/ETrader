@@ -183,6 +183,8 @@ reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDe
 
 `GET /api/v1/trading/pnl/subscriptions` lists this connection’s local P&L subscriptions. `POST /api/v1/trading/pnl/subscriptions/cancel` and MCP `trading_cancel_pnl_subscription` request release of an exact account/model/contract subscription with preview scope. Broker-side acknowledgement is not established; this does not cancel orders. New P&L observations have a configurable local subscription ceiling (`PNL_MAX_ACTIVE_SUBSCRIPTIONS`, default 50).
 
+Pending-order risk estimates use only type-appropriate limit and stop fields for LMT, STP, and STP LMT orders. Unsupported or incomplete orders and unmodeled positions block dependent risk checks; other-currency orders remain unvalued without independently verified conversion. Estimates are indicative, not bounds on execution price or proof of complete order visibility.
+
 Symbol exposure observations require one stable managed account and match a qualified contract ID. Orders with unknown account or contract identity and invalid quantities are rejected; offsetting visible orders remain visible. Local caches may omit external orders and do not establish complete or current exposure.
 
 Account and symbol P&L tools wait for a new callback from a validated managed account. They return unavailable values on timeout, close temporary subscriptions they created, and report local receipt time rather than asserting broker-data freshness. Existing subscriptions are not canceled.

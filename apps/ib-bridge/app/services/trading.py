@@ -2325,9 +2325,15 @@ class TradingService:
                 raise TradingValidationError("Exposure requires a qualified contract ID")
             positions = await self._client.positions()
             trades = await self._client.open_trades()
+            if any(not isinstance(getattr(t.order, 'account', None), str) or not t.order.account.strip() for t in trades):
+                raise TradingValidationError("Cannot assess exposure: an open order has no account identity")
+            other_trades = [t for t in trades if t.order.account == account and getattr(t.contract, 'conId', None) != con_id]
+            other_summary = await self._client.account_summary() if other_trades else []
+            other_portfolio = await self._client.portfolio() if other_trades else []
             await self._verify_risk_session(generation, accounts, "Broker session changed during exposure evaluation")
 
         current_position = 0.0
+        unmodeled_position_count = 0
         costs = []
         for position in positions:
             position_account = getattr(position, 'account', None)
@@ -2339,12 +2345,16 @@ class TradingService:
             position_id = getattr(position_contract, 'conId', None)
             if isinstance(position_id, bool) or not isinstance(position_id, int) or not 0 < position_id < 2147483647:
                 raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
-            if position_id != con_id:
-                continue
             raw_quantity = getattr(position, 'position', None)
             quantity = None if isinstance(raw_quantity, bool) else self._normalize_optional_float(raw_quantity)
             if quantity is None:
                 raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
+            sec_type = str(getattr(position_contract, 'secType', '') or '').upper()
+            multiplier = str(getattr(position_contract, 'multiplier', '') or '')
+            if quantity and (sec_type != 'STK' or multiplier not in {'', '1'}):
+                unmodeled_position_count += 1
+            if position_id != con_id:
+                continue
             current_position += quantity
             if not math.isfinite(current_position):
                 raise TradingValidationError("Cannot assess exposure: aggregate position is invalid")
@@ -2352,6 +2362,10 @@ class TradingService:
 
         buy = sell = 0.0
         order_count = 0
+        highest_price = None
+        unpriced_count = 0
+        other_currency = self._portfolio_account_base_currency(other_summary, account) if other_trades else None
+        other_estimate, other_unvalued = self._estimate_other_pending_orders(other_trades, other_portfolio, other_summary, account, other_currency)
         for trade in trades:
             order = trade.order
             order_account = getattr(order, 'account', None)
@@ -2381,6 +2395,11 @@ class TradingService:
                 raise TradingValidationError("Cannot assess exposure: open order side is unknown")
             if not math.isfinite(buy) or not math.isfinite(sell):
                 raise TradingValidationError("Cannot assess exposure: aggregate order quantity is invalid")
+            prices = self._pending_order_prices(order)
+            if prices:
+                highest_price = max([highest_price or 0, *prices])
+            else:
+                unpriced_count += 1
             order_count += 1
         net = buy - sell
         combined = current_position + net
@@ -2391,6 +2410,10 @@ class TradingService:
             currency=currency, primary_exchange=primary_exchange, current_position=current_position,
             average_cost=costs[0] if len(costs) == 1 else None, open_buy_quantity=buy,
             open_sell_quantity=sell, open_order_count=order_count, net_open_order_quantity=net,
+            highest_known_open_order_price=highest_price, open_orders_without_known_price=unpriced_count,
+            unmodeled_position_count=unmodeled_position_count,
+            other_open_order_count=len(other_trades), other_open_orders_unvalued=other_unvalued,
+            other_open_order_base_currency=other_currency, other_open_order_estimated_base_notional=other_estimate,
             has_position=not math.isclose(current_position, 0.0), has_open_orders=order_count > 0,
             directional_exposure='long' if combined > 0 else 'short' if combined < 0 else 'flat')
 
@@ -2616,27 +2639,48 @@ class TradingService:
         concentration_after_trade_percent: float | None = None
         approval_required = False
 
+        if exposure.unmodeled_position_count:
+            blockers.append("Cannot assess gross exposure: existing positions include products without a verified exposure model")
+        if exposure.open_orders_without_known_price:
+            blockers.append("Cannot assess pending exposure: visible open orders lack a usable type-specific price")
+        if exposure.other_open_orders_unvalued:
+            blockers.append("Cannot assess gross exposure: visible orders on other contracts could not be valued")
+        warnings.append("Pending-order estimates are indicative and do not bound execution prices or establish complete visibility")
+
         if reference_price is None:
             blockers.append("Unable to estimate notional because no reliable reference price is available")
         else:
             estimated_notional = abs(request.quantity) * reference_price
-            signed_quantity = request.quantity if request.action == "BUY" else -request.quantity
-            projected_position = exposure.current_position + signed_quantity
-            estimated_resulting_position_notional = abs(projected_position) * reference_price
+            position_reference_price = max(reference_price, exposure.highest_known_open_order_price or 0)
+            potential_long = exposure.current_position + exposure.open_buy_quantity + (request.quantity if request.action == "BUY" else 0)
+            potential_short = exposure.current_position - exposure.open_sell_quantity - (request.quantity if request.action == "SELL" else 0)
+            estimated_resulting_position_notional = max(abs(potential_long), abs(potential_short)) * position_reference_price
+            if not all(math.isfinite(value) for value in (estimated_notional, potential_long, potential_short,
+                                                           estimated_resulting_position_notional)):
+                raise TradingValidationError("Risk estimate exceeds the supported numeric range")
+            quote_currency = (request.symbol[-3:].upper() if request.instrument_type == 'forex' and len(request.symbol) == 6
+                              else request.currency.upper())
             concentration_after_trade_percent = (
                 (estimated_resulting_position_notional / account_risk.net_liquidation) * 100
-                if account_risk.net_liquidation not in (None, 0)
+                if account_risk.net_liquidation is not None and account_risk.net_liquidation > 0
+                and math.isfinite(account_risk.net_liquidation) and account_risk.base_currency == quote_currency
                 else None
             )
 
-            if estimated_notional > profile.max_trade_notional:
+            if not account_risk.base_currency or account_risk.base_currency != quote_currency:
+                blockers.append("Cannot compare trade notional: account and quote currencies are not verified as equal")
+            elif estimated_notional > profile.max_trade_notional:
                 blockers.append(
                     f"Estimated trade notional {estimated_notional:.2f} exceeds {profile.name} max_trade_notional={profile.max_trade_notional:.2f}"
                 )
             else:
                 checks.append("Estimated trade notional is within policy limit")
 
-            if estimated_resulting_position_notional > profile.max_position_notional:
+            if exposure.open_orders_without_known_price:
+                blockers.append("Cannot compare position notional: visible order prices are unavailable")
+            elif not account_risk.base_currency or account_risk.base_currency != quote_currency:
+                blockers.append("Cannot compare position notional: account and quote currencies are not verified as equal")
+            elif estimated_resulting_position_notional > profile.max_position_notional:
                 blockers.append(
                     "Estimated resulting position notional "
                     f"{estimated_resulting_position_notional:.2f} exceeds {profile.name} max_position_notional={profile.max_position_notional:.2f}"
@@ -2644,10 +2688,11 @@ class TradingService:
             else:
                 checks.append("Estimated resulting position notional is within policy limit")
 
-            if (
-                concentration_after_trade_percent is not None
-                and concentration_after_trade_percent > profile.max_symbol_concentration_pct
-            ):
+            if exposure.open_orders_without_known_price:
+                blockers.append("Cannot calculate concentration: visible order prices are unavailable")
+            elif concentration_after_trade_percent is None or not math.isfinite(concentration_after_trade_percent):
+                blockers.append("Cannot calculate concentration: positive account value or currency is unavailable")
+            elif concentration_after_trade_percent > profile.max_symbol_concentration_pct:
                 blockers.append(
                     "Estimated symbol concentration after trade "
                     f"{concentration_after_trade_percent:.2f}% exceeds {profile.name} max_symbol_concentration_pct={profile.max_symbol_concentration_pct:.2f}%"
@@ -2655,15 +2700,23 @@ class TradingService:
             else:
                 checks.append("Estimated symbol concentration is within policy limit")
 
-            gross_position_value = account_risk.gross_position_value or 0.0
-            if gross_position_value + estimated_notional > profile.max_daily_new_exposure:
+            gross_position_value = account_risk.gross_position_value
+            pending_notional = (exposure.open_buy_quantity + exposure.open_sell_quantity) * position_reference_price
+            if (exposure.open_orders_without_known_price or exposure.other_open_orders_unvalued
+                    or not account_risk.base_currency or account_risk.base_currency != quote_currency
+                    or (exposure.other_open_order_count and exposure.other_open_order_base_currency != account_risk.base_currency)
+                    or gross_position_value is None or not math.isfinite(gross_position_value) or gross_position_value < 0
+                    or not math.isfinite(pending_notional)):
+                blockers.append("Cannot calculate gross exposure: account value or currency is unavailable")
+            elif (gross_position_value + estimated_notional + pending_notional
+                  + exposure.other_open_order_estimated_base_notional > profile.max_daily_new_exposure):
                 blockers.append(
-                    f"Estimated new exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}"
+                    f"Estimated gross exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}; cumulative daily exposure is not calculated"
                 )
             else:
-                checks.append("Estimated new exposure is within policy limit")
+                checks.append("Estimated gross exposure is within the configured threshold; cumulative daily exposure is not calculated")
 
-        open_order_count_symbol = int(exposure.open_buy_quantity > 0) + int(exposure.open_sell_quantity > 0)
+        open_order_count_symbol = exposure.open_order_count
         if open_order_count_symbol >= profile.max_open_orders_per_symbol:
             blockers.append(
                 f"Open order count for symbol exceeds {profile.name} max_open_orders_per_symbol={profile.max_open_orders_per_symbol}"
@@ -4130,6 +4183,70 @@ class TradingService:
         except ValueError:
             return None
         return numeric if math.isfinite(numeric) else None
+
+    @classmethod
+    def _pending_positive_price(cls, value: object) -> float | None:
+        if isinstance(value, bool):
+            return None
+        price = cls._normalize_optional_float(value)
+        return price if price is not None and price > 0 else None
+
+    @classmethod
+    def _pending_order_prices(cls, order: object) -> list[float]:
+        # auxPrice is a trigger for STP orders but can instead be a trailing
+        # offset for other order types. Do not interpret unknown types here.
+        order_type = str(getattr(order, "orderType", "") or "").strip().upper()
+        fields = {"LMT": ("lmtPrice",), "STP": ("auxPrice",),
+                  "STP LMT": ("lmtPrice", "auxPrice")}.get(order_type)
+        if fields is None:
+            return []
+        prices = [cls._pending_positive_price(getattr(order, field, None)) for field in fields]
+        return [price for price in prices if price is not None] if all(price is not None for price in prices) else []
+
+    @classmethod
+    def _estimate_other_pending_orders(cls, trades: list, portfolio: list, summary: list,
+                                       account: str, base_currency: str | None) -> tuple[float, int]:
+        total_base = 0.0
+        unvalued = 0
+        for trade in trades:
+            contract, order = trade.contract, trade.order
+            contract_id = getattr(contract, "conId", 0)
+            currency = getattr(contract, "currency", "")
+            multiplier = str(getattr(contract, "multiplier", "") or "")
+            raw_total = getattr(order, "totalQuantity", None)
+            raw_remaining = getattr(trade.orderStatus, "remaining", None)
+            total = None if isinstance(raw_total, bool) else cls._normalize_optional_float(raw_total)
+            remaining = None if isinstance(raw_remaining, bool) else cls._normalize_optional_float(raw_remaining)
+            if (not base_currency or cls._portfolio_preferred_account(summary) != account or not contract_id
+                    or getattr(contract, "secType", "") not in {"STK", "CASH"} or multiplier not in {"", "1"}
+                    or not currency or getattr(order, "action", "") not in {"BUY", "SELL"}
+                    or total is None or total <= 0 or (remaining is not None and (remaining < 0 or remaining > total))):
+                unvalued += 1
+                continue
+            matches = [item for item in portfolio if item.account == account and item.contract.conId == contract_id]
+            if len(matches) > 1:
+                unvalued += 1
+                continue
+            candidates = cls._pending_order_prices(order)
+            if not candidates:
+                unvalued += 1
+                continue
+            if matches:
+                candidates.append(cls._pending_positive_price(getattr(matches[0], "marketPrice", None)))
+            prices = [price for price in candidates if price is not None]
+            # Do not let an uncorrelated cached FX rate value another open
+            # order for an execution decision. Report it as unvalued instead.
+            rate = 1.0 if currency == base_currency else None
+            if not prices or rate is None or rate <= 0:
+                unvalued += 1
+                continue
+            quantity = remaining if remaining is not None and remaining > 0 else total
+            amount = quantity * max(prices) * rate
+            if not math.isfinite(amount) or not math.isfinite(total_base + amount):
+                unvalued += 1
+                continue
+            total_base += amount
+        return total_base, unvalued
 
     @staticmethod
     def _portfolio_preferred_account(summary: list[BrokerAccountValue]) -> str | None:

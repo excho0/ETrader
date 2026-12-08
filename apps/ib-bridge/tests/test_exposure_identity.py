@@ -13,9 +13,11 @@ def make_service(positions=None, trades=None):
     async def qualify(_): return Contract(conId=123, symbol='ABC', secType='STK', currency='USD')
     async def get_positions(): return positions or []
     async def get_trades(): return trades or []
+    async def empty(): return []
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(managed_accounts=accounts, qualify_contract=qualify,
-        positions=get_positions, open_trades=get_trades, is_connected=lambda: True, _session_generation=1)
+        positions=get_positions, open_trades=get_trades, account_summary=empty, portfolio=empty,
+        is_connected=lambda: True, _session_generation=1)
     return service
 
 
@@ -83,3 +85,16 @@ async def test_reconnect_during_observation_is_rejected():
     svc._client.open_trades = changed
     with pytest.raises(TradingValidationError, match='session changed'):
         await exposure(svc)
+
+
+@pytest.mark.parametrize('con_id', [123, 999])
+async def test_existing_fx_position_is_unmodeled(con_id):
+    fx = position(con_id=con_id, quantity=-2)
+    fx.contract.secType = 'CASH'
+    fx.contract.multiplier = '1'
+    assert (await exposure(make_service(positions=[fx]))).unmodeled_position_count == 1
+
+
+async def test_invalid_quantity_on_other_position_is_rejected():
+    with pytest.raises(TradingValidationError, match='position quantity is invalid'):
+        await exposure(make_service(positions=[position(con_id=999, quantity=float('nan'))]))
