@@ -10,9 +10,9 @@
 - Dependabot proposes grouped weekly updates for GitHub Actions and Python.
 - On a successful `Bridge CI` push to `dev`, the publisher transfers the same
   image that CI built and smoke-tested and publishes a commit-SHA tag to GHCR.
-  The handoff requires a real dev-push verification and does not prove image
-  provenance or production readiness. Publication is currently disabled pending
-  review and verification. It does not deploy or connect a broker.
+  The handoff must be verified against a real dev push; if verification fails,
+  disable publication and investigate #305. It does not prove image provenance
+  or production readiness, deploy the image, or connect a broker.
 - Automatic branch cleanup is currently disabled. Its SHA-lease improvement
   does not resolve a concurrent newly opened PR; see #157 and #377 before
   re-enabling it. Do not assume merged branches are deleted automatically.
