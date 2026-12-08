@@ -10,7 +10,7 @@ from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.db import ApprovalMandateStore, database, initialize_database
-from app.models.trading import ApprovalDecisionRequest, OrderPreviewRequest
+from app.models.trading import ApprovalDecisionRequest, ApprovalMandateRequest, OrderPreviewRequest
 from app.services.trading import ApprovalMandate, TradingRuntime, TradingService
 
 
@@ -130,3 +130,32 @@ def test_revoke_and_consume_are_serialized_across_connections(db):
     database.close()
     initialize_database(db)
     assert ApprovalMandateStore.get_by_id('m-1').status == row.status
+
+
+@pytest.mark.parametrize('change', ['disconnect', 'reconnect', 'mutated_accounts'])
+async def test_mandate_creation_rejects_session_change_during_final_account_read(db, change):
+    service = TradingService(Settings(env='test', ib_target_mode='paper'))
+    shared = ['DU123']
+    client = SimpleNamespace(connected_mode='paper', _session_generation=1, connected=True)
+    calls = 0
+    async def ensure(): pass
+    async def accounts():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            if change == 'disconnect':
+                client.connected = False
+            if change == 'reconnect':
+                client._session_generation += 1
+            if change == 'mutated_accounts':
+                shared[:] = ['DU999']
+        return shared
+    async def risk(): return SimpleNamespace(account='DU123', base_currency='USD')
+    client.ensure_connected = ensure
+    client.managed_accounts = accounts
+    client.is_connected = lambda: client.connected
+    service._client = client
+    service.get_account_risk_snapshot = risk
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await service.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, contract_ids=[123], target_mode='paper'))
+    assert ApprovalMandateStore.select().count() == 0
