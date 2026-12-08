@@ -1170,13 +1170,19 @@ class OrderLifecycleEventResponse(InstrumentTypeAwareModel):
 
 class MarketSessionStatusResponse(BaseModel):
     market: str
-    timezone: str
+    timezone: str | None
     current_time: str
     session: str
-    is_open: bool
-    allows_market_orders: bool
-    allows_limit_orders: bool
+    is_open: bool | None
+    liquid_open: bool | None = None
+    allows_market_orders: bool | None = None
+    allows_limit_orders: bool | None = None
+    contract_id: int | None = None
+    exchange: str | None = None
+    source: str = "unverified"
     next_session_transition: str | None = None
+    notice: str = ("Broker schedules are indicative and can be incomplete or stale; they do not establish "
+                   "order-type eligibility, permissions, market-data freshness or execution approval.")
 
 
 class BrokerReconciliationResponse(BaseModel):
