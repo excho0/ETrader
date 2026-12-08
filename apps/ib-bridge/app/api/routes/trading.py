@@ -290,8 +290,11 @@ async def paper_margin_preview(
 
 
 @router.get("/contracts/capabilities", response_model=ContractCapabilitiesResponse)
-async def generic_contract_capabilities(_: object = Depends(require_http_scopes(READ_SCOPE))) -> ContractCapabilitiesResponse:
-    return contract_capabilities()
+async def generic_contract_capabilities(
+    sec_type: str | None = Query(default=None, min_length=1, max_length=24, pattern=r"^[A-Za-z+]+$"),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> ContractCapabilitiesResponse:
+    return contract_capabilities(sec_type)
 
 
 @router.post("/contracts/combo-history", response_model=ComboHistoryResponse)

@@ -1,8 +1,13 @@
 """Software path inventory; this does not assert broker entitlements."""
+import re
+
 from app.models.trading import ContractCapabilitiesResponse, ContractCapability
 
+_SEC_TYPE = re.compile(r"^[A-Z+]{1,24}$")
+_SEC_TYPE_INPUT = re.compile(r"^[A-Za-z+]{1,24}$", flags=re.ASCII)
 
-def contract_capabilities() -> ContractCapabilitiesResponse:
+
+def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesResponse:
     products = [
         ("STK", "Stock or ETF"), ("CASH", "Foreign exchange"),
         ("OPT", "Option"), ("FUT", "Future"), ("FOP", "Future option"),
@@ -13,12 +18,12 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
         ("NEWS", "News contract"), ("EVENT", "Event contract"), ("EC", "Event contract"),
     ]
     result = []
-    for sec_type, description in products:
-        item = ContractCapability(sec_type=sec_type, description=description)
-        if sec_type in {"STK", "CASH", "OPT", "FUT", "FOP", "CFD", "BOND", "CMDTY", "FUND", "WAR", "IOPT", "CRYPTO"}:
+    for product_sec_type, description in products:
+        item = ContractCapability(sec_type=product_sec_type, description=description)
+        if product_sec_type in {"STK", "CASH", "OPT", "FUT", "FOP", "CFD", "BOND", "CMDTY", "FUND", "WAR", "IOPT", "CRYPTO"}:
             item.paper_margin_preview = "experimental_paper_opt_in"
             item.notes.append("Paper-only what-if requires explicit opt-in and broker support; real execution remains separately controlled.")
-        if sec_type in {'STK', 'CASH'}:
+        if product_sec_type in {'STK', 'CASH'}:
             item.risk_preview = 'estimate_only'
             item.paper_order_adapter = 'conditional'
             item.guarded_paper_execution = 'blocked'
@@ -26,16 +31,16 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
             item.notes.append('Risk preview is incomplete and is not execution approval.')
         else:
             item.notes.append("Product-specific order execution and risk controls are not implemented.")
-        if sec_type == "CASH":
+        if product_sec_type == "CASH":
             item.notes.append("Existing FX positions block execution while account-wide FX exposure valuation is unverified.")
-        if sec_type in {"OPT", "FOP"}:
+        if product_sec_type in {"OPT", "FOP"}:
             item.option_greeks = "conditional"
             item.notes.append("Greeks are returned only when supplied by the broker.")
-        if sec_type == "CONTFUT":
+        if product_sec_type == "CONTFUT":
             item.generic_quote = "unsupported"
             item.generic_position_pnl = "unsupported"
             item.notes.append("History requires an explicit continuous-future security type.")
-        if sec_type == "BAG":
+        if product_sec_type == "BAG":
             item.generic_quote = "unsupported"
             item.generic_position_pnl = "unsupported"
             item.generic_history = "unsupported"
@@ -43,4 +48,42 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
             item.explicit_combo_history = "conditional"
             item.notes.append("BAG IDs are shared; quote identity requires explicit legs.")
         result.append(item)
-    return ContractCapabilitiesResponse(products=result)
+    if sec_type is None:
+        return ContractCapabilitiesResponse(products=result)
+
+    candidate = sec_type.strip()
+    if not _SEC_TYPE_INPUT.fullmatch(candidate):
+        raise ValueError("sec_type must contain 1-24 ASCII letters or plus signs")
+    normalized = candidate.upper()
+    known = next((item for item in result if item.sec_type == normalized), None)
+    if known is not None:
+        return ContractCapabilitiesResponse(products=[known])
+
+    if normalized == "FUT+CONTFUT":
+        selector = ContractCapability(
+            sec_type=normalized,
+            description="Futures and continuous-futures discovery selector",
+            generic_quote="unsupported",
+            generic_history="unsupported",
+            generic_position_pnl="unsupported",
+            portfolio_read="unsupported",
+            open_orders_read="unsupported",
+            notes=["IBKR documents FUT+CONTFUT for contract-details discovery only; it is not itself a tradable or data contract."],
+        )
+        return ContractCapabilitiesResponse(products=[selector])
+
+    # The broker API accepts a string SecType and may add or expose types that
+    # are not in this curated list. Report only generic, contract-ID observation
+    # paths for an unknown type; never infer product-aware risk or execution.
+    fallback = ContractCapability(
+        sec_type=normalized,
+        description="Unlisted broker security type",
+        generic_position_pnl="unsupported",
+        paper_margin_preview="unsupported",
+        notes=[
+            "Discovery and generic conId quote, history, portfolio and open-order reads may be attempted when the broker returns a uniquely qualified contract; availability and entitlement are unverified.",
+            "Product-specific risk, position-PnL subscription, margin preview and order adapters are unsupported for unlisted types.",
+            "Paper and live execution remain blocked.",
+        ],
+    )
+    return ContractCapabilitiesResponse(products=[fallback])
