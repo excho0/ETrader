@@ -255,6 +255,10 @@ uv run python scripts/deployment_preflight.py --bridge etrader-ib-bridge --broke
 Use the gateway container name if applicable. An external broker cannot be
 inspected by this command and must be verified separately. Missing explicit
 security settings are reported as blockers, because image defaults can differ.
+Security-relevant environment names must appear once, in canonical uppercase:
+case variants or duplicate entries are blocked because application settings are
+case-insensitive and could resolve to a different value. Malformed environment
+records are also blocked without reporting their contents.
 The command exits 1 for blockers and 2 if Docker inspection fails. A clean report
 does not establish firewall coverage, credential strength, broker account mode,
 order safety, or readiness for live trading. This command does not change settings.
