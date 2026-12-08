@@ -260,6 +260,9 @@ uv run python scripts/deployment_preflight.py --bridge etrader-ib-bridge --broke
 Use the gateway container name if applicable. An external broker cannot be
 inspected by this command and must be verified separately. Missing explicit
 security settings are reported as blockers, because image defaults can differ.
+This conservative check requires explicit `IB_READ_ONLY=true` and
+`ALLOW_PAPER_ORDERS=false`; enabling Paper submissions or omitting either setting
+is a blocker. It is intended for a read-only migration, not order authorization.
 Security-relevant environment names must appear once, in canonical uppercase:
 case variants or duplicate entries are blocked because application settings are
 case-insensitive and could resolve to a different value. Malformed environment
