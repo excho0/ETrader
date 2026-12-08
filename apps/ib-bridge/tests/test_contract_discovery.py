@@ -117,3 +117,11 @@ async def test_null_client_reports_discovery_unavailable():
     service = TradingService(Settings(_env_file=None, env="test"))
     with pytest.raises(TradingConnectionError, match="not available"):
         await service.discover_contracts(ContractDiscoveryRequest(con_id=123))
+
+@pytest.mark.parametrize('identity', [
+    {'sec_type': 'IOPT', 'con_id': 123},
+    {'sec_type': 'iopt', 'local_symbol': 'ABC123'},
+])
+def test_iopt_accepts_specific_identifiers(identity):
+    query = ContractDiscoveryRequest(**identity)
+    assert query.con_id == 123 or query.local_symbol == 'ABC123'
