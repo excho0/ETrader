@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from decimal import Decimal
 from fractions import Fraction
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -55,6 +56,8 @@ from app.models.trading import (
     GenericHistoryResponse,
     PriceIncrementItem,
     MarketRuleResponse,
+    ContractVenueMarketRuleRequest,
+    ContractVenueMarketRuleResponse,
     MarketDepthVenue,
     MarketDepthVenuesResponse,
     StockSymbolSearchRequest,
@@ -241,6 +244,9 @@ class _NullIBGatewayClient:
     async def managed_accounts(self) -> list[str]:
         return []
 
+    async def resolve_contract_venue_market_rule(self, query: ContractVenueMarketRuleRequest):
+        raise TradingConnectionError("Trading service is not available")
+
     async def get_market_rule(self, market_rule_id: int):
         raise TradingConnectionError("Trading service is not available")
 
@@ -292,6 +298,86 @@ class TradingService:
         self._read_cache: dict[str, ReadCacheEntry] = {}
         self._read_inflight: dict[str, asyncio.Task[Any]] = {}
         self._read_cache_lock = asyncio.Lock()
+
+    @classmethod
+    def _market_rule_response(cls, market_rule_id: int, observation) -> MarketRuleResponse:
+        values = []
+        edges = set()
+        for item in observation.increments or []:
+            edge = cls._normalize_optional_float(item.lowEdge)
+            increment = cls._normalize_optional_float(item.increment)
+            if edge is None or increment is None or increment <= 0 or edge in edges:
+                raise TradingValidationError("Broker returned an invalid market rule increment")
+            edges.add(edge)
+            values.append(PriceIncrementItem(low_edge=edge, increment=increment))
+        return MarketRuleResponse(market_rule_id=market_rule_id, available=bool(values),
+                                  increments=sorted(values, key=lambda item: item.low_edge),
+                                  observed_at=observation.observed_at, from_cache=observation.from_cache)
+
+    async def resolve_contract_venue_market_rule(self, query: ContractVenueMarketRuleRequest) -> ContractVenueMarketRuleResponse:
+        """Resolve a venue-aligned rule in one session; this never validates an order."""
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            generation = self._client._session_generation
+            if type(generation) is not int or generation <= 0:
+                raise TradingValidationError("A valid broker session is required for market-rule resolution")
+            broker = self._client.ib
+
+            def check_session():
+                if (not self._client.is_connected() or self._client._session_generation != generation
+                        or self._client.ib is not broker):
+                    raise TradingValidationError("Broker session changed during contract market-rule resolution")
+
+            check_session()
+            details = await self._client.discover_contracts(
+                ContractDiscoveryRequest(con_id=query.con_id, exchange=query.exchange))
+            check_session()
+            if len(details) != 1 or getattr(details[0], "contract", None) is None:
+                raise TradingValidationError("Market-rule resolution requires exactly one broker contract")
+            detail = details[0]
+            contract = detail.contract
+            if (type(getattr(contract, "conId", None)) is not int or contract.conId != query.con_id
+                    or not isinstance(getattr(contract, "secType", None), str) or not contract.secType.strip()):
+                raise TradingValidationError("Broker contract identity does not match the request")
+            if contract.secType.strip().upper() == "BAG":
+                raise TradingValidationError("Combination contract market-rule resolution requires explicit leg identity")
+            response = dict(con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol or "",
+                            currency=contract.currency or "", exchange=query.exchange, reference_price=query.reference_price,
+                            band_selection="unavailable" if query.reference_price is not None else "not_requested")
+            exchanges_raw = getattr(detail, "validExchanges", None) or ""
+            rules_raw = getattr(detail, "marketRuleIds", None) or ""
+            if not isinstance(exchanges_raw, str) or not isinstance(rules_raw, str):
+                raise TradingValidationError("Broker exchange-to-rule mapping is invalid")
+            if not exchanges_raw and not rules_raw:
+                return ContractVenueMarketRuleResponse(**response, status="rule_unavailable")
+            venues = [part.strip().upper() for part in exchanges_raw.split(",")]
+            rules = [part.strip() for part in rules_raw.split(",")]
+            if (len(venues) != len(rules) or len(venues) > 512
+                    or any(not venue or not venue.isascii() or not venue.isprintable()
+                           or any(char.isspace() for char in venue) for venue in venues)
+                    or len(set(venues)) != len(venues)):
+                raise TradingValidationError("Broker exchange-to-rule mapping is ambiguous")
+            if query.exchange not in venues:
+                return ContractVenueMarketRuleResponse(**response, status="venue_unavailable")
+            raw_id = rules[venues.index(query.exchange)]
+            if not raw_id:
+                return ContractVenueMarketRuleResponse(**response, status="rule_unavailable")
+            if not raw_id.isascii() or not raw_id.isdecimal() or len(raw_id) > 10 or not 0 < int(raw_id) < 2147483647:
+                raise TradingValidationError("Broker market-rule ID is invalid")
+            rule_id = int(raw_id)
+            observation = await self._client.market_rule(rule_id)
+            check_session()
+            resolved = self._market_rule_response(rule_id, observation)
+            if query.reference_price is not None and resolved.available:
+                eligible = [band for band in resolved.increments
+                            if Decimal(str(band.low_edge)) <= query.reference_price]
+                if eligible:
+                    response.update(band_selection="selected", selected_band=eligible[-1])
+                else:
+                    response.update(band_selection="below_first_band")
+            return ContractVenueMarketRuleResponse(**response, market_rule_id=rule_id,
+                status="available" if resolved.available else "bands_unavailable", increments=resolved.increments,
+                observed_at=resolved.observed_at, from_cache=resolved.from_cache)
 
     async def get_market_rule(self, market_rule_id: int) -> MarketRuleResponse:
         if type(market_rule_id) is not int or not 0 < market_rule_id < 2147483647:
