@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -37,7 +38,8 @@ async def test_account_risk_reports_binding_not_only_configuration():
     service = TradingService(settings)
     async def accounts(): return ['DU_TEST']
     async def empty(): return []
-    client = SimpleNamespace(managed_accounts=accounts, account_summary=empty, positions=empty,
+    async def observe(*, account): return [], datetime.now(UTC)
+    client = SimpleNamespace(managed_accounts=accounts, account_summary=empty, observe_account_summary=observe, positions=empty,
                              open_trades=empty, _session_generation=1, connected_mode='paper',
                              is_connected=lambda: True)
     service._client = client

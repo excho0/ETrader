@@ -887,6 +887,9 @@ class LevelMapResponse(InstrumentTypeAwareModel):
 
 class AccountRiskSnapshotResponse(BaseModel):
     account: str | None = None
+    summary_source: Literal["request_scoped", "unavailable"] = "unavailable"
+    summary_observed_at: datetime | None = None
+    broker_value_freshness_verified: bool = False
     base_currency: str | None = None
     net_liquidation: float | None = None
     available_funds: float | None = None
@@ -901,7 +904,8 @@ class AccountRiskSnapshotResponse(BaseModel):
     paper_order_submission_enabled: bool
     paper_order_submission_configured: bool = False
     policy_mode: str | None = None
-    notice: str = "Broker collections are observations; completeness and continuous freshness are not established."
+    notice: str = ("The summary observation time is local receipt time, not proof of broker-value freshness. "
+                   "Broker collections may be incomplete; FX valuation and continuous freshness are not established.")
 
 
 class SymbolExposureResponse(InstrumentTypeAwareModel):

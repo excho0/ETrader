@@ -2548,7 +2548,14 @@ class TradingService:
             if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             generation = self._client._session_generation
-            summary = await self._client.account_summary()
+            # Do not use the shared ib_async cache for this risk snapshot. A
+            # completed request is still not proof that broker valuations are
+            # current or complete, and multi-account selection is unsupported.
+            summary, summary_observed_at = (await self._client.observe_account_summary(account=accounts[0])
+                                            if len(accounts) == 1 else ([], None))
+            if len(accounts) == 1 and (not isinstance(summary_observed_at, datetime)
+                    or summary_observed_at.tzinfo is None or summary_observed_at.utcoffset() is None):
+                raise TradingValidationError("Account summary observation time is invalid")
             positions = await self._client.positions()
             trades = await self._client.open_trades()
             await self._verify_risk_session(generation, accounts, "Broker session changed during account risk observation")
@@ -2559,6 +2566,9 @@ class TradingService:
 
         return AccountRiskSnapshotResponse(
             account=account,
+            summary_source="request_scoped" if summary_observed_at is not None else "unavailable",
+            summary_observed_at=summary_observed_at,
+            broker_value_freshness_verified=False,
             base_currency=base_currency,
             net_liquidation=self._base_currency_amount(summary, "NetLiquidation", account, base_currency),
             available_funds=self._base_currency_amount(summary, "AvailableFunds", account, base_currency),
@@ -2969,6 +2979,7 @@ class TradingService:
         account_risk = await self.get_account_risk_snapshot()
         profile = self._policy_profile()
         warnings.append(exposure.order_visibility_notice)
+        warnings.append("Underlying broker account-value freshness and completeness are not verified")
         warnings.append("Gross exposure estimate includes visible pending orders at known prices; it is not a daily exposure calculation or a bound on execution price")
 
         if expected_account is not None and account_risk.account != expected_account:

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -38,6 +39,7 @@ async def test_risk_observation_rechecks_session_after_final_account_read(method
         async def positions(self): return []
         async def portfolio(self): return []
         async def account_summary(self): return []
+        async def observe_account_summary(self, *, account): return [], datetime.now(UTC)
         async def open_trades(self): return []
     service = TradingService(Settings(env='test'))
     service._client = Client()
