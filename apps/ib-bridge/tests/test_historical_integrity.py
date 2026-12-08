@@ -37,6 +37,8 @@ def bar(time, *, high=12, low=9, close=11, average=10.5, volume=100):
 @pytest.mark.asyncio
 async def test_level_map_reports_range_not_unverified_session_or_vwap():
     service = TradingService(Settings(env='test'))
+    async def connected(): pass
+    service._client = SimpleNamespace(ensure_connected=connected, is_connected=lambda: True, _session_generation=1)
     intraday = [bar('2026-12-07T10:00:00+00:00', average=10, volume=100),
                 bar('2026-12-07T10:05:00+00:00', average=12, volume=300)]
     daily = [bar('2026-12-04'), bar('2026-12-07')]

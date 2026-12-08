@@ -207,6 +207,9 @@ named range and previous-bar fields. Legacy current-price, session, prior-day,
 rolling-day and VWAP fields remain `null` because session coverage is not
 established. A range volume-weighted bar average is available only for trade
 bars with usable broker averages and volume; it is not a verified session VWAP.
+Historical caches are scoped to the broker connection generation. Composite
+requests fail if the connection changes between frames, and their outer
+deadlines account for the number of broker requests and live/delayed fallback.
 
 ## Authentication
 

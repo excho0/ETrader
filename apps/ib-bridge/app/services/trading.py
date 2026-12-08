@@ -2099,6 +2099,26 @@ class TradingService:
 
         return cast(MarketSnapshotResponse, await self._cached_read(cache_key, 3.0, factory))
 
+    @property
+    def historical_request_timeout_seconds(self) -> float:
+        # Qualification and up to two broker history requests share a bound.
+        return (max(0.0, self._settings.ib_connect_timeout_seconds)
+                + 3 * max(0.0, self._settings.ib_request_timeout_seconds) + 3.0)
+
+    def historical_total_timeout_seconds(self, requests: int) -> float:
+        return self.historical_request_timeout_seconds * requests + 3.0
+
+    async def _historical_session_generation(self) -> int:
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            if not self._client.is_connected():
+                raise TradingValidationError("Broker session unavailable for historical data")
+            return self._client._session_generation
+
+    def _assert_historical_session(self, generation: int) -> None:
+        if not self._client.is_connected() or self._client._session_generation != generation:
+            raise TradingValidationError("Broker session changed during historical data observation")
+
     async def get_historical_bars(
         self,
         spec: InstrumentContractSpec,
@@ -2108,6 +2128,7 @@ class TradingService:
         what_to_show: str = "TRADES",
         use_rth: bool = True,
     ) -> HistoricalBarsResponse:
+        generation = await self._historical_session_generation()
         cache_key = self._instrument_cache_key(
             "historical_bars",
             InstrumentContractSpec(
@@ -2117,10 +2138,11 @@ class TradingService:
                 currency=spec.currency,
                 primary_exchange=spec.primary_exchange,
             ),
-        )
+        ) + f':session={generation}'
 
         async def factory() -> HistoricalBarsResponse:
             async with self._request_lock:
+                self._assert_historical_session(generation)
                 bars = await asyncio.wait_for(
                     self._client.historical_bars(
                         spec,
@@ -2129,8 +2151,9 @@ class TradingService:
                         what_to_show=what_to_show,
                         use_rth=use_rth,
                     ),
-                    timeout=self._settings.ib_request_timeout_seconds + 1.0,
+                    timeout=self.historical_request_timeout_seconds,
                 )
+                self._assert_historical_session(generation)
 
             normalized_bars = [self._normalize_historical_bar(bar) for bar in bars]
             return HistoricalBarsResponse(
@@ -2148,7 +2171,9 @@ class TradingService:
                 bars=normalized_bars,
             )
 
-        return cast(HistoricalBarsResponse, await self._cached_read(cache_key, 15.0, factory))
+        result = cast(HistoricalBarsResponse, await self._cached_read(cache_key, 15.0, factory))
+        self._assert_historical_session(generation)
+        return result
 
     async def get_multi_timeframe_bars(
         self,
@@ -2157,6 +2182,7 @@ class TradingService:
         what_to_show: str = "TRADES",
         use_rth: bool = True,
     ) -> MultiTimeframeBarsResponse:
+        generation = await self._historical_session_generation()
         frame_specs = {
             "1m": ("1 min", "1 D"),
             "5m": ("5 mins", "2 D"),
@@ -2172,6 +2198,7 @@ class TradingService:
                 what_to_show=what_to_show,
                 use_rth=use_rth,
             )
+            self._assert_historical_session(generation)
 
         return MultiTimeframeBarsResponse(
             instrument_type=spec.instrument_type,
@@ -2195,6 +2222,7 @@ class TradingService:
         what_to_show: str = "TRADES",
         use_rth: bool = True,
     ) -> LevelMapResponse:
+        generation = await self._historical_session_generation()
         cache_key = self._instrument_cache_key(
             "level_map",
             InstrumentContractSpec(
@@ -2207,7 +2235,7 @@ class TradingService:
                 currency=spec.currency,
                 primary_exchange=spec.primary_exchange,
             ),
-        )
+        ) + f':session={generation}'
 
         async def factory() -> LevelMapResponse:
             intraday = await self.get_historical_bars(
@@ -2217,6 +2245,7 @@ class TradingService:
                 what_to_show=what_to_show,
                 use_rth=use_rth,
             )
+            self._assert_historical_session(generation)
             daily = await self.get_historical_bars(
                 spec,
                 timeframe="1 day",
@@ -2224,6 +2253,7 @@ class TradingService:
                 what_to_show=what_to_show,
                 use_rth=use_rth,
             )
+            self._assert_historical_session(generation)
 
             intraday_bars = intraday.bars
             daily_bars = daily.bars
@@ -2262,7 +2292,9 @@ class TradingService:
                 daily_bar_count=len(daily_bars),
             )
 
-        return cast(LevelMapResponse, await self._cached_read(cache_key, 10.0, factory))
+        result = cast(LevelMapResponse, await self._cached_read(cache_key, 10.0, factory))
+        self._assert_historical_session(generation)
+        return result
 
     async def get_account_risk_snapshot(self) -> AccountRiskSnapshotResponse:
         async with self._request_lock:
