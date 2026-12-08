@@ -114,6 +114,10 @@ class ContractDiscoveryRequest(BaseModel):
                 (self.sec_type and (self.symbol or self.local_symbol)) or
                 (self.sec_type.upper() == "BAG" and self.combo_legs and self.exchange)):
             raise ValueError("Provide con_id, a security identifier, or sec_type with symbol/local_symbol")
+        # IBKR warns that incomplete IOPT lookups can return thousands of
+        # instruments and disconnect TWS; a client-side result limit is too late.
+        if self.sec_type.upper() == "IOPT" and not (self.con_id or self.local_symbol):
+            raise ValueError("IOPT discovery requires con_id or local_symbol")
         if (self.sec_type.upper() in {"OPT", "FOP", "WAR", "IOPT"} and not
                 (self.con_id or self.local_symbol or self.expiry or self.sec_id)):
             raise ValueError("Derivative discovery requires expiry, con_id, local_symbol or security identifier")
@@ -183,7 +187,8 @@ class ContractDiscoveryResponse(BaseModel):
     returned_count: int
     total_matches: int
     truncated: bool
-    notice: str = "Discovery only; returned contracts are not necessarily supported for trading or market data."
+    notice: str = ("Discovery only; returned contracts are not necessarily supported for trading or market data. "
+                   "The result limit does not limit the upstream broker response.")
 
 
 class PriceIncrementItem(BaseModel):
