@@ -40,6 +40,7 @@ async def test_later_qualification_candidate_can_succeed():
         calls.append(contract)
         if len(calls) == 1:
             raise RuntimeError('private broker payload')
+        contract.conId = 123
         return [contract]
     async def connected(): pass
     client = SimpleNamespace(ib=SimpleNamespace(qualifyContractsAsync=qualify), ensure_connected=connected,

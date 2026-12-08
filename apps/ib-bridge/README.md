@@ -321,6 +321,13 @@ reported unknown because absence cannot be distinguished from an actual value.
 IBKR may omit fields or require entitlements; discovery does not validate order
 eligibility, pricing, contract risk or execution. See the [IBKR contract details
 reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
+The stock and FX qualification paths require one broker result with a valid
+contract ID and matching product type, symbol and currency. Comparison ignores
+case and surrounding whitespace, but does not infer symbol aliases; a broker
+canonicalization that changes the symbol is rejected and must be reviewed.
+This is stricter than accepting the first result, and may require clients to
+provide the broker's canonical symbol. Qualification does not authorize orders.
+
 Discovery accepts finite signed option strikes and delta-neutral reference
 prices because some futures markets can have negative prices. This does not
 change order validation or enable any product for execution.

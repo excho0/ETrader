@@ -8,7 +8,8 @@ from ib_async import Contract, Order, Stock
 
 from app.models.trading import InstrumentContractSpec
 from app.services.products.base import ProductAdapter
-from app.services.products.qualification_session import capture_qualification_session, require_qualification_session
+from app.services.products.qualification_session import (capture_qualification_session, require_qualification_session,
+                                                         require_qualified_identity)
 
 
 class StockProductAdapter(ProductAdapter):
@@ -78,9 +79,9 @@ class StockProductAdapter(ProductAdapter):
                 continue
 
             require_qualification_session(client, broker, generation)
-            qualified_contracts = [item for item in qualified if item is not None]
-            if qualified_contracts:
-                return qualified_contracts[0]
+            if qualified == []:
+                continue
+            return require_qualified_identity(qualified, security_type="STK", symbol=spec.symbol, currency=spec.currency)
 
         raise ValueError(
             f"Unable to qualify contract for symbol={spec.symbol}; tried "
