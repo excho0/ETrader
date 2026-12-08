@@ -504,7 +504,9 @@ class ContractCapability(BaseModel):
     option_greeks: Literal['conditional', 'unsupported'] = 'unsupported'
     risk_preview: Literal['estimate_only', 'conditional', 'unsupported'] = 'unsupported'
     paper_margin_preview: Literal['conditional', 'unsupported'] = 'unsupported'
-    paper_execution: Literal['conditional', 'blocked'] = 'blocked'
+    paper_order_adapter: Literal['conditional', 'unsupported'] = 'unsupported'
+    guarded_paper_execution: Literal['blocked', 'unsupported'] = 'unsupported'
+    paper_execution: Literal['blocked'] = 'blocked'
     live_execution: Literal['blocked'] = 'blocked'
     notes: list[str] = Field(default_factory=list)
 

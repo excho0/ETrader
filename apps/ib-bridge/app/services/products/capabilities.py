@@ -16,8 +16,9 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
         item = ContractCapability(sec_type=sec_type, description=description)
         if sec_type in {'STK', 'CASH'}:
             item.risk_preview = 'estimate_only'
-            item.paper_execution = 'conditional'
-            item.notes.append('Guarded Paper orders exist for stocks and FX only; runtime configuration, account identity, fresh risk inputs, and policy must all permit submission.')
+            item.paper_order_adapter = 'conditional'
+            item.guarded_paper_execution = 'blocked'
+            item.notes.append('Stock and FX Paper order adapters exist, but submission is currently hard-blocked until account values and account-wide FX exposure are independently verified; this build has no runtime override.')
             item.notes.append('Risk preview is incomplete and is not execution approval.')
         else:
             item.notes.append('Product-specific execution risk controls are not implemented.')
