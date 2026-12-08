@@ -156,7 +156,7 @@ class StockProductAdapter(ProductAdapter):
         account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
-        client._assert_expected_contract(qualified_contract, expected_con_id)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "STK")
         order = Order()
         order.action = action
         order.totalQuantity = quantity
@@ -189,7 +189,7 @@ class StockProductAdapter(ProductAdapter):
         account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
-        client._assert_expected_contract(qualified_contract, expected_con_id)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "STK")
         orders = client.ib.bracketOrder(
             action=action,
             quantity=quantity,
@@ -224,7 +224,7 @@ class StockProductAdapter(ProductAdapter):
         from app.services.oca_safety import require_verified_oca_controls
         require_verified_oca_controls()
         qualified_contract = await self.qualify_contract(client, spec)
-        client._assert_expected_contract(qualified_contract, expected_con_id)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "STK")
         oca_group = f"etrader-exit-{spec.symbol}-{uuid4()}"
 
         take_profit = Order()
