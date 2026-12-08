@@ -1,0 +1,255 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from app.core.config import Settings
+from app.core.errors import TradingValidationError
+from app.services.trading import TradingService
+
+
+def value(tag, value, currency, account="DU1"):
+    return SimpleNamespace(tag=tag, value=str(value), currency=currency, account=account)
+
+
+class RiskSession:
+    _session_generation = 1
+    def is_connected(self): return True
+    async def managed_accounts(self): return ['DU1']
+
+
+@pytest.mark.parametrize('method', ['get_portfolio_risk_snapshot'])
+@pytest.mark.parametrize('change', ['disconnect', 'reconnect', 'mutated_accounts'])
+async def test_risk_observation_rechecks_session_after_final_account_read(method, change):
+    shared = ['DU1']
+    class Client(RiskSession):
+        calls = 0
+        connected = True
+        def is_connected(self): return self.connected
+        async def managed_accounts(self):
+            self.calls += 1
+            if self.calls == 2:
+                if change == 'disconnect':
+                    self.connected = False
+                if change == 'reconnect':
+                    self._session_generation += 1
+                if change == 'mutated_accounts':
+                    shared[:] = ['DU2']
+            return shared
+        async def positions(self): return []
+        async def portfolio(self): return []
+        async def account_summary(self): return []
+        async def observe_account_summary(self, *, account): return [], datetime.now(UTC)
+        async def open_trades(self): return []
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await getattr(service, method)()
+
+
+@pytest.mark.asyncio
+async def test_portfolio_uses_broker_value_and_converts_to_base():
+    contract = SimpleNamespace(conId=42, symbol="INTC", currency="USD", secType="STK")
+    position = SimpleNamespace(account="DU1", contract=contract, position=4, avgCost=124.75)
+    portfolio = SimpleNamespace(account="DU1", contract=contract, position=4, marketPrice=55.295, marketValue=221.18)
+    summary = [value("NetLiquidation", 3380574.43, "ILS"), value("ExchangeRate", 3.3066199, "USD", "All")]
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return summary
+
+    service = TradingService(Settings(env="test"))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+    assert result.valuation_complete
+    assert not result.broker_snapshot_verified
+    assert result.base_currency == "ILS"
+    assert result.items[0].estimated_notional == pytest.approx(221.18)
+    assert result.total_gross_notional == pytest.approx(221.18 * 3.3066199)
+    assert result.items[0].concentration_percent == pytest.approx(221.18 * 3.3066199 / 3380574.43 * 100)
+
+    portfolio.position = 3
+    missing = await service.get_portfolio_risk_snapshot()
+    assert not missing.valuation_complete
+    assert missing.total_gross_notional is None
+    assert missing.items[0].estimated_notional is None
+    assert missing.warnings
+
+    portfolio.position = 4
+    summary.pop()
+    missing_rate = await service.get_portfolio_risk_snapshot()
+    assert missing_rate.items[0].estimated_notional == pytest.approx(221.18)
+    assert missing_rate.items[0].concentration_percent is None
+    assert missing_rate.total_gross_notional is None
+    assert not missing_rate.valuation_complete
+
+
+@pytest.mark.asyncio
+async def test_portfolio_discrepancies_do_not_report_complete_valuation():
+    contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+    position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
+    item = SimpleNamespace(account='DU1', contract=contract, position=4, marketPrice=11, marketValue=44)
+    summary = [value('NetLiquidation', 1000, 'USD')]
+
+    class Client(RiskSession):
+        position_rows = []
+        portfolio_rows = [item]
+        async def positions(self): return self.position_rows
+        async def portfolio(self): return self.portfolio_rows
+        async def account_summary(self): return summary
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    extra_portfolio = await service.get_portfolio_risk_snapshot()
+    assert not extra_portfolio.valuation_complete and extra_portfolio.total_gross_notional is None
+    assert any('do not match' in warning for warning in extra_portfolio.warnings)
+
+    service._client.position_rows = [position, position]
+    duplicate = await service.get_portfolio_risk_snapshot()
+    assert not duplicate.valuation_complete and duplicate.total_gross_notional is None
+    assert any('Duplicate' in warning for warning in duplicate.warnings)
+
+    service._client.position_rows = [position]
+    service._client.portfolio_rows = [item, item]
+    duplicate_portfolio = await service.get_portfolio_risk_snapshot()
+    assert not duplicate_portfolio.valuation_complete and duplicate_portfolio.total_gross_notional is None
+
+    service._client.portfolio_rows = [item]
+    position.position = float('nan')
+    invalid = await service.get_portfolio_risk_snapshot()
+    assert not invalid.valuation_complete and invalid.total_gross_notional is None
+    assert any('invalid quantity' in warning for warning in invalid.warnings)
+
+    position.position = 4
+    contract.conId = 0
+    missing_id = await service.get_portfolio_risk_snapshot()
+    assert not missing_id.valuation_complete and missing_id.total_gross_notional is None
+    assert any('contract ID' in warning for warning in missing_id.warnings)
+
+    contract.conId = 42
+    item.account = ''
+    missing_account = await service.get_portfolio_risk_snapshot()
+    assert not missing_account.valuation_complete and missing_account.total_gross_notional is None
+    assert any('account identity' in warning for warning in missing_account.warnings)
+    item.account = '   '
+    whitespace_account = await service.get_portfolio_risk_snapshot()
+    assert not whitespace_account.valuation_complete and whitespace_account.total_gross_notional is None
+    assert any('account identity' in warning for warning in whitespace_account.warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('security_type', ['OPT', 'FUT', 'FOP', 'BOND', 'CRYPTO', 'EVENT', 'BAG', 'CASH', 'FOREX', 'UNKNOWN'])
+async def test_risk_snapshot_represents_other_products_without_claiming_exposure(security_type):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType=security_type, multiplier='100')
+    position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=2, marketPrice=11, marketValue=22)
+    summary = [value('NetLiquidation', 1000, 'USD')]
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return summary
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+    assert len(result.items) == 1
+    item = result.items[0]
+    if security_type in {'CASH', 'FOREX'}:
+        assert item.instrument_type.value == 'forex'
+    else:
+        assert item.instrument_type is None
+    assert item.sec_type == security_type and item.con_id == 42
+    assert item.multiplier == '100' and item.estimated_notional is None and item.notional_base_currency is None
+    assert item.broker_market_value == (None if security_type == 'BAG' else 22)
+    assert not result.valuation_complete and result.total_gross_notional is None
+    assert any('not established' in warning for warning in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_risk_snapshot_rejects_conflicting_fx_wrong_currency_and_missing_equity():
+    contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+    position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
+    broker_contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+    item = SimpleNamespace(account='DU1', contract=broker_contract, position=4, marketPrice=11, marketValue=44)
+    summary = [value('NetLiquidation', 1000, 'ILS'), value('ExchangeRate', 3, 'USD', 'All'),
+               value('ExchangeRate', 4, 'USD', 'All')]
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [item]
+        async def account_summary(self): return summary
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    duplicate = await service.get_portfolio_risk_snapshot()
+    assert not duplicate.valuation_complete and duplicate.total_gross_notional is None
+    summary.pop()
+    broker_contract.currency = 'EUR'
+    wrong_currency = await service.get_portfolio_risk_snapshot()
+    assert not wrong_currency.valuation_complete and wrong_currency.items[0].broker_market_value is None
+    broker_contract.currency = 'USD'
+    summary[:] = [value('RealCurrency', 'ILS', 'BASE'), value('ExchangeRate', 3, 'USD', 'All')]
+    missing_equity = await service.get_portfolio_risk_snapshot()
+    assert not missing_equity.valuation_complete and missing_equity.total_gross_notional is None
+    assert any('net liquidation' in warning for warning in missing_equity.warnings)
+
+
+@pytest.mark.asyncio
+async def test_overflowing_concentration_is_never_reported_as_complete():
+    contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+    position = SimpleNamespace(account='DU1', contract=contract, position=1, avgCost=1)
+    item = SimpleNamespace(account='DU1', contract=contract, position=1, marketPrice=1, marketValue=1e90)
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [item]
+        async def account_summary(self): return [value('NetLiquidation', 1e-300, 'USD')]
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+    assert not result.valuation_complete and result.total_gross_notional is None
+    assert result.items[0].concentration_percent is None
+    assert any('finite' in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize('defect', ['position_bool', 'portfolio_quantity_bool', 'position_id_bool',
+                                    'portfolio_id_bool', 'portfolio_id_float', 'portfolio_id_sentinel',
+                                    'average_cost_bool', 'market_price_bool', 'market_value_bool', 'zero_value',
+                                    'duplicate_conflicting_row'])
+async def test_ambiguous_portfolio_observations_do_not_claim_complete_valuation(defect):
+    position_contract = SimpleNamespace(conId=1, symbol='ABC', currency='USD', secType='STK')
+    portfolio_contract = SimpleNamespace(conId=1, symbol='ABC', currency='USD', secType='STK')
+    position = SimpleNamespace(account='DU1', contract=position_contract, position=1, avgCost=10)
+    item = SimpleNamespace(account='DU1', contract=portfolio_contract, position=1, marketPrice=10, marketValue=10)
+    rows = [item]
+    if defect == 'position_bool':
+        position.position = True
+    if defect == 'portfolio_quantity_bool':
+        item.position = True
+    if defect == 'position_id_bool':
+        position_contract.conId = True
+    if defect == 'portfolio_id_bool':
+        portfolio_contract.conId = True
+    if defect == 'portfolio_id_float':
+        portfolio_contract.conId = 1.0
+    if defect == 'portfolio_id_sentinel':
+        portfolio_contract.conId = 2147483647
+    if defect == 'average_cost_bool':
+        position.avgCost = True
+    if defect == 'market_price_bool':
+        item.marketPrice = True
+    if defect == 'market_value_bool':
+        item.marketValue = True
+    if defect == 'zero_value':
+        item.marketValue = 0
+    if defect == 'duplicate_conflicting_row':
+        rows.append(SimpleNamespace(account='DU1', contract=portfolio_contract, position=2, marketPrice=10, marketValue=20))
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return rows
+        async def account_summary(self): return [value('NetLiquidation', 1000, 'USD')]
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+    assert not result.valuation_complete and result.total_gross_notional is None
+    assert result.warnings and not result.broker_snapshot_verified
+    if defect in {'portfolio_quantity_bool', 'position_id_bool', 'portfolio_id_bool', 'portfolio_id_float',
+                  'portfolio_id_sentinel', 'market_value_bool', 'zero_value', 'duplicate_conflicting_row'}:
+        assert result.items[0].estimated_notional is None

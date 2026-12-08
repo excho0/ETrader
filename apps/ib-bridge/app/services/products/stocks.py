@@ -6,6 +6,8 @@ from ib_async import Contract, Order, Stock
 
 from app.models.trading import InstrumentContractSpec
 from app.services.products.base import ProductAdapter
+from app.services.products.qualification_session import (capture_qualification_session, require_qualification_session,
+                                                         require_qualified_identity)
 
 
 class StockProductAdapter(ProductAdapter):
@@ -51,6 +53,7 @@ class StockProductAdapter(ProductAdapter):
         spec: InstrumentContractSpec,
     ) -> Contract:
         await client.ensure_connected()
+        broker, generation = capture_qualification_session(client)
         candidate_specs = self._candidate_specs(spec)
 
         errors: list[str] = []
@@ -61,18 +64,22 @@ class StockProductAdapter(ProductAdapter):
                 currency=spec.currency,
                 primaryExchange=candidate["primaryExchange"],
             )
+            require_qualification_session(client, broker, generation)
             try:
-                qualified = await client.ib.qualifyContractsAsync(contract)
-            except Exception as exc:
+                qualified = await broker.qualifyContractsAsync(contract)
+            except Exception:
+                require_qualification_session(client, broker, generation)
+                # Broker exception text can contain account or other private data.
                 errors.append(
                     f"{contract.exchange}/{getattr(contract, 'primaryExchange', None) or '-'} -> "
-                    f"{exc.__class__.__name__}: {exc}"
+                    "broker request failed; details withheld"
                 )
                 continue
 
-            qualified_contracts = [item for item in qualified if item is not None]
-            if qualified_contracts:
-                return qualified_contracts[0]
+            require_qualification_session(client, broker, generation)
+            if qualified == []:
+                continue
+            return require_qualified_identity(qualified, security_type="STK", symbol=spec.symbol, currency=spec.currency)
 
         raise ValueError(
             f"Unable to qualify contract for symbol={spec.symbol}; tried "

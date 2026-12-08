@@ -6,6 +6,8 @@ from ib_async import Contract, Forex, Order
 
 from app.models.trading import InstrumentContractSpec
 from app.services.products.base import ProductAdapter
+from app.services.products.qualification_session import (capture_qualification_session, require_qualification_session,
+                                                         require_qualified_identity)
 
 
 class ForexProductAdapter(ProductAdapter):
@@ -37,15 +39,22 @@ class ForexProductAdapter(ProductAdapter):
         spec: InstrumentContractSpec,
     ) -> Contract:
         await client.ensure_connected()
+        broker, generation = capture_qualification_session(client)
         contract = self._build_contract(spec)
-        qualified = await client.ib.qualifyContractsAsync(contract)
-        qualified_contracts = [item for item in qualified if item is not None]
-        if not qualified_contracts:
+        expected_symbol, expected_currency = contract.symbol, contract.currency
+        require_qualification_session(client, broker, generation)
+        try:
+            qualified = await broker.qualifyContractsAsync(contract)
+        except Exception:
+            require_qualification_session(client, broker, generation)
+            raise
+        require_qualification_session(client, broker, generation)
+        if qualified == []:
             raise ValueError(
                 f"Unable to qualify forex contract for symbol={spec.symbol} "
                 f"currency={spec.currency} exchange={contract.exchange}"
             )
-        return qualified_contracts[0]
+        return require_qualified_identity(qualified, security_type="CASH", symbol=expected_symbol, currency=expected_currency)
 
     async def market_quote(
         self,
