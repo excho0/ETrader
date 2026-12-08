@@ -677,7 +677,9 @@ class TradingService:
 
     async def get_recent_executions(self, requested_account: str | None = None) -> list[ExecutionReportResponse]:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if requested_account:
                 if requested_account not in accounts:
                     raise TradingValidationError("Requested account is not available in the broker session")
@@ -688,10 +690,8 @@ class TradingService:
                 raise TradingValidationError("Select an account when the broker session does not expose exactly one")
             generation = self._client._session_generation
             fills = await self._client.fills()
-            accounts_after = await self._client.managed_accounts()
-            if not self._client.is_connected() or self._client._session_generation != generation or accounts_after != accounts:
-                raise TradingValidationError("Broker session changed while reading executions")
-        if any(not getattr(fill.execution, "acctNumber", "") for fill in fills):
+            await self._verify_risk_session(generation, accounts, "Broker session changed while reading executions")
+        if any(not isinstance(getattr(fill.execution, "acctNumber", None), str) or not fill.execution.acctNumber.strip() for fill in fills):
             raise TradingValidationError("A cached execution lacks account identity")
         selected = [fill for fill in fills if fill.execution.acctNumber == account][-25:]
         reports: list[ExecutionReportResponse] = []
@@ -1165,7 +1165,9 @@ class TradingService:
         if requested_account is not None and not requested_account.strip():
             raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if requested_account:
                 if requested_account not in accounts:
                     raise TradingValidationError("Requested account is not available in the broker session")
@@ -1177,9 +1179,7 @@ class TradingService:
             generation = self._client._session_generation
             trades = await self._client.open_trades()
             fills = await self._client.fills()
-            accounts_after = await self._client.managed_accounts()
-            if not self._client.is_connected() or self._client._session_generation != generation or accounts_after != accounts:
-                raise TradingValidationError("Broker session changed while reading order status")
+            await self._verify_risk_session(generation, accounts, "Broker session changed while reading order status")
 
         matching_trades, matching_fills = [], []
         for row, target, identity, account_field in (
@@ -1189,7 +1189,7 @@ class TradingService:
             if str(getattr(identity, "orderId", "")) != order_id:
                 continue
             row_account = getattr(identity, account_field, "")
-            if not row_account:
+            if not isinstance(row_account, str) or not row_account.strip():
                 raise TradingValidationError("Matching broker record lacks account identity")
             if row_account != account:
                 continue
