@@ -65,6 +65,7 @@ class IBGatewayClient:
         self._execution_snapshot_poisoned_generation: int | None = None
         self._execution_snapshot_last_request: float | None = None
         self._pnl_lock = asyncio.Lock()
+        self._account_summary_observer = None
 
     @property
     def ib(self) -> IB:
@@ -326,6 +327,13 @@ class IBGatewayClient:
     async def account_summary(self) -> list[AccountValue]:
         await self.ensure_connected()
         return await self._ib.accountSummaryAsync()
+
+    async def observe_account_summary(self, *, account: str) -> tuple[list[AccountValue], datetime]:
+        """Observe request-scoped rows; not proof of broker freshness or completeness."""
+        if self._account_summary_observer is None:
+            from app.services.account_summary_observer import AccountSummaryObserver
+            self._account_summary_observer = AccountSummaryObserver(self)
+        return await self._account_summary_observer.observe(account)
 
     async def positions(self) -> list[Position]:
         await self.ensure_connected()
