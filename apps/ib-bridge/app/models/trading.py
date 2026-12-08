@@ -367,6 +367,32 @@ class GenericContractPnLResponse(BaseModel):
                    "freshness are not independently verified. P&L is not product risk or trading approval.")
 
 
+class ContractCapability(BaseModel):
+    sec_type: str
+    description: str
+    discovery: str = 'conditional'
+    generic_quote: str = 'conditional'
+    generic_history: str = 'conditional'
+    generic_position_pnl: str = 'conditional'
+    portfolio_read: str = 'conditional'
+    open_orders_read: str = 'conditional'
+    explicit_combo_quote: str = 'unsupported'
+    explicit_combo_history: str = 'unsupported'
+    option_greeks: str = 'unsupported'
+    risk_preview: str = 'unsupported'
+    paper_margin_preview: str = 'unsupported'
+    paper_execution: str = 'blocked'
+    live_execution: str = 'blocked'
+    notes: list[str] = Field(default_factory=list)
+
+
+class ContractCapabilitiesResponse(BaseModel):
+    products: list[ContractCapability]
+    notice: str = ("Conditional describes a software path, not verified broker availability, entitlement, "
+                   "data completeness or trading permission. Unlisted security types are not guaranteed. "
+                   "The running deployment may differ from this build.")
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType

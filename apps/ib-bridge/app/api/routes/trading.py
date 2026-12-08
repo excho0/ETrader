@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.deps import get_trading_service
 from app.core.instrument_types import InstrumentType
+from app.services.products.capabilities import contract_capabilities
 from app.core.security import (
     DIAGNOSTICS_SCOPE,
     EXECUTE_SCOPE,
@@ -67,6 +68,7 @@ from app.models.trading import (
     QualifiedStockContractResponse,
     ReducePositionRequest,
     BrokerReconciliationResponse,
+    ContractCapabilitiesResponse,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
     SymbolExposureResponse,
@@ -178,6 +180,11 @@ async def generic_contract_pnl(query: GenericContractPnLRequest,
                                trading_service: TradingService = Depends(get_trading_service),
                                _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericContractPnLResponse:
     return await trading_service.get_generic_contract_pnl(query)
+
+
+@router.get('/contracts/capabilities', response_model=ContractCapabilitiesResponse)
+async def generic_contract_capabilities(_: object = Depends(require_http_scopes(READ_SCOPE))) -> ContractCapabilitiesResponse:
+    return contract_capabilities()
 
 
 @router.get("/contracts/portfolio", response_model=GenericPortfolioResponse)
