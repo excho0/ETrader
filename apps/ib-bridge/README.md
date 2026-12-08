@@ -85,8 +85,8 @@ For one-off trades, create a one-use mandate with a short expiry instead of usin
 Typical local settings:
 
 ```sh
-IB_TARGET_MODE=auto
-IB_PREFERRED_MODE=live
+IB_TARGET_MODE=paper
+IB_PREFERRED_MODE=paper
 IB_GATEWAY_HOST=127.0.0.1
 IB_GATEWAY_PAPER_PORT=4002
 IB_GATEWAY_LIVE_PORT=4001
@@ -97,8 +97,8 @@ IB_TWS_HOST=docker.host.internal
 IB_TWS_PAPER_PORT=7497
 IB_TWS_LIVE_PORT=7496
 IB_CLIENT_ID=11
-IB_READ_ONLY=false
-ALLOW_PAPER_ORDERS=true
+IB_READ_ONLY=true
+ALLOW_PAPER_ORDERS=false
 ALLOW_LIVE_ORDERS=false
 ENV=dev
 AUTH_ENABLED=true
@@ -129,6 +129,20 @@ Operational rule:
 - do not enable `ALLOW_LIVE_ORDERS` until you have completed a paper smoke pass and a live runbook review
 
 ## Authentication
+
+Before a production rollout, inspect the running Docker settings without printing
+tokens or account data:
+
+```sh
+uv run python scripts/deployment_preflight.py --bridge etrader-ib-bridge --broker etrader-ib-tws
+```
+
+Use the gateway container name if applicable. An external broker cannot be
+inspected by this command and must be verified separately. Missing explicit
+security settings are reported as blockers, because image defaults can differ.
+The command exits 1 for blockers and 2 if Docker inspection fails. A clean report
+does not establish firewall coverage, credential strength, broker account mode,
+order safety, or readiness for live trading. This command does not change settings.
 
 The service uses a simplified scoped token model:
 
