@@ -18,8 +18,6 @@ class BrokerPrivacyFilter(logging.Filter):
     """Keep selected diagnostic categories without raw broker data or tracebacks."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if getattr(record, "_etrader_privacy_sanitized", False):
-            return True
         name = record.name
         library = name == "ib_async" or name.startswith("ib_async.")
         database = name == "peewee" or name.startswith("peewee.")
@@ -27,7 +25,7 @@ class BrokerPrivacyFilter(logging.Filter):
         broker = name == "uvicorn.app.ib" or name.startswith("uvicorn.app.ib.")
         trading = name == "uvicorn.app.trading" or name.startswith("uvicorn.app.trading.")
         audit = name.startswith("uvicorn.app.audit")
-        framework_error = name in {"uvicorn", "uvicorn.error", "asyncio"} and record.levelno >= logging.ERROR
+        framework_error = name in {"uvicorn", "uvicorn.error", "asyncio"} and record.levelno >= logging.WARNING
         if not (library or database or transport or broker or trading or audit or framework_error):
             return True
 
@@ -39,7 +37,8 @@ class BrokerPrivacyFilter(logging.Filter):
                 message = record.getMessage()
             except Exception:
                 message = ""
-            match = re.match(r"^(?:Error|Warning) ([0-9]{1,6}), reqId -?[0-9]{1,10}:", message)
+            match = (re.match(r"^(?:Error|Warning) ([0-9]{1,6}), reqId -?[0-9]{1,10}:", message)
+                     or re.fullmatch(r"IBKR error code ([0-9]{1,6}); details withheld", message))
             safe_message = f"IBKR error code {match.group(1)}; details withheld" if match else "IBKR diagnostic details withheld"
         elif database:
             safe_message = "Database diagnostic details withheld"
@@ -53,7 +52,6 @@ class BrokerPrivacyFilter(logging.Filter):
         record.exc_info = None
         record.exc_text = None
         record.stack_info = None
-        record._etrader_privacy_sanitized = True
         return True
 
 
@@ -61,19 +59,19 @@ class AccessPrivacyFilter(logging.Filter):
     """Access logs must not contain URLs, query strings or client addresses."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if getattr(record, "_etrader_access_sanitized", False):
-            return True
         args = record.args
-        method = args[1] if isinstance(args, tuple) and len(args) == 5 else None
-        status = args[4] if isinstance(args, tuple) and len(args) == 5 else None
-        method = method if method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} else "UNKNOWN"
+        if isinstance(record.msg, str) and record.msg == "HTTP %s status=%s" and isinstance(args, tuple) and len(args) == 2:
+            method, status = args
+        else:
+            method = args[1] if isinstance(args, tuple) and len(args) == 5 else None
+            status = args[4] if isinstance(args, tuple) and len(args) == 5 else None
+        method = method if isinstance(method, str) and method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} else "UNKNOWN"
         status = status if isinstance(status, int) and 100 <= status <= 599 else "unknown"
         record.msg = "HTTP %s status=%s"
         record.args = (method, status)
         record.exc_info = None
         record.exc_text = None
         record.stack_info = None
-        record._etrader_access_sanitized = True
         return True
 
 
