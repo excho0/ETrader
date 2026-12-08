@@ -42,6 +42,7 @@ async def test_later_qualification_candidate_can_succeed():
             raise RuntimeError('private broker payload')
         return [contract]
     async def connected(): pass
-    client = SimpleNamespace(ib=SimpleNamespace(qualifyContractsAsync=qualify), ensure_connected=connected)
+    client = SimpleNamespace(ib=SimpleNamespace(qualifyContractsAsync=qualify), ensure_connected=connected,
+                             is_connected=lambda: True, _session_generation=1)
     result = await StockProductAdapter().qualify_contract(client, InstrumentContractSpec(symbol='ABC'))
     assert len(calls) == 2 and result is calls[1]
