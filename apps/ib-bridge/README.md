@@ -77,6 +77,11 @@ Mandates should stay narrow:
 
 For one-off trades, create a one-use mandate with a short expiry instead of using a separate approval model.
 
+Mandate creation, approval, rejection, revocation and consumption commit their
+SQLite state and audit event together. Audit actors are self-reported labels,
+not independently verified identities. This transaction does not cover broker
+activity or prove order submission, acknowledgement or execution.
+
 ## Environment
 
 Typical local settings:
