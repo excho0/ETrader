@@ -125,3 +125,9 @@ async def test_percent_sizing_rejects_foreign_only_buying_power():
     with pytest.raises(TradingValidationError, match='Buying power is unavailable'):
         await service.get_cash_sizing(CashSizingRequest(symbol='AAPL', currency='USD', reference_price=10,
                                                         budget_type='buying_power_percent', budget_value=10))
+
+
+@pytest.mark.parametrize('value, expected', [(-1, None), ('nan', None), ('inf', None), (0, 0), (250, 250)])
+async def test_gross_position_value_must_be_a_nonnegative_finite_magnitude(value, expected):
+    result = await risk_snapshot([row('NetLiquidation', 1000, 'USD'), row('GrossPositionValue', value, 'USD')])
+    assert result.gross_position_value == expected

@@ -968,3 +968,18 @@ async def test_other_contract_unknown_or_mismatched_currency_blocks_gross_risk(c
     guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
                                                                         order_type='LMT', limit_price=100))
     assert any('other' in b and 'gross exposure' in b for b in guard.blockers)
+
+
+@pytest.mark.parametrize('value', [-1000.0, float('nan'), float('inf'), float('-inf')])
+async def test_invalid_gross_position_value_blocks_risk_guard(value):
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True,
+                                          ib_read_only=False, risk_max_daily_new_exposure=5000))
+    original = service.get_account_risk_snapshot
+
+    async def account_snapshot():
+        return (await original()).model_copy(update={'gross_position_value': value})
+
+    service.get_account_risk_snapshot = account_snapshot
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                        order_type='LMT', limit_price=100))
+    assert any('Cannot calculate gross exposure' in blocker for blocker in guard.blockers)

@@ -3124,7 +3124,8 @@ class TradingService:
                 blockers.append("Cannot calculate gross exposure: visible orders on other contracts could not be valued")
             elif exposure.other_open_order_count and exposure.other_open_order_base_currency != account_risk.base_currency:
                 blockers.append("Cannot calculate gross exposure: other-order base currency differs from the risk account")
-            elif (gross_position_value is None or estimated_notional_base is None or pending_notional_base is None
+            elif (gross_position_value is None or not math.isfinite(gross_position_value) or gross_position_value < 0
+                    or estimated_notional_base is None or pending_notional_base is None
                     or not math.isfinite(pending_notional_base)):
                 blockers.append("Cannot calculate gross exposure: account value or exchange rate is unavailable")
             elif (gross_position_value + estimated_notional_base + pending_notional_base
@@ -4849,7 +4850,12 @@ class TradingService:
                               account: str | None, currency: str | None) -> float | None:
         if not account or not currency:
             return None
-        return cls._summary_float(summary, tag, account=account, currency=currency)
+        value = cls._summary_float(summary, tag, account=account, currency=currency)
+        # GrossPositionValue is a magnitude. A negative value is not a credit
+        # against pending exposure and cannot be used to authorize an order.
+        if tag == "GrossPositionValue" and value is not None and value < 0:
+            return None
+        return value
 
     @classmethod
     def _exchange_rate_to_base(cls, summary: list[BrokerAccountValue], account: str | None,
