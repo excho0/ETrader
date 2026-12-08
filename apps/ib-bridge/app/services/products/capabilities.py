@@ -18,10 +18,12 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
         if sec_type in {"STK", "CASH", "OPT", "FUT", "FOP", "CFD", "BOND", "CMDTY", "FUND", "WAR", "IOPT", "CRYPTO"}:
             item.paper_margin_preview = "experimental_paper_opt_in"
             item.notes.append("Paper-only what-if requires explicit opt-in and broker support; real execution remains separately controlled.")
-        if sec_type in {"STK", "CASH"}:
-            item.guarded_paper_execution = "blocked"
-            item.risk_preview = "estimate_only"
-            item.notes.append("Risk preview is incomplete and is not execution approval; Paper execution remains blocked.")
+        if sec_type in {'STK', 'CASH'}:
+            item.risk_preview = 'estimate_only'
+            item.paper_order_adapter = 'conditional'
+            item.guarded_paper_execution = 'blocked'
+            item.notes.append('Stock and FX Paper order adapters exist, but submission is currently hard-blocked until account values and account-wide FX exposure are independently verified; this build has no runtime override.')
+            item.notes.append('Risk preview is incomplete and is not execution approval.')
         else:
             item.notes.append("Product-specific order execution and risk controls are not implemented.")
         if sec_type == "CASH":

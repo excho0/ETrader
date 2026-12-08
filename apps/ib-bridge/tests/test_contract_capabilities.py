@@ -6,7 +6,10 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     rows = {item.sec_type: item for item in response.products}
     assert len(rows) == len(response.products)
     assert {'STK', 'CASH', 'OPT', 'FUT', 'FOP', 'BOND', 'BAG', 'CONTFUT'} <= rows.keys()
-    assert all(row.paper_execution == row.live_execution == 'blocked' for row in rows.values())
+    assert all(row.live_execution == row.paper_execution == 'blocked' for row in rows.values())
+    assert rows['STK'].paper_order_adapter == rows['CASH'].paper_order_adapter == 'conditional'
+    assert rows['STK'].guarded_paper_execution == rows['CASH'].guarded_paper_execution == 'blocked'
+    assert all(row.paper_order_adapter == 'unsupported' for key, row in rows.items() if key not in {'STK', 'CASH'})
     assert rows['STK'].paper_margin_preview == 'experimental_paper_opt_in'
     assert rows['BAG'].paper_margin_preview == 'unsupported'
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'unsupported'
