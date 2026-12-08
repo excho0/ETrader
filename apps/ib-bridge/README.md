@@ -292,6 +292,12 @@ qualification, immediately before the broker submission call. If either side
 has expired during order preparation, submission fails closed. Receipt time
 still does not guarantee exchange freshness or bound the execution price.
 
+Bridge market-data requests are serialized and detach stale cached ticker objects
+before a new subscription. Returned observations are snapshots. This prevents a
+prior subscription's values from being presented as new by this bridge, but does
+not establish external market-data entitlement, exchange freshness or execution
+price; other clients and subscriptions remain outside this protection.
+
 If the final quote-age guard rejects a single market order before entering the
 broker call, the matching durable intent is recorded as `not_sent`. That request
 ID remains consumed, while a new request ID may be evaluated normally. If the
