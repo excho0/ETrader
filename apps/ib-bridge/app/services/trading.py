@@ -1252,8 +1252,9 @@ class TradingService:
             if request.account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
             generation = self._client._session_generation
+            await self._verify_risk_session(generation, accounts, "Broker session changed before P&L cancellation")
             requested = await self._client.cancel_pnl_subscription(account=request.account,
-                model_code=request.model_code, con_id=request.con_id)
+                model_code=request.model_code, con_id=request.con_id, expected_generation=generation, expected_accounts=accounts)
             await self._verify_risk_session(generation, accounts, "Broker session changed during P&L cancellation")
             return CancelPnLSubscriptionResponse(cancellation_requested=requested)
 

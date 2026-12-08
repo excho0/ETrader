@@ -18,6 +18,8 @@ def broker(monkeypatch):
     monkeypatch.setattr(client, 'is_connected', lambda: True)
     async def connected(): pass
     monkeypatch.setattr(client, 'ensure_connected', connected)
+    async def accounts(): return ['DU123']
+    monkeypatch.setattr(client, 'managed_accounts', accounts)
     monkeypatch.setattr(client.ib.client, 'getReqId', lambda: 101)
     monkeypatch.setattr(client.ib.client, 'reqPnLSingle', lambda *args: None)
     monkeypatch.setattr(client.ib.client, 'reqPnL', lambda *args: None)
@@ -123,9 +125,9 @@ async def test_cancel_subscription_matches_exact_model_and_is_idempotent(monkeyp
     monkeypatch.setattr(client.ib.client, 'cancelPnL', lambda req_id: cancelled.append(req_id))
     client.ib.reqPnL('DU123', 'MODEL_A')
     client.ib.reqPnL('DU123', '')
-    assert await client.cancel_pnl_subscription(account='DU123', model_code='', con_id=None)
+    assert await client.cancel_pnl_subscription(account='DU123', model_code='', con_id=None, expected_generation=0, expected_accounts=['DU123'])
     assert cancelled == [102] and client.ib.pnl('DU123')[0].modelCode == 'MODEL_A'
-    assert not await client.cancel_pnl_subscription(account='DU123', model_code='', con_id=None)
+    assert not await client.cancel_pnl_subscription(account='DU123', model_code='', con_id=None, expected_generation=0, expected_accounts=['DU123'])
     assert cancelled == [102]
 
 
@@ -138,7 +140,7 @@ async def test_cancel_single_subscription_preserves_other_contracts(monkeypatch)
     monkeypatch.setattr(client.ib.client, 'cancelPnLSingle', lambda req_id: cancelled.append(req_id))
     client.ib.reqPnLSingle('DU123', '', 42)
     client.ib.reqPnLSingle('DU123', '', 43)
-    assert await client.cancel_pnl_subscription(account='DU123', model_code='', con_id=42)
+    assert await client.cancel_pnl_subscription(account='DU123', model_code='', con_id=42, expected_generation=0, expected_accounts=['DU123'])
     assert cancelled == [101] and [p.conId for p in client.ib.pnlSingle('DU123')] == [43]
 
 

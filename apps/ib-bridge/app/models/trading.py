@@ -643,7 +643,7 @@ class CancelPnLSubscriptionRequest(BaseModel):
 class CancelPnLSubscriptionResponse(BaseModel):
     cancellation_requested: bool
     notice: str = ("Only the matching subscription on this connection is affected. "
-                   "Broker-side cancellation acknowledgement is not established.")
+                   "Broker-side cancellation acknowledgement is not established; no orders are canceled.")
 
 
 class ConnectivityProbeResponse(BaseModel):
