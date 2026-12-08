@@ -40,6 +40,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    OptionChainRequest,
+    OptionChainsResponse,
     MarketRuleResponse,
     ContractVenueMarketRuleRequest,
     ContractVenueMarketRuleResponse,
@@ -153,6 +155,19 @@ async def market_rule(market_rule_id: StrictInt) -> MarketRuleResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_market_rule(market_rule_id)
+
+
+@mcp.tool(
+    name="trading_discover_option_chains",
+    title="Discover option chains",
+    description="Read option-chain expirations, strikes, multipliers and trading classes for a uniquely identified underlying. Individual combinations must still be qualified.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def option_chains(query: OptionChainRequest) -> OptionChainsResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_option_chains(query)
 
 
 @mcp.tool(name="trading_contract_venue_market_rule", title="Resolve a contract venue market rule",

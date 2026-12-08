@@ -52,6 +52,9 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    OptionChainRequest,
+    OptionChainItem,
+    OptionChainsResponse,
     GenericHistoryRequest,
     GenericHistoryResponse,
     PriceIncrementItem,
@@ -249,6 +252,9 @@ class _NullIBGatewayClient:
 
     async def get_market_rule(self, market_rule_id: int):
         raise TradingConnectionError("Trading service is not available")
+
+    async def option_chains(self, query: OptionChainRequest):
+        raise TradingConnectionError("IB client is not available in test mode")
 
     async def discover_contracts(self, query: ContractDiscoveryRequest):
         raise TradingConnectionError("IB client is not available in test mode")
@@ -579,6 +585,37 @@ class TradingService:
             total_bars=len(bars), truncated=len(bars) > len(selected),
             bars=[self._normalize_historical_bar(bar) for bar in selected],
         )
+
+    async def get_option_chains(self, query: OptionChainRequest) -> OptionChainsResponse:
+        try:
+            async with self._request_lock:
+                underlying, chains = await self._client.option_chains(query)
+        except ValueError:
+            failed = True
+        else:
+            failed = False
+        if failed:
+            raise TradingValidationError("Option chain discovery failed")
+        items = []
+        for chain in chains[:query.max_chains]:
+            raw_id = chain.underlyingConId
+            if isinstance(raw_id, bool) or not (isinstance(raw_id, int) or
+                    (isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdecimal() and len(raw_id) <= 10)):
+                raise TradingValidationError("Option chain underlying identity is invalid")
+            if int(raw_id) != underlying.conId:
+                raise TradingValidationError("Option chain underlying does not match resolved contract")
+            expirations = sorted(set(chain.expirations))
+            strikes = sorted({float(value) for value in chain.strikes if math.isfinite(float(value))})
+            items.append(OptionChainItem(
+                exchange=chain.exchange, underlying_con_id=int(raw_id),
+                trading_class=chain.tradingClass, multiplier=chain.multiplier,
+                expirations=expirations[:query.max_expirations], strikes=strikes[:query.max_strikes],
+                total_expirations=len(expirations), total_strikes=len(strikes),
+                truncated=len(expirations) > query.max_expirations or len(strikes) > query.max_strikes,
+            ))
+        return OptionChainsResponse(underlying_con_id=underlying.conId, underlying_symbol=underlying.symbol,
+            underlying_sec_type=underlying.secType, chains=items, total_chains=len(chains),
+            truncated=len(chains) > query.max_chains or any(item.truncated for item in items))
 
     async def get_generic_portfolio(self, requested_account: str | None = None) -> GenericPortfolioResponse:
         async with self._request_lock:
