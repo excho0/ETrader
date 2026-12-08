@@ -44,13 +44,38 @@ class AccountMultiObserver:
         self.poisoned_generation = None
         self.original_row = self.ib.wrapper.accountUpdateMulti
         self.original_end = self.ib.wrapper.accountUpdateMultiEnd
+        self.decoder = self.ib.client.decoder
+        self.original_decoder = self.decoder.handlers[73]
+        self.decoder.handlers[73] = self._decode_row
         self.ib.wrapper.accountUpdateMulti = self._on_row
         self.ib.wrapper.accountUpdateMultiEnd = self._on_end
 
     def _hooks_intact(self):
         return (self.client.ib is self.ib
+                and self.ib.client.decoder is self.decoder
+                and self.decoder.handlers.get(73) == self._decode_row
                 and self.ib.wrapper.accountUpdateMulti == self._on_row
                 and self.ib.wrapper.accountUpdateMultiEnd == self._on_end)
+
+    def _decode_row(self, fields):
+        # ib_async can swallow a malformed row and still process its end
+        # marker. Preserve foreign callbacks but invalidate an owned or
+        # uncorrelatable malformed message instead of accepting partial data.
+        try:
+            req_id = int(fields[2])
+        except (IndexError, TypeError, ValueError, OverflowError):
+            for state in self.owned.values():
+                if state is not None and not state['ended']:
+                    state['invalid'] = True
+            return
+        if req_id in self.owned:
+            state = self.owned[req_id]
+            if state is None or state['ended']:
+                return
+            if len(fields) < 8 or any(not isinstance(value, str) for value in fields[2:8]):
+                state['invalid'] = True
+                return
+        self.original_decoder(fields)
 
     def _on_row(self, req_id, account, model, tag, value, currency):
         if req_id not in self.owned:
@@ -150,7 +175,7 @@ class AccountMultiObserver:
             self.owned[req_id] = state
             errors = []
             def on_error(callback_id, _code, _message, _contract):
-                if callback_id == req_id:
+                if callback_id == req_id and not errors:
                     errors.append(True)
             self.ib.errorEvent.connect(on_error)
             sent = False
