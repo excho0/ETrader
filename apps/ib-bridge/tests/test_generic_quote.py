@@ -4,7 +4,13 @@ from ib_async import Contract, ContractDetails, OptionComputation, Ticker
 from app.core.config import Settings
 from app.models.trading import GenericContractQuoteRequest
 from app.services.ib_client import IBGatewayClient
+from app.services.products.capabilities import contract_capabilities
 from app.services.trading import TradingService
+
+GENERIC_QUOTE_SEC_TYPES = tuple(
+    capability.sec_type for capability in contract_capabilities().products
+    if capability.generic_quote != "unsupported"
+)
 
 
 @pytest.mark.asyncio
@@ -50,6 +56,37 @@ async def test_generic_quote_rejects_ambiguous_and_combo_contracts():
     client.discover_contracts = combo
     with pytest.raises(ValueError, match="BAG"):
         await client.generic_contract_quote(con_id=123, exchange="SMART")
+
+
+@pytest.mark.parametrize("sec_type", GENERIC_QUOTE_SEC_TYPES)
+async def test_generic_quote_routes_each_advertised_security_type(sec_type):
+    client = IBGatewayClient(Settings(env="test"))
+    client._session_generation = 1
+    requested = []
+    contract = Contract(secType=sec_type, conId=123, symbol="XYZ", currency="USD", exchange="SMART")
+
+    async def connected():
+        return None
+
+    async def discover(query):
+        return [ContractDetails(contract=contract)]
+
+    async def market_data(requested_contract, *, market_data_type, signed_quotes=False):
+        requested.append((requested_contract.secType, market_data_type))
+        ticker = Ticker()
+        ticker.marketDataType = market_data_type
+        ticker.bid, ticker.ask, ticker.last = 10, 11, 10.5
+        return ticker
+
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.discover_contracts = discover
+    client.request_market_data = market_data
+    resolved, _, mode = await client.generic_contract_quote(con_id=123, exchange="SMART")
+
+    assert resolved.secType == sec_type
+    assert requested == [(sec_type, 1)]
+    assert mode == "live"
 
 
 def test_signed_quotes_require_size_for_nonpositive_values():
