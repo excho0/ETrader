@@ -1,4 +1,5 @@
 """Partial broker-observation intake; never a reconciliation or order gate."""
+import json
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
 
@@ -58,6 +59,19 @@ def ingest_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecu
         if micros <= 0 or micros > 2**63 - 1:
             raise LedgerError("Execution notional exceeds supported range")
         amount = f"{micros // 1_000_000}.{micros % 1_000_000:06d}"
-        prepared.append(ExposureFill(execution.execution_id, None, amount, timestamp))
+        # Exact source evidence is stored with the amount. It is not proof of
+        # origin or coverage; differing source fields require reconciliation.
+        evidence = {"version": 1, "account": account, "execution_id": execution.execution_id,
+                    "contract_id": execution.contract_id, "security_type": execution.security_type,
+                    "symbol": execution.symbol, "local_symbol": execution.local_symbol,
+                    "trading_class": execution.trading_class, "currency": execution.currency,
+                    "multiplier": execution.multiplier, "side": execution.side,
+                    "quantity": execution.quantity, "price": execution.price,
+                    "executed_at": execution.executed_at, "pending_price_revision": execution.pending_price_revision,
+                    "client_id": execution.client_id, "order_id": execution.order_id,
+                    "permanent_id": execution.permanent_id, "order_reference": execution.order_reference,
+                    "model_code": execution.model_code}
+        serialized = json.dumps(evidence, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        prepared.append(ExposureFill(execution.execution_id, None, amount, timestamp, serialized))
     ledger.record_fills(account, prepared)
     return len(prepared)

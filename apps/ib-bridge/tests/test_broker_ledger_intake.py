@@ -92,3 +92,41 @@ async def test_broker_service_observation_flows_to_ledger_without_authorizing(le
     state = ledger.snapshot('DU1', NOW)
     assert state['filled_micros'] == 20_000_000
     assert not observed.history_complete and not state['reconciled'] and not state['authorizes_live_execution']
+
+
+def test_same_notional_different_execution_evidence_is_not_replay(ledger):
+    first = execution('same.01', quantity='2', price='5', contract_id=7)
+    ingest_stock_observations(ledger, snapshot(first), account='DU1')
+    for changed in (execution('same.01', quantity='5', price='2', contract_id=7),
+                    execution('same.01', quantity='2', price='5', contract_id=8)):
+        with pytest.raises(LedgerError, match='evidence differs'):
+            ingest_stock_observations(ledger, snapshot(execution('new.01'), changed), account='DU1')
+        assert ledger.snapshot('DU1', NOW)['filled_micros'] == 10_000_000
+
+
+def test_recorded_evidence_survives_restart_and_legacy_is_not_upgraded_silently(ledger):
+    import json
+    import sqlite3
+    first = execution('same.01', quantity='2', price='5')
+    ingest_stock_observations(ledger, snapshot(first), account='DU1')
+    reopened = DailyExposureLedger(ledger.path)
+    assert ingest_stock_observations(reopened, snapshot(first), account='DU1') == 1
+    with sqlite3.connect(ledger.path) as db:
+        stored = db.execute('SELECT evidence_json FROM exposure_fill_evidence WHERE account=? AND execution_id=?',
+                            ('DU1', 'same.01')).fetchone()
+    assert json.loads(stored[0])['quantity'] == '2'
+    reopened.record_fill('DU1', 'legacy.01', None, '10', NOW)
+    with pytest.raises(LedgerError, match='evidence differs or is unavailable'):
+        ingest_stock_observations(reopened, snapshot(execution('legacy.01', quantity='2', price='5')), account='DU1')
+    assert reopened.snapshot('DU1', NOW)['filled_micros'] == 20_000_000
+
+
+def test_invalid_or_downgraded_evidence_cannot_change_ledger(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    with pytest.raises(LedgerError, match='evidence is invalid'):
+        ledger.record_fills('DU1', [ExposureFill('bad.01', None, '1', NOW, '{"v": NaN}')])
+    assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
+    ingest_stock_observations(ledger, snapshot(execution('stored.01', quantity='2', price='5')), account='DU1')
+    with pytest.raises(LedgerError, match='evidence differs'):
+        ledger.record_fill('DU1', 'stored.01', None, '10', NOW)
+    assert ledger.snapshot('DU1', NOW)['filled_micros'] == 10_000_000
