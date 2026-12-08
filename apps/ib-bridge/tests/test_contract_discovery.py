@@ -124,3 +124,12 @@ async def test_discovery_rejects_unbounded_timeout_before_connecting(timeout):
     with pytest.raises(TradingValidationError, match="finite timeout"):
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
     client.ensure_connected.assert_not_awaited()
+
+
+@pytest.mark.parametrize('identity', [
+    {'sec_type': 'IOPT', 'con_id': 123},
+    {'sec_type': 'iopt', 'local_symbol': 'ABC123'},
+])
+def test_iopt_accepts_specific_identifiers(identity):
+    query = ContractDiscoveryRequest(**identity)
+    assert query.con_id == 123 or query.local_symbol == 'ABC123'
