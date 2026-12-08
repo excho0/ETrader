@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from typing import Protocol, TYPE_CHECKING
 
 from ib_async import Contract, Trade
@@ -47,6 +49,11 @@ class ProductAdapter(Protocol):
         limit_price: float | None,
         stop_price: float | None,
         time_in_force: str,
+        binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
+        market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+        account_observed_at: datetime | None = None,
     ) -> Trade: ...
 
     async def place_bracket_order(
@@ -60,6 +67,10 @@ class ProductAdapter(Protocol):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
+        account_observed_at: datetime | None = None,
     ) -> list[Trade]: ...
 
     async def place_position_exit_oca(
@@ -71,4 +82,7 @@ class ProductAdapter(Protocol):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
     ) -> tuple[str, Trade, Trade]: ...

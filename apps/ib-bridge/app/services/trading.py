@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import math
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from decimal import Decimal
 from fractions import Fraction
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -21,7 +23,6 @@ from pydantic import BaseModel
 from app.core.config import Settings
 from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
-from app.services.risk import account_value_execution_gate
 from app.services.products.quote_values import generic_quote_values
 from app.db import (
     ApprovalMandateStore,
@@ -29,10 +30,12 @@ from app.db import (
     IdempotencyRecord,
     OrderLifecycleRecord,
     PositionSnapshotRecord,
+    SubmissionIntent,
+    database,
     dump_json,
     initialize_database,
 )
-from app.core.errors import TradingConnectionError, TradingValidationError
+from app.core.errors import PreSendAccountObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.models.health import PublicHealthResponse, ReadinessResponse
 from app.models.trading import (
     AccountRiskSnapshotResponse,
@@ -49,44 +52,55 @@ from app.models.trading import (
     CashSizingResponse,
     CancelAllOrdersResponse,
     ClosePositionRequest,
+    SubmissionBrokerObservation,
+    ObservedSubmissionOrder,
+    ObservedSubmissionFill,
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
-    OptionChainRequest,
-    OptionChainItem,
-    OptionChainsResponse,
-    GenericHistoryRequest,
-    GenericHistoryResponse,
-    PriceIncrementItem,
-    MarketRuleResponse,
     ContractVenueMarketRuleRequest,
     ContractVenueMarketRuleResponse,
-    MarketDepthVenue,
-    MarketDepthVenuesResponse,
     StockSymbolSearchRequest,
     StockSymbolSearchResponse,
     StockSymbolMatch,
-    GenericContractQuoteRequest,
-    GenericContractQuoteResponse,
+    GenericPortfolioItem,
+    GenericPortfolioResponse,
+    GenericOpenOrderItem,
+    GenericOpenOrdersResponse,
+    MarketRuleResponse,
+    PriceIncrementItem,
+    ContractComboLeg,
     ComboQuoteRequest,
     ComboQuoteResponse,
     ComboHistoryRequest,
     ComboHistoryResponse,
-    OptionGreeks,
-    OptionModelSensitivity,
-    GenericOpenOrderItem,
-    GenericOpenOrdersResponse,
-    GenericContractPnLRequest,
-    GenericContractPnLResponse,
-    GenericPortfolioItem,
-    GenericPortfolioResponse,
-    ContractComboLeg,
+    ComboLegHistoryItem,
+    ComboLegHistoryResponse,
     DeltaNeutralFields,
     SecurityIdentifier,
     BondContractDetails,
     DiscoveredContract,
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
+    MarketDepthVenue,
+    MarketDepthVenuesResponse,
+    GenericContractPnLRequest,
+    GenericContractPnLResponse,
+    OptionGreeks,
+    OptionModelSensitivity,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
+
+    OptionChainRequest,
+    OptionChainItem,
+    OptionChainsResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
+    BrokerExecutionObservation,
+    BrokerExecutionLegObservation,
+    BrokerExecutionSnapshot,
+    PaperMarginPreviewRequest,
+    PaperMarginPreviewResponse,
     ExecutionQualityResponse,
     HistoricalBarResponse,
     HistoricalBarsResponse,
@@ -113,11 +127,14 @@ from app.models.trading import (
     PolicyProfileResponse,
     PortfolioRiskItem,
     PortfolioRiskSnapshotResponse,
-    CancelPnLSubscriptionRequest,
-    CancelPnLSubscriptionResponse,
     PnLSubscriptionItem,
     PnLSubscriptionsResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
     PositionExitOcaRequest,
+    OcaPairApprovalRequest,
+    OcaPairApprovalScope,
+    OcaPairRiskPreviewResponse,
     PositionSnapshotResponse,
     PositionActionPlanResponse,
     PositionResponse,
@@ -132,6 +149,9 @@ from app.models.trading import (
     TradeCandidateEvaluationResponse,
 )
 from app.services.news.registry import get_news_adapter
+from app.services import execution_guard, submission_journal
+from app.services.risk import account_value_execution_gate
+from app.services.paper_ack import PaperAcknowledgements
 from app.services.products.registry import list_supported_instrument_types
 if TYPE_CHECKING:
     from ib_async import AccountValue as BrokerAccountValue
@@ -190,6 +210,7 @@ class TradingRuntime:
     idempotency_records: dict[str, OrderSubmissionResponse] = field(default_factory=dict)
     pending_request_ids: set[str] = field(default_factory=set)
     idempotency_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    execution_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     audit_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     active_database_mode: Literal["paper", "live"] | None = None
     active_database_path: str | None = None
@@ -221,6 +242,7 @@ def _json_object(raw: str | None) -> dict[str, object]:
 class _NullIBGatewayClient:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        self.ib = object()
         self.connected_mode: Literal["paper", "live"] | None = None
         self.connected_host: str | None = None
         self.connected_port: int | None = None
@@ -249,13 +271,7 @@ class _NullIBGatewayClient:
     async def managed_accounts(self) -> list[str]:
         return []
 
-    async def resolve_contract_venue_market_rule(self, query: ContractVenueMarketRuleRequest):
-        raise TradingConnectionError("Trading service is not available")
-
-    async def get_market_rule(self, market_rule_id: int):
-        raise TradingConnectionError("Trading service is not available")
-
-    async def option_chains(self, query: OptionChainRequest):
+    async def market_rule(self, market_rule_id: int):
         raise TradingConnectionError("IB client is not available in test mode")
 
     async def combo_contract_history(self, query: ComboHistoryRequest):
@@ -325,6 +341,13 @@ class TradingService:
                                   increments=sorted(values, key=lambda item: item.low_edge),
                                   observed_at=observation.observed_at, from_cache=observation.from_cache)
 
+    async def get_market_rule(self, market_rule_id: int) -> MarketRuleResponse:
+        if type(market_rule_id) is not int or not 0 < market_rule_id < 2147483647:
+            raise TradingValidationError("Market rule ID must be a positive broker ID")
+        async with self._request_lock:
+            observation = await self._client.market_rule(market_rule_id)
+        return self._market_rule_response(market_rule_id, observation)
+
     async def resolve_contract_venue_market_rule(self, query: ContractVenueMarketRuleRequest) -> ContractVenueMarketRuleResponse:
         """Resolve a venue-aligned rule in one session; this never validates an order."""
         async with self._request_lock:
@@ -390,23 +413,6 @@ class TradingService:
                 status="available" if resolved.available else "bands_unavailable", increments=resolved.increments,
                 observed_at=resolved.observed_at, from_cache=resolved.from_cache)
 
-    async def get_market_rule(self, market_rule_id: int) -> MarketRuleResponse:
-        if type(market_rule_id) is not int or not 0 < market_rule_id < 2147483647:
-            raise TradingValidationError("Market rule ID must be a positive broker ID")
-        observation = await self._client.market_rule(market_rule_id)
-        values = []
-        edges = set()
-        for item in observation.increments:
-            edge = self._normalize_optional_float(item.lowEdge)
-            increment = self._normalize_optional_float(item.increment)
-            if edge is None or increment is None or increment <= 0 or edge in edges:
-                raise TradingValidationError("Broker returned an invalid market rule increment")
-            edges.add(edge)
-            values.append(PriceIncrementItem(low_edge=edge, increment=increment))
-        return MarketRuleResponse(market_rule_id=market_rule_id, available=bool(values),
-                                  increments=sorted(values, key=lambda item: item.low_edge),
-                                  observed_at=observation.observed_at, from_cache=observation.from_cache)
-
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
         async with self._request_lock:
             details = await self._client.discover_contracts(query)
@@ -443,6 +449,24 @@ class TradingService:
                     next_option_type=item.nextOptionType or None,
                     next_option_partial_reported=True if item.nextOptionPartial else None, notes=item.notes or None,
                 )
+            # IB defines these as parallel lists. Never zip mismatched lists:
+            # doing so could silently associate a rule with the wrong venue.
+            venues = [v.strip() for v in (item.validExchanges or "").split(",")]
+            rules = [v.strip() for v in (item.marketRuleIds or "").split(",")]
+            venue_rules = []
+            venue_warning = None
+            if not item.validExchanges and not item.marketRuleIds:
+                venue_warning = "Broker did not provide exchange-to-market-rule mapping."
+            elif (len(venues) != len(rules) or any(not v for v in venues)
+                  or len({v.upper() for v in venues}) != len(venues)):
+                venue_warning = "Broker returned an ambiguous exchange-to-market-rule mapping."
+            else:
+                for venue, rule in zip(venues, rules, strict=True):
+                    rule_id = int(rule) if rule.isascii() and rule.isdecimal() and len(rule) <= 10 else 0
+                    if not 0 < rule_id < 2147483647:
+                        rule_id = None
+                        venue_warning = "Some venues have no usable broker market rule ID."
+                    venue_rules.append({"exchange": venue, "market_rule_id": rule_id})
             results.append(DiscoveredContract(
                 con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
                 exchange=contract.exchange, primary_exchange=contract.primaryExchange,
@@ -460,7 +484,8 @@ class TradingService:
                 min_size=self._normalize_optional_float(item.minSize),
                 size_increment=self._normalize_optional_float(item.sizeIncrement),
                 order_types=item.orderTypes, valid_exchanges=item.validExchanges,
-                market_rule_ids=item.marketRuleIds, time_zone=item.timeZoneId,
+                market_rule_ids=item.marketRuleIds, venue_market_rules=venue_rules,
+                venue_rule_warning=venue_warning, time_zone=item.timeZoneId,
                 trading_hours=item.tradingHours, liquid_hours=item.liquidHours,
                 underlying_con_id=item.underConId,
                 underlying_symbol=item.underSymbol, underlying_sec_type=item.underSecType,
@@ -474,6 +499,30 @@ class TradingService:
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
                                          total_matches=len(details), truncated=len(details) > query.limit)
+
+    async def paper_margin_preview(self, query: PaperMarginPreviewRequest) -> PaperMarginPreviewResponse:
+        try:
+            async with self._request_lock:
+                contract, state = await self._client.paper_margin_preview(query)
+        except asyncio.TimeoutError as exc:
+            raise TradingConnectionError("Paper margin preview timed out; reconnect before retrying") from exc
+        def amount(value: object, *, nonnegative: bool = False) -> str | None:
+            try:
+                number = Decimal(str(value))
+                if not number.is_finite() or number.copy_abs() >= Decimal("1e100") or (nonnegative and number < 0):
+                    return None
+                return str(number)
+            except (InvalidOperation, ValueError, TypeError):
+                return None
+        warning = str(getattr(state, "warningText", "") or "")
+        return PaperMarginPreviewResponse(
+            account=query.account, con_id=contract.conId, security_type=contract.secType, exchange=contract.exchange,
+            initial_margin_change=amount(getattr(state, "initMarginChange", None)),
+            maintenance_margin_change=amount(getattr(state, "maintMarginChange", None)),
+            equity_with_loan_change=amount(getattr(state, "equityWithLoanChange", None)),
+            commission=amount(getattr(state, "commission", None), nonnegative=True),
+            commission_currency=str(getattr(state, "commissionCurrency", "") or "") or None,
+            warning=warning[:2048] or None, warning_truncated=len(warning) > 2048)
 
     async def get_market_depth_venues(self, limit: int = 100) -> MarketDepthVenuesResponse:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
@@ -595,6 +644,65 @@ class TradingService:
             quote_available=bid is not None or ask is not None, availability_note=note,
         )
 
+    async def get_combo_leg_history(self, query: ComboHistoryRequest) -> ComboLegHistoryResponse:
+        results: list[ComboLegHistoryItem] = []
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            generation = self._client._session_generation
+            session_consistent = self._client.is_connected()
+            for leg in query.legs:
+                normalized_leg = leg.model_copy(update={"exchange": leg.exchange.upper()})
+                if not session_consistent:
+                    results.append(ComboLegHistoryItem(leg=normalized_leg, error="Broker session changed; request not attempted"))
+                    continue
+                try:
+                    details = await self._client.discover_contracts(ContractDiscoveryRequest(con_id=leg.con_id, exchange=leg.exchange))
+                    matches = [item.contract for item in details if item.contract is not None and item.contract.conId == leg.con_id]
+                    if len(matches) != 1 or matches[0].secType in {"BAG", "CONTFUT"}:
+                        raise ValueError("Leg did not resolve to exactly one supported individual contract")
+                    contract = matches[0]
+                except Exception:
+                    results.append(ComboLegHistoryItem(leg=normalized_leg, error="Leg qualification failed or was ambiguous"))
+                else:
+                    if not self._client.is_connected() or self._client._session_generation != generation:
+                        session_consistent = False
+                        results.append(ComboLegHistoryItem(leg=normalized_leg, error="Broker session changed during qualification"))
+                        continue
+                    try:
+                        bars = await self._client.request_historical_bars(
+                            contract, symbol=contract.symbol, timeframe=query.timeframe, duration=query.duration,
+                            what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+                        )
+                        if not bars:
+                            raise ValueError("Unable to load historical bars: broker returned no historical bars")
+                        selected = bars[-query.max_bars:]
+                        item = ComboLegHistoryItem(leg=normalized_leg, sec_type=contract.secType,
+                            symbol=contract.symbol, currency=contract.currency, total_bars=len(bars),
+                            truncated=len(bars) > len(selected), bars=[self._normalize_historical_bar(bar) for bar in selected])
+                    except Exception as exc:
+                        # Only codes from our sanitized history error are exposed, never raw broker text.
+                        message = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("Unable to load historical bars:") else ""
+                        codes = sorted({int(code) for code in re.findall(r"\bcode (\d{1,6})\b", message)})
+                        item = ComboLegHistoryItem(leg=normalized_leg, sec_type=contract.secType,
+                            symbol=contract.symbol, currency=contract.currency,
+                            error="Historical data unavailable for this leg", broker_error_codes=codes)
+                    results.append(item)
+                if not self._client.is_connected() or self._client._session_generation != generation:
+                    session_consistent = False
+            if not session_consistent:
+                # A reconnect invalidates the combined observation, even if some requests succeeded.
+                for item in results:
+                    item.bars = []
+                    item.total_bars = 0
+                    item.truncated = False
+                    item.error = "Broker session changed; retry the entire request"
+        return ComboLegHistoryResponse(
+            symbol=query.symbol.upper(), currency=query.currency.upper(), exchange=query.exchange.upper(),
+            timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show.upper(),
+            use_rth=query.use_rth, complete=session_consistent and all(item.error is None and item.total_bars > 0 for item in results),
+            session_consistent=session_consistent, legs=results,
+        )
+
     async def get_generic_history(self, query: GenericHistoryRequest) -> GenericHistoryResponse:
         try:
             async with self._request_lock:
@@ -703,45 +811,6 @@ class TradingService:
             warnings.append("At least one position cannot be uniquely reconciled by contract ID.")
         return GenericPortfolioResponse(account=account, items=items, reconciliation_complete=False, warnings=warnings)
 
-    async def get_generic_contract_pnl(self, query: GenericContractPnLRequest) -> GenericContractPnLResponse:
-        async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
-            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
-                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
-            account = query.account or (accounts[0] if len(accounts) == 1 else None)
-            if not account or account not in accounts:
-                raise TradingValidationError("Select a managed broker account for P&L")
-            generation = self._client._session_generation
-            details = await self._client.discover_contracts(ContractDiscoveryRequest(
-                con_id=query.con_id, exchange=query.exchange))
-            matches = [item.contract for item in details if item.contract is not None
-                       and item.contract.conId == query.con_id]
-            if len(matches) != 1 or not matches[0].secType or matches[0].secType in {'BAG', 'CONTFUT'}:
-                raise TradingValidationError("P&L requires one unique non-combination position contract")
-            contract = matches[0]
-            await self._verify_risk_session(generation, accounts, "Broker session changed before contract P&L observation")
-            pnl, observed_at = await self._client.observe_generic_pnl_single(account=account, model_code=query.model_code,
-                                                                    con_id=query.con_id)
-            await self._verify_risk_session(generation, accounts, "Broker session changed during contract P&L observation")
-            if (pnl is None) != (observed_at is None):
-                raise TradingValidationError("Broker P&L observation is incomplete")
-            if pnl is not None and (pnl.account != account or pnl.modelCode != query.model_code
-                                    or pnl.conId != query.con_id):
-                raise TradingValidationError("Broker P&L identity does not match the requested position")
-            return GenericContractPnLResponse(account=account, model_code=query.model_code,
-                con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol,
-                exchange=query.exchange.upper(), contract_currency=contract.currency,
-                position=self._normalize_optional_float(getattr(pnl, 'position', None)),
-                value=self._normalize_optional_float(getattr(pnl, 'value', None)),
-                daily_pnl=self._normalize_optional_float(getattr(pnl, 'dailyPnL', None)),
-                unrealized_pnl=self._normalize_optional_float(getattr(pnl, 'unrealizedPnL', None)),
-                realized_pnl=self._normalize_optional_float(getattr(pnl, 'realizedPnL', None)),
-                observed_at=observed_at.isoformat() if observed_at else None,
-                notice=("No new broker callback arrived; values and value currency are unavailable. "
-                        "This is not product risk or trading approval." if observed_at is None else
-                        "Local receipt time is not broker data time; value and P&L currencies, completeness "
-                        "and freshness are not independently verified. This is not product risk or trading approval."))
-
     async def get_generic_open_orders(self, requested_account: str | None = None) -> GenericOpenOrdersResponse:
         async with self._request_lock:
             accounts = list(await self._client.managed_accounts())
@@ -792,14 +861,6 @@ class TradingService:
             ))
         return GenericOpenOrdersResponse(account=account, orders=orders, warnings=warnings)
 
-    async def _verify_risk_session(self, generation: int, accounts: list[str], message: str) -> None:
-        if not self._client.is_connected() or self._client._session_generation != generation:
-            raise TradingValidationError(message)
-        accounts_after = list(await self._client.managed_accounts())
-        if (not self._client.is_connected() or self._client._session_generation != generation
-                or accounts_after != accounts):
-            raise TradingValidationError(message)
-
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()
         initialize_database(self._settings.resolved_database_path(initial_mode))
@@ -837,6 +898,8 @@ class TradingService:
             detail = self._format_exception_detail(exc)
         else:
             return
+        # Raising outside the handler avoids retaining the broker exception as
+        # context, which could otherwise leak through formatted tracebacks.
         raise TradingConnectionError(f"Unable to connect to IB Gateway: {detail}")
 
     async def disconnect(self) -> None:
@@ -1029,10 +1092,24 @@ class TradingService:
                 self._read_inflight.pop(key, None)
         return value
 
+    async def _account_cache_generation(self) -> int:
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            if not self._client.is_connected():
+                raise TradingValidationError("Broker session unavailable for account observation")
+            return self._client._session_generation
+
+    def _assert_account_cache_generation(self, generation: int) -> None:
+        if not self._client.is_connected() or self._client._session_generation != generation:
+            raise TradingValidationError("Broker session changed during account observation")
+
     async def get_account_summary(self) -> AccountSummaryResponse:
+        generation = await self._account_cache_generation()
         async def factory() -> AccountSummaryResponse:
             async with self._request_lock:
+                self._assert_account_cache_generation(generation)
                 summary = await self._client.account_summary()
+                self._assert_account_cache_generation(generation)
                 return AccountSummaryResponse(
                     account_values=[
                         AccountValue(tag=item.tag, value=item.value, currency=item.currency, account=item.account)
@@ -1040,7 +1117,9 @@ class TradingService:
                     ]
                 )
 
-        return cast(AccountSummaryResponse, await self._cached_read("account_summary", 2.0, factory))
+        result = cast(AccountSummaryResponse, await self._cached_read(f"account_summary:session={generation}", 2.0, factory))
+        self._assert_account_cache_generation(generation)
+        return result
 
     async def get_account_pnl(self, *, account: str | None = None, model_code: str = "") -> AccountPnLResponse:
         async with self._request_lock:
@@ -1116,6 +1195,45 @@ class TradingService:
                 notice=("Timestamp is local receipt time, not broker data time; completeness and ongoing freshness are unverified."
                         if observed_at else "No fresh broker P&L callback arrived before timeout; values are unavailable."),
             )
+
+    async def get_generic_contract_pnl(self, query: GenericContractPnLRequest) -> GenericContractPnLResponse:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            account = query.account or (accounts[0] if len(accounts) == 1 else None)
+            if not account or account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
+            details = await self._client.discover_contracts(ContractDiscoveryRequest(
+                con_id=query.con_id, exchange=query.exchange))
+            matches = [item.contract for item in details if item.contract is not None
+                       and item.contract.conId == query.con_id]
+            if len(matches) != 1 or not matches[0].secType or matches[0].secType in {'BAG', 'CONTFUT'}:
+                raise TradingValidationError("P&L requires one unique non-combination position contract")
+            contract = matches[0]
+            await self._verify_risk_session(generation, accounts, "Broker session changed before contract P&L observation")
+            pnl, observed_at = await self._client.observe_generic_pnl_single(account=account, model_code=query.model_code,
+                                                                    con_id=query.con_id)
+            await self._verify_risk_session(generation, accounts, "Broker session changed during contract P&L observation")
+            if (pnl is None) != (observed_at is None):
+                raise TradingValidationError("Broker P&L observation is incomplete")
+            if pnl is not None and (pnl.account != account or pnl.modelCode != query.model_code
+                                    or pnl.conId != query.con_id):
+                raise TradingValidationError("Broker P&L identity does not match the requested position")
+            return GenericContractPnLResponse(account=account, model_code=query.model_code,
+                con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol,
+                exchange=query.exchange.upper(), contract_currency=contract.currency,
+                position=self._normalize_optional_float(getattr(pnl, 'position', None)),
+                value=self._normalize_optional_float(getattr(pnl, 'value', None)),
+                daily_pnl=self._normalize_optional_float(getattr(pnl, 'dailyPnL', None)),
+                unrealized_pnl=self._normalize_optional_float(getattr(pnl, 'unrealizedPnL', None)),
+                realized_pnl=self._normalize_optional_float(getattr(pnl, 'realizedPnL', None)),
+                observed_at=observed_at.isoformat() if observed_at else None,
+                notice=("No new broker callback arrived; values and value currency are unavailable. "
+                        "This is not product risk or trading approval." if observed_at is None else
+                        "Local receipt time is not broker data time; value and P&L currencies, completeness "
+                        "and freshness are not independently verified. This is not product risk or trading approval."))
 
     async def get_pnl_subscriptions(self) -> PnLSubscriptionsResponse:
         async with self._request_lock:
@@ -1216,6 +1334,11 @@ class TradingService:
 
         return cast(NewsArticleResponse, await self._cached_read(cache_key, 300.0, factory))
 
+    def _paper_submission_binding_ready(self) -> bool:
+        # No account-wide freshness and FX-completeness proof exists yet.
+        # Configuration and a broker binding alone cannot enable submission.
+        return False
+
     async def get_policy_profile(self) -> PolicyProfileResponse:
         profile = self._policy_profile()
         return PolicyProfileResponse(
@@ -1233,22 +1356,27 @@ class TradingService:
             wide_spread_bps=profile.wide_spread_bps,
             require_approval_for_all=profile.require_approval_for_all,
             approval_trade_notional=profile.approval_trade_notional,
-            paper_order_submission_enabled=False,
+            paper_order_submission_enabled=self._paper_submission_binding_ready(),
             live_order_submission_enabled=False,
             paper_order_submission_configured=self._settings.allow_paper_orders,
             live_order_submission_configured=self._settings.allow_live_orders,
         )
 
     async def get_positions(self) -> list[PositionResponse]:
+        generation = await self._account_cache_generation()
         async def factory() -> list[PositionResponse]:
             async with self._request_lock:
+                self._assert_account_cache_generation(generation)
                 positions = await self._client.positions()
+                self._assert_account_cache_generation(generation)
                 responses = [
                     PositionResponse(
                         instrument_type=self._instrument_type_from_contract(item.contract),
                         account=item.account,
+                        con_id=item.contract.conId if item.contract.conId > 0 else None,
                         symbol=item.contract.symbol,
                         exchange=item.contract.exchange,
+                        primary_exchange=getattr(item.contract, 'primaryExchange', None) or None,
                         currency=item.contract.currency,
                         position=float(item.position),
                         average_cost=float(item.avgCost),
@@ -1259,51 +1387,156 @@ class TradingService:
                     self._record_position_snapshot(response, source="broker_positions")
                 return responses
 
-        return cast(list[PositionResponse], await self._cached_read("positions", 2.0, factory))
+        result = cast(list[PositionResponse], await self._cached_read(f"positions:session={generation}", 2.0, factory))
+        self._assert_account_cache_generation(generation)
+        return result
 
     async def get_open_orders(self) -> list[OpenOrderResponse]:
+        generation = await self._account_cache_generation()
         async def factory() -> list[OpenOrderResponse]:
             async with self._request_lock:
+                self._assert_account_cache_generation(generation)
                 trades = await self._client.open_trades()
+                self._assert_account_cache_generation(generation)
                 return [self._open_order_response(trade) for trade in trades]
 
-        return cast(list[OpenOrderResponse], await self._cached_read("open_orders", 2.0, factory))
+        result = cast(list[OpenOrderResponse], await self._cached_read(f"open_orders:session={generation}", 2.0, factory))
+        self._assert_account_cache_generation(generation)
+        return result
 
-    async def get_recent_executions(self) -> list[ExecutionReportResponse]:
+    async def get_broker_execution_snapshot(self, requested_account: str | None = None) -> BrokerExecutionSnapshot:
         async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            account = requested_account or (accounts[0] if len(accounts) == 1 else None)
+            if not account or account not in accounts:
+                raise TradingValidationError("Select an available broker account")
+            generation = self._client._session_generation
+            broker = self._client.ib
+            broker_mode = getattr(self._client, "connected_mode", None)
+            if broker_mode not in ("paper", "live"):
+                raise TradingValidationError("Broker mode is unavailable for execution snapshot")
+            try:
+                fills, revision_supported = await self._client.request_execution_snapshot(account=account)
+            except asyncio.TimeoutError as exc:
+                raise TradingConnectionError("Broker execution snapshot timed out; reconnect before retrying") from exc
+            if self._client.ib is not broker:
+                raise TradingValidationError("Broker session changed while reading execution snapshot")
+            await self._verify_risk_session(generation, accounts, "Broker session changed while reading execution snapshot")
+            if self._client.ib is not broker:
+                raise TradingValidationError("Broker session changed while reading execution snapshot")
+            if getattr(self._client, "connected_mode", None) != broker_mode:
+                raise TradingValidationError("Broker mode changed while reading execution snapshot")
+        rows = []
+        execution_ids: set[str] = set()
+        for fill in fills:
+            execution, contract = fill.execution, fill.contract
+            execution_id = getattr(execution, "execId", None)
+            if getattr(execution, "acctNumber", None) != account:
+                raise TradingValidationError("Execution snapshot contains a missing or mismatched account")
+            if not isinstance(execution_id, str) or not execution_id.strip() or execution_id in execution_ids:
+                raise TradingValidationError("Execution snapshot contains missing or duplicate execution IDs")
+            execution_ids.add(execution_id)
+            try:
+                quantity, price = Decimal(str(execution.shares)), Decimal(str(execution.price))
+                if not quantity.is_finite() or quantity <= 0 or not price.is_finite():
+                    raise ValueError("invalid quantity or price")
+            except (InvalidOperation, ValueError, TypeError) as exc:
+                raise TradingValidationError("Execution snapshot contains an invalid quantity or price") from exc
+            if len(rows) < 2000:
+                con_id = getattr(contract, "conId", None)
+                def identifier(name):
+                    value = getattr(execution, name, None)
+                    return value if isinstance(value, int) and not isinstance(value, bool) else None
+                timestamp = getattr(execution, "time", None)
+                sec_type = str(getattr(contract, "secType", "") or "")
+                raw_strike = getattr(contract, "strike", None)
+                strike = None
+                try:
+                    value = (Decimal(str(raw_strike)) if isinstance(raw_strike, (int, float, Decimal))
+                             and not isinstance(raw_strike, bool) else None)
+                    # IB's unset sentinel is extremely large. A zero default on
+                    # non-option contracts is not evidence of a strike.
+                    if (value is not None and value.is_finite() and value.copy_abs() < Decimal("1e100")
+                            and (value != 0 or sec_type.upper() in {"OPT", "FOP", "WAR", "IOPT"})):
+                        strike = str(value)
+                except (InvalidOperation, TypeError, ValueError):
+                    pass
+                source_legs = getattr(contract, "comboLegs", None)
+                leg_count = len(source_legs) if isinstance(source_legs, (list, tuple)) else None
+                legs = []
+                for leg in (source_legs[:16] if leg_count is not None else []):
+                    def leg_integer(name):
+                        value = getattr(leg, name, None)
+                        return value if isinstance(value, int) and not isinstance(value, bool) else None
+                    legs.append(BrokerExecutionLegObservation(
+                        contract_id=leg_integer("conId"), ratio=leg_integer("ratio"),
+                        action=str(getattr(leg, "action", "") or ""), exchange=str(getattr(leg, "exchange", "") or ""),
+                        open_close=leg_integer("openClose"), short_sale_slot=leg_integer("shortSaleSlot"),
+                        designated_location=str(getattr(leg, "designatedLocation", "") or ""), exempt_code=leg_integer("exemptCode")))
+                rows.append(BrokerExecutionObservation(
+                    execution_id=execution_id, account=account, client_id=identifier("clientId"),
+                    order_id=identifier("orderId"), permanent_id=identifier("permId"),
+                    order_reference=getattr(execution, "orderRef", None) or None,
+                    contract_id=con_id if isinstance(con_id, int) and not isinstance(con_id, bool) and con_id > 0 else None,
+                    security_type=sec_type, symbol=str(getattr(contract, "symbol", "") or ""),
+                    local_symbol=str(getattr(contract, "localSymbol", "") or ""), trading_class=str(getattr(contract, "tradingClass", "") or ""),
+                    contract_exchange=str(getattr(contract, "exchange", "") or ""), execution_exchange=str(getattr(execution, "exchange", "") or ""),
+                    expiry=str(getattr(contract, "lastTradeDateOrContractMonth", "") or ""), strike=strike,
+                    right=str(getattr(contract, "right", "") or ""), combo_legs=legs, combo_legs_observed_count=leg_count,
+                    combo_legs_truncated=leg_count is not None and leg_count > len(legs),
+                    model_code=str(getattr(execution, "modelCode", "") or ""),
+                    pending_price_revision=getattr(execution, "pendingPriceRevision", None) if revision_supported and isinstance(getattr(execution, "pendingPriceRevision", None), bool) else None,
+                    currency=str(getattr(contract, "currency", "") or ""), multiplier=str(getattr(contract, "multiplier", "") or ""),
+                    side=str(getattr(execution, "side", "") or ""), quantity=str(quantity), price=str(price),
+                    executed_at=str(timestamp) if timestamp is not None else None))
+        return BrokerExecutionSnapshot(account=account, broker_mode=broker_mode, observed_at=datetime.now(UTC), observed_count=len(fills),
+                                       truncated=len(fills) > len(rows), executions=rows)
+
+    async def get_recent_executions(self, requested_account: str | None = None) -> list[ExecutionReportResponse]:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1 and accounts[0]:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
             fills = await self._client.fills()
-            reports: list[ExecutionReportResponse] = []
-            for fill in fills[-25:]:
-                reports.append(
-                    ExecutionReportResponse(
-                        instrument_type=self._instrument_type_from_contract(fill.contract),
-                        symbol=fill.contract.symbol,
-                        side=fill.execution.side,
-                        shares=float(fill.execution.shares),
-                        price=float(fill.execution.price),
-                        time=str(fill.execution.time),
-                        order_id=str(fill.execution.orderId) if fill.execution.orderId is not None else None,
-                        perm_id=str(fill.execution.permId) if fill.execution.permId is not None else None,
-                    )
-                )
-                self._record_order_lifecycle(
-                    order_id=str(fill.execution.orderId) if fill.execution.orderId is not None else "unknown",
-                    source_event_type="broker_fill",
-                    symbol=fill.contract.symbol,
-                    action=_normalize_fill_side(fill.execution.side),
-                    quantity=float(fill.execution.shares),
-                    latest_status="Filled",
-                    payload={
-                        "symbol": fill.contract.symbol,
-                        "side": fill.execution.side,
-                        "shares": float(fill.execution.shares),
-                        "price": float(fill.execution.price),
-                        "time": str(fill.execution.time),
-                        "order_id": str(fill.execution.orderId) if fill.execution.orderId is not None else None,
-                        "perm_id": str(fill.execution.permId) if fill.execution.permId is not None else None,
-                    },
-                )
-            return reports
+            await self._verify_risk_session(generation, accounts, "Broker session changed while reading executions")
+        if any(not isinstance(getattr(fill.execution, "acctNumber", None), str) or not fill.execution.acctNumber.strip() for fill in fills):
+            raise TradingValidationError("A cached execution lacks account identity")
+        selected = [fill for fill in fills if fill.execution.acctNumber == account][-25:]
+        reports: list[ExecutionReportResponse] = []
+        for fill in selected:
+            contract, execution = fill.contract, fill.execution
+            sec_type = str(getattr(contract, "secType", "") or "").upper()
+            shares = self._normalize_optional_float(execution.shares)
+            price = self._normalize_optional_float(execution.price)
+            if shares is None or shares <= 0 or price is None:
+                raise TradingValidationError("A cached execution has invalid quantity or price")
+            contract_id = getattr(contract, "conId", 0)
+            if not isinstance(contract_id, int) or isinstance(contract_id, bool) or contract_id < 0:
+                contract_id = 0
+            reports.append(ExecutionReportResponse(
+                instrument_type=(InstrumentType.STOCK if sec_type == "STK" else
+                                 InstrumentType.FOREX if sec_type in {"CASH", "FOREX"} else None),
+                sec_type=sec_type, contract_id=contract_id, account=account,
+                execution_id=getattr(execution, "execId", "") or None,
+                client_id=getattr(execution, "clientId", None),
+                order_reference=getattr(execution, "orderRef", "") or None,
+                symbol=contract.symbol, side=execution.side, shares=shares, price=price,
+                time=str(execution.time),
+                order_id=str(execution.orderId) if execution.orderId is not None else None,
+                perm_id=str(execution.permId) if execution.permId is not None else None,
+            ))
+        return reports
 
     async def get_order_history(self, limit: int = 50, symbol: str | None = None) -> list[OrderLifecycleEventResponse]:
         query = cast(
@@ -1363,79 +1596,99 @@ class TradingService:
             )
         return history
 
-    async def get_execution_quality(self, order_id: str) -> ExecutionQualityResponse:
-        lifecycle_query = cast(
-            ModelSelect,
-            OrderLifecycleRecord.select().where(OrderLifecycleRecord.order_id == order_id),
-        )
-        lifecycle_query = cast(ModelSelect, lifecycle_query.order_by(OrderLifecycleRecord.updated_at.desc()))
-        lifecycle = cast(OrderLifecycleRecord | None, lifecycle_query.first())
-        if lifecycle is None:
-            raise TradingValidationError(f"Unknown order_id={order_id}")
+    async def get_execution_quality(self, order_id: str, *, requested_account: str | None = None,
+                                    client_id: int | None = None) -> ExecutionQualityResponse:
+        if not re.fullmatch(r"[0-9]{1,10}", order_id):
+            raise TradingValidationError("Order ID must be a numeric broker order ID")
+        if client_id is not None and (isinstance(client_id, bool) or not isinstance(client_id, int) or client_id < 0):
+            raise TradingValidationError("Client ID must be a non-negative integer")
+        if requested_account is not None and not requested_account.strip():
+            raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
-            fills = await self._client.fills()
-        fill = next((item for item in reversed(fills) if str(item.execution.orderId) == order_id), None)
-        if fill is None:
-            raise TradingValidationError(f"No execution fill found for order_id={order_id}")
-        lifecycle_symbol = cast(str | None, lifecycle.symbol)
-        fill_instrument_type = self._instrument_type_from_contract(fill.contract)
-        reference_price = None
-        data_mode = None
-        try:
-            snapshot = await self.get_instrument_snapshot(
-                InstrumentContractSpec(
-                    instrument_type=fill_instrument_type,
-                    symbol=lifecycle_symbol or fill.contract.symbol,
-                    exchange=getattr(fill.contract, "exchange", None) or "SMART",
-                    currency=fill.contract.currency,
-                    primary_exchange=getattr(fill.contract, "primaryExchange", None),
-                )
-            )
-            reference_price = snapshot.mid_price or snapshot.last or snapshot.close
-            data_mode = snapshot.data_mode
-        except Exception:
-            pass
-        fill_price = float(fill.execution.price)
-        lifecycle_limit_price = cast(str | None, lifecycle.limit_price)
-        lifecycle_action = cast(str | None, lifecycle.action)
-        lifecycle_order_type = cast(str | None, lifecycle.order_type)
-        lifecycle_quantity = cast(str | None, lifecycle.quantity)
-        limit_price = self._deserialize_optional_float(lifecycle_limit_price)
-        quantity = self._deserialize_optional_float(lifecycle_quantity)
-        baseline = limit_price or reference_price
-        estimated_slippage = None
-        estimated_slippage_bps = None
-        notes: list[str] = []
-        if baseline and baseline > 0:
-            if (lifecycle_action or "").upper() == "BUY":
-                estimated_slippage = fill_price - baseline
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1 and accounts[0]:
+                account = accounts[0]
             else:
-                estimated_slippage = baseline - fill_price
-            estimated_slippage_bps = (estimated_slippage / baseline) * 10000
-        else:
-            notes.append("No baseline price available for slippage estimate")
-        quality = "good"
-        if estimated_slippage_bps is not None and estimated_slippage_bps > 25:
-            quality = "poor"
-        elif estimated_slippage_bps is not None and estimated_slippage_bps > 5:
-            quality = "fair"
-        if data_mode == "delayed":
-            notes.append("Reference price used delayed market data")
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
+            fills = await self._client.fills()
+            await self._verify_risk_session(generation, accounts, "Broker session changed while reading executions")
+            if getattr(self._client, "execution_price_revision_supported", False) is not True:
+                raise TradingValidationError("Execution price revision state is unavailable for this broker protocol")
+        selected = []
+        for fill in fills:
+            execution = fill.execution
+            if str(getattr(execution, "orderId", "")) != order_id:
+                continue
+            fill_account = getattr(execution, "acctNumber", "")
+            if not isinstance(fill_account, str) or not fill_account.strip():
+                raise TradingValidationError("Matching execution lacks account identity")
+            if fill_account != account:
+                continue
+            fill_client = getattr(execution, "clientId", None)
+            if isinstance(fill_client, bool) or not isinstance(fill_client, int) or fill_client < 0:
+                raise TradingValidationError("Matching execution lacks a valid client ID")
+            if client_id is None or fill_client == client_id:
+                selected.append(fill)
+        if not selected:
+            raise TradingValidationError("No matching cached execution is visible for this account and client")
+        clients = {fill.execution.clientId for fill in selected}
+        perm_ids = {getattr(fill.execution, "permId", None) for fill in selected}
+        contracts = {(getattr(fill.contract, "conId", 0), str(getattr(fill.contract, "secType", "") or "").upper()) for fill in selected}
+        if (len(clients) != 1 or len(perm_ids) != 1 or len(contracts) != 1
+                or any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in perm_ids)
+                or any(isinstance(con_id, bool) or not isinstance(con_id, int) or con_id <= 0 or not sec_type or sec_type == "BAG"
+                       for con_id, sec_type in contracts)):
+            raise TradingValidationError("Execution identity is ambiguous; verify account, client, permanent ID and contract")
+        seen_ids: set[str] = set()
+        correction_roots: set[str] = set()
+        values: list[tuple[float, float]] = []
+        sides: set[str] = set()
+        for fill in selected:
+            execution = fill.execution
+            execution_id = getattr(execution, "execId", "")
+            if not isinstance(execution_id, str) or not execution_id or execution_id in seen_ids:
+                raise TradingValidationError("Execution IDs are missing or duplicated")
+            seen_ids.add(execution_id)
+            root, separator, suffix = execution_id.rpartition(".")
+            if separator and suffix.isdigit():
+                if root in correction_roots:
+                    raise TradingValidationError("Execution corrections require broker reconciliation")
+                correction_roots.add(root)
+            if getattr(execution, "pendingPriceRevision", None) is not False:
+                raise TradingValidationError("Execution price revision state is pending or unavailable")
+            shares = self._normalize_optional_float(execution.shares)
+            price = self._normalize_optional_float(execution.price)
+            side = self._normalize_broker_side(execution.side)
+            if shares is None or shares <= 0 or price is None or side not in {"BUY", "SELL"}:
+                raise TradingValidationError("Execution quantity, price or side is invalid")
+            sides.add(side)
+            values.append((shares, price))
+        if len(sides) != 1:
+            raise TradingValidationError("Execution sides are inconsistent")
+        try:
+            total = math.fsum(quantity for quantity, _ in values)
+            weighted = math.fsum(quantity * price for quantity, price in values) / total
+        except (OverflowError, ZeroDivisionError):
+            raise TradingValidationError("Observed execution totals are invalid") from None
+        if not math.isfinite(total) or not math.isfinite(weighted):
+            raise TradingValidationError("Observed execution totals are invalid")
+        contract_id, sec_type = next(iter(contracts))
         return ExecutionQualityResponse(
-            instrument_type=fill_instrument_type,
-            order_id=order_id,
-            symbol=lifecycle_symbol or fill.contract.symbol,
-            action=lifecycle_action,
-            order_type=lifecycle_order_type,
-            quantity=quantity,
-            submitted_limit_price=limit_price,
-            fill_price=fill_price,
-            reference_price=reference_price,
-            estimated_slippage=estimated_slippage,
-            estimated_slippage_bps=estimated_slippage_bps,
-            data_mode=data_mode,
-            quality=quality,
-            notes=notes,
+            instrument_type=(InstrumentType.STOCK if sec_type == "STK" else
+                             InstrumentType.FOREX if sec_type in {"CASH", "FOREX"} else None),
+            account=account, client_id=next(iter(clients)), perm_id=next(iter(perm_ids)),
+            sec_type=sec_type, contract_id=contract_id, order_id=order_id, symbol=selected[0].contract.symbol,
+            action=next(iter(sides)), fill_price=weighted, quality="unknown",
+            observed_fill_count=len(values), observed_fill_quantity=total, execution_ids=sorted(seen_ids),
+            notes=["Fill price is a quantity-weighted average of visible cached executions only; history may be incomplete.",
+                   "No execution-time benchmark, order completion or commissions are established; quality and slippage are unavailable."],
         )
 
     async def get_recent_audit_events(self, limit: int = 50) -> list[AuditEventResponse]:
@@ -1623,46 +1876,42 @@ class TradingService:
             breakdown=breakdown,
         )
 
-    async def get_market_session_status(self) -> MarketSessionStatusResponse:
-        ny = ZoneInfo("America/New_York")
-        now = datetime.now(ny)
-        weekday = now.weekday()
-        minutes = now.hour * 60 + now.minute
-        if weekday >= 5:
-            session = "weekend"
-            is_open = False
-            allows_market_orders = False
-            allows_limit_orders = False
-        elif 4 * 60 <= minutes < 9 * 60 + 30:
-            session = "pre_market"
-            is_open = False
-            allows_market_orders = False
-            allows_limit_orders = True
-        elif 9 * 60 + 30 <= minutes < 16 * 60:
-            session = "regular"
-            is_open = True
-            allows_market_orders = True
-            allows_limit_orders = True
-        elif 16 * 60 <= minutes < 20 * 60:
-            session = "after_hours"
-            is_open = False
-            allows_market_orders = False
-            allows_limit_orders = True
-        else:
-            session = "closed"
-            is_open = False
-            allows_market_orders = False
-            allows_limit_orders = False
-        return MarketSessionStatusResponse(
-            market="US_EQUITIES",
-            timezone="America/New_York",
-            current_time=now.isoformat(),
-            session=session,
-            is_open=is_open,
-            allows_market_orders=allows_market_orders,
-            allows_limit_orders=allows_limit_orders,
-            next_session_transition=None,
-        )
+    async def get_market_session_status(self, *, con_id: int | None = None,
+                                        exchange: str | None = None) -> MarketSessionStatusResponse:
+        now = datetime.now(UTC)
+        if con_id is None and exchange is None:
+            return MarketSessionStatusResponse(market="UNSPECIFIED", timezone=None, current_time=now.isoformat(),
+                session="unknown", is_open=None)
+        if (isinstance(con_id, bool) or not isinstance(con_id, int) or con_id <= 0
+                or not isinstance(exchange, str) or not exchange.strip() or len(exchange.strip()) > 64):
+            raise TradingValidationError("Provide a positive contract ID and exchange together")
+        exchange = exchange.strip().upper()
+        try:
+            async with self._request_lock:
+                await self._client.ensure_connected()
+                generation = self._client._session_generation
+                details = await self._client.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
+                if not self._client.is_connected() or self._client._session_generation != generation:
+                    raise TradingValidationError("Broker session changed during schedule lookup")
+            matches = [item for item in details if item.contract is not None and item.contract.conId == con_id]
+            if len(matches) != 1 or matches[0].contract.secType == "BAG":
+                raise TradingValidationError("Contract schedule requires one unique non-combination contract")
+            item = matches[0]
+            timezone = str(getattr(item, "timeZoneId", "") or "")
+            is_open = self._evaluate_broker_hours(getattr(item, "tradingHours", ""), timezone, now)
+            liquid_open = self._evaluate_broker_hours(getattr(item, "liquidHours", ""), timezone, now)
+            session = ("liquid" if is_open is True and liquid_open is True else
+                       "non_liquid" if is_open is True and liquid_open is False else
+                       "open" if is_open is True else "closed" if is_open is False else "unknown")
+            return MarketSessionStatusResponse(market="BROKER_CONTRACT", timezone=timezone or None,
+                current_time=now.isoformat(), session=session, is_open=is_open, liquid_open=liquid_open,
+                contract_id=con_id, exchange=exchange, source="broker_schedule")
+        except TradingValidationError:
+            raise
+        except Exception:
+            return MarketSessionStatusResponse(market="BROKER_CONTRACT", timezone=None,
+                current_time=now.isoformat(), session="unknown", is_open=None,
+                contract_id=con_id, exchange=exchange, source="unavailable")
 
     async def reconcile_broker_state(self) -> BrokerReconciliationResponse:
         async with self._request_lock:
@@ -1679,63 +1928,10 @@ class TradingService:
             if cast(str | None, row.latest_status) in active_statuses
         }
         unknown_broker_order_ids = sorted(order_id for order_id in broker_open_ids if order_id not in local_active_ids)
-        if unknown_broker_order_ids:
-            trades_by_order_id = {str(trade.order.orderId): trade for trade in trade_rows}
-            for order_id in unknown_broker_order_ids:
-                trade = trades_by_order_id.get(order_id)
-                if trade is None:
-                    continue
-                open_order = self._open_order_response(trade)
-                self._record_order_lifecycle(
-                    order_id=open_order.order_id,
-                    source_event_type="broker_reconcile_open_order",
-                    symbol=open_order.symbol,
-                    action=open_order.action,
-                    order_type=open_order.order_type,
-                    quantity=open_order.total_quantity,
-                    limit_price=open_order.limit_price,
-                    stop_price=open_order.stop_price,
-                    time_in_force=open_order.time_in_force,
-                    latest_status=open_order.status,
-                    payload=open_order.model_dump(),
-                )
-            latest_lifecycle_rows = self._latest_order_lifecycle_rows()
-            local_active_ids = {
-                cast(str, row.order_id)
-                for row in latest_lifecycle_rows
-                if cast(str | None, row.latest_status) in active_statuses
-            }
-            unknown_broker_order_ids = sorted(order_id for order_id in broker_open_ids if order_id not in local_active_ids)
+        # The broker observation can be incomplete and order IDs are not globally
+        # unique across clients. Never mutate lifecycle history based on absence,
+        # and retain discrepancies in the response for the operator.
         stale_local_active_order_ids = sorted(order_id for order_id in local_active_ids if order_id not in broker_open_ids)
-        if stale_local_active_order_ids:
-            latest_by_order_id = {
-                cast(str, row.order_id): row
-                for row in latest_lifecycle_rows
-                if cast(str | None, row.order_id) is not None
-            }
-            for order_id in stale_local_active_order_ids:
-                row = latest_by_order_id.get(order_id)
-                self._record_order_lifecycle(
-                    order_id=order_id,
-                    source_event_type="broker_reconcile_missing",
-                    symbol=cast(str | None, row.symbol) if row is not None else None,
-                    action=cast(str | None, row.action) if row is not None else None,
-                    order_type=cast(str | None, row.order_type) if row is not None else None,
-                    quantity=self._deserialize_optional_float(cast(str | None, row.quantity)) if row is not None else None,
-                    limit_price=self._deserialize_optional_float(cast(str | None, row.limit_price)) if row is not None else None,
-                    stop_price=self._deserialize_optional_float(cast(str | None, row.stop_price)) if row is not None else None,
-                    time_in_force=cast(str | None, row.time_in_force) if row is not None else None,
-                    latest_status="BrokerMissing",
-                    client_request_id=cast(str | None, row.client_request_id) if row is not None else None,
-                    payload={"order_id": order_id, "status": "BrokerMissing"},
-                )
-            latest_lifecycle_rows = self._latest_order_lifecycle_rows()
-            local_active_ids = {
-                cast(str, row.order_id)
-                for row in latest_lifecycle_rows
-                if cast(str | None, row.latest_status) in active_statuses
-            }
-            stale_local_active_order_ids = sorted(order_id for order_id in local_active_ids if order_id not in broker_open_ids)
 
         tracked_query = cast(
             ModelSelect,
@@ -1759,8 +1955,11 @@ class TradingService:
             summary.append(f"Local lifecycle shows {len(stale_local_active_order_ids)} active order(s) not present at broker")
         if unexpected_position_symbols:
             summary.append(f"Broker has unexpected positions for symbols: {', '.join(unexpected_position_symbols)}")
-        if not summary:
-            summary.append("Broker and local lifecycle state are consistent at the current snapshot")
+        summary.append(
+            "Observation is incomplete: order IDs are not globally unique and execution history, "
+            "account scope and broker snapshot completeness have not been verified. "
+            "This comparison cannot establish reconciliation or authorize trading."
+        )
         return BrokerReconciliationResponse(
             connected=self._client.is_connected(),
             connected_mode=self._client.connected_mode,
@@ -1769,63 +1968,102 @@ class TradingService:
             unknown_broker_order_ids=unknown_broker_order_ids,
             stale_local_active_order_ids=stale_local_active_order_ids,
             unexpected_position_symbols=unexpected_position_symbols,
-            healthy=not (unknown_broker_order_ids or stale_local_active_order_ids or unexpected_position_symbols),
+            healthy=False,
             summary=summary,
         )
 
 
-    async def get_order_status(self, order_id: str) -> OrderStatusResponse:
-        lifecycle_query = cast(
-            ModelSelect,
-            OrderLifecycleRecord.select().where(OrderLifecycleRecord.order_id == order_id),
-        )
-        lifecycle_query = cast(ModelSelect, lifecycle_query.order_by(OrderLifecycleRecord.updated_at.desc()))
-        lifecycle = cast(OrderLifecycleRecord | None, lifecycle_query.first())
-        lifecycle_payload = _json_object(lifecycle.payload_json) if lifecycle is not None else {}
-
+    async def get_order_status(self, order_id: str, *, requested_account: str | None = None,
+                               client_id: int | None = None) -> OrderStatusResponse:
+        if not re.fullmatch(r"[0-9]{1,10}", order_id):
+            raise TradingValidationError("Order ID must be a numeric broker order ID")
+        if client_id is not None and (isinstance(client_id, bool) or not isinstance(client_id, int) or client_id < 0):
+            raise TradingValidationError("Client ID must be a non-negative integer")
+        if requested_account is not None and not requested_account.strip():
+            raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1 and accounts[0]:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
             trades = await self._client.open_trades()
-            for trade in trades:
-                if str(trade.order.orderId) == order_id:
-                    return OrderStatusResponse(
-                        instrument_type=self._instrument_type_from_contract(trade.contract),
-                        order_id=order_id,
-                        status=str(trade.orderStatus.status),
-                        symbol=trade.contract.symbol,
-                        action=trade.order.action,
-                        order_type=trade.order.orderType,
-                        quantity=float(trade.order.totalQuantity),
-                        limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
-                        stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
-                        time_in_force=str(getattr(trade.order, "tif", "DAY")),
-                        source="broker_open_trade",
-                    )
-
             fills = await self._client.fills()
-            for fill in reversed(fills):
-                if str(fill.execution.orderId) == order_id:
-                    return OrderStatusResponse(
-                        instrument_type=self._instrument_type_from_contract(fill.contract),
-                        order_id=order_id,
-                        status="Filled",
-                        symbol=fill.contract.symbol,
-                        action=self._normalize_broker_side(fill.execution.side),
-                        order_type=None,
-                        quantity=float(fill.execution.shares),
-                        limit_price=None,
-                        stop_price=None,
-                        time_in_force=None,
-                        source="broker_fill",
-                        message=f"Filled at {float(fill.execution.price)} on {fill.execution.time}",
-                    )
+            await self._verify_risk_session(generation, accounts, "Broker session changed while reading order status")
 
-        return OrderStatusResponse(
-            instrument_type=self._deserialize_instrument_type(cast(str | None, lifecycle_payload.get("instrument_type")) if 'lifecycle_payload' in locals() else None),
-            order_id=order_id,
-            status="UNKNOWN",
-            source="broker_lookup_miss",
-            message="Order is not present in broker open trades or recent fills",
-        )
+        matching_trades, matching_fills = [], []
+        for row, target, identity, account_field in (
+            *((trade, matching_trades, trade.order, "account") for trade in trades),
+            *((fill, matching_fills, fill.execution, "acctNumber") for fill in fills),
+        ):
+            if str(getattr(identity, "orderId", "")) != order_id:
+                continue
+            row_account = getattr(identity, account_field, "")
+            if not isinstance(row_account, str) or not row_account.strip():
+                raise TradingValidationError("Matching broker record lacks account identity")
+            if row_account != account:
+                continue
+            row_client = getattr(identity, "clientId", None)
+            if isinstance(row_client, bool) or not isinstance(row_client, int) or row_client < 0:
+                raise TradingValidationError("Matching broker record lacks a valid client ID")
+            if client_id is None or row_client == client_id:
+                target.append(row)
+
+        identities = [row.order for row in matching_trades] + [row.execution for row in matching_fills]
+        client_ids = {identity.clientId for identity in identities}
+        perm_ids = {identity.permId for identity in identities
+                    if isinstance(getattr(identity, "permId", None), int) and not isinstance(identity.permId, bool) and identity.permId > 0}
+        contracts = {(getattr(row.contract, "conId", 0), str(getattr(row.contract, "secType", "") or "").upper())
+                     for row in matching_trades + matching_fills}
+        if any(not isinstance(con_id, int) or isinstance(con_id, bool) or con_id <= 0 or not sec_type
+               for con_id, sec_type in contracts):
+            raise TradingValidationError("Matching broker record lacks a valid contract identity")
+        if len(client_ids) > 1 or len(perm_ids) > 1 or len(contracts) > 1 or len(matching_trades) > 1:
+            raise TradingValidationError("Order ID is ambiguous; specify an account and API client or verify at the broker")
+        if len(identities) > 1 and any(sec_type == 'BAG' for _, sec_type in contracts):
+            raise TradingValidationError("Combination records cannot be correlated by shared contract ID")
+        if matching_trades and matching_fills and any(
+            isinstance(getattr(identity, 'permId', None), bool)
+            or not isinstance(getattr(identity, 'permId', None), int) or identity.permId <= 0
+            for identity in identities
+        ):
+            raise TradingValidationError("Open order and execution cannot be matched without permanent IDs")
+        resolved_client = next(iter(client_ids)) if client_ids else client_id
+        resolved_perm = next(iter(perm_ids)) if perm_ids else None
+        common = {"order_id": order_id, "account": account, "client_id": resolved_client, "perm_id": resolved_perm}
+        if matching_trades:
+            trade = matching_trades[0]
+            sec_type = str(getattr(trade.contract, "secType", "") or "").upper()
+            return OrderStatusResponse(
+                **common, instrument_type=(InstrumentType.STOCK if sec_type == "STK" else
+                                           InstrumentType.FOREX if sec_type in {"CASH", "FOREX"} else None),
+                sec_type=sec_type, contract_id=getattr(trade.contract, "conId", 0),
+                status=str(trade.orderStatus.status), symbol=trade.contract.symbol, action=trade.order.action,
+                order_type=trade.order.orderType, quantity=self._normalize_optional_float(trade.order.totalQuantity),
+                limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
+                stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
+                time_in_force=str(getattr(trade.order, "tif", "DAY")), source="broker_open_trade",
+                message="Cached open-trade observation; broker visibility and final status are not established.",
+            )
+        if matching_fills:
+            fill = matching_fills[-1]
+            sec_type = str(getattr(fill.contract, "secType", "") or "").upper()
+            return OrderStatusResponse(
+                **common, instrument_type=(InstrumentType.STOCK if sec_type == "STK" else
+                                           InstrumentType.FOREX if sec_type in {"CASH", "FOREX"} else None),
+                sec_type=sec_type, contract_id=getattr(fill.contract, "conId", 0), status="UNKNOWN",
+                symbol=fill.contract.symbol, action=self._normalize_broker_side(fill.execution.side),
+                source="broker_fill", message="A cached execution was observed, but it does not establish final order status or total quantity.",
+            )
+        return OrderStatusResponse(**common, status="UNKNOWN", source="broker_lookup_miss",
+            message="No matching order or execution is visible in this session; broker history may be incomplete.")
 
     async def qualify_symbol(
         self,
@@ -1893,51 +2131,75 @@ class TradingService:
         if not token:
             return None
         if ":" in token:
+            if not re.fullmatch(r"[0-9]{8}:[0-9]{4}", token):
+                return None
             normalized = token.replace(":", "")
         else:
+            if not re.fullmatch(r"[0-9]{4}", token):
+                return None
             normalized = f"{default_date}{token}"
+        if not re.fullmatch(r"[0-9]{12}", normalized):
+            return None
         try:
             parsed = datetime.strptime(normalized, "%Y%m%d%H%M")
         except ValueError:
             return None
-        return parsed.replace(tzinfo=tz)
-
-    def _contract_is_open_now(self, details: "ContractDetails") -> bool | None:
-        hours_blob = getattr(details, "liquidHours", None) or getattr(details, "tradingHours", None)
-        if not hours_blob:
+        candidates = [parsed.replace(tzinfo=tz, fold=fold) for fold in (0, 1)]
+        valid = [value for value in candidates
+                 if value.astimezone(UTC).astimezone(tz).replace(tzinfo=None) == parsed]
+        if not valid or len({value.utcoffset() for value in valid}) != 1:
             return None
+        return valid[0]
 
-        timezone_name = getattr(details, "timeZoneId", None) or "UTC"
+    @classmethod
+    def _evaluate_broker_hours(cls, hours: str, timezone_name: str, now: datetime) -> bool | None:
+        if not hours or not timezone_name or now.tzinfo is None or now.utcoffset() is None:
+            return None
+        # Fixed-offset abbreviations can be ambiguous about daylight saving.
+        if timezone_name.upper() in {'EST', 'EDT', 'CST', 'CDT', 'MST', 'MDT', 'PST', 'PDT'}:
+            return None
         try:
             timezone = ZoneInfo(timezone_name)
         except Exception:
-            timezone = ZoneInfo("UTC")
-
-        now = datetime.now(timezone)
-        saw_window = False
-
-        for segment in str(hours_blob).split(";"):
-            if not segment or ":" not in segment:
+            return None
+        local_now = now.astimezone(timezone)
+        covered = set()
+        windows = []
+        for segment in str(hours).split(';'):
+            if not segment or ':' not in segment:
+                return None
+            day, ranges = segment.split(':', 1)
+            if not re.fullmatch(r'[0-9]{8}', day):
+                return None
+            try:
+                date = datetime.strptime(day, '%Y%m%d').date()
+            except ValueError:
+                return None
+            if date in covered:
+                return None
+            covered.add(date)
+            if ranges == 'CLOSED':
                 continue
-            trade_date, ranges_blob = segment.split(":", 1)
-            if ranges_blob == "CLOSED":
-                continue
-
-            for window in ranges_blob.split(","):
-                if "-" not in window:
-                    continue
-                start_raw, end_raw = window.split("-", 1)
-                start_at = self._parse_ib_hours_timestamp(start_raw, trade_date, timezone)
-                end_at = self._parse_ib_hours_timestamp(end_raw, trade_date, timezone)
-                if start_at is None or end_at is None:
-                    continue
-                saw_window = True
-                if start_at <= now <= end_at:
-                    return True
-
-        if saw_window:
+            for window in ranges.split(','):
+                if window.count('-') != 1:
+                    return None
+                start, end = window.split('-', 1)
+                start_at = cls._parse_ib_hours_timestamp(start, day, timezone)
+                end_at = cls._parse_ib_hours_timestamp(end, day, timezone)
+                if start_at is None or end_at is None or start_at.astimezone(UTC) >= end_at.astimezone(UTC):
+                    return None
+                windows.append((start_at.astimezone(UTC), end_at.astimezone(UTC)))
+        instant = now.astimezone(UTC)
+        if any(start <= instant < end for start, end in windows):
+            return True
+        # A previous day's overnight window might otherwise be missing.
+        if {local_now.date(), local_now.date() - timedelta(days=1)} <= covered:
             return False
         return None
+
+    def _contract_is_open_now(self, details: "ContractDetails") -> bool | None:
+        hours_blob = getattr(details, "liquidHours", None) or getattr(details, "tradingHours", None)
+        return self._evaluate_broker_hours(hours_blob, getattr(details, "timeZoneId", ""), datetime.now(UTC))
 
     async def _instrument_closed_note(self, spec: InstrumentContractSpec) -> str | None:
         try:
@@ -1961,13 +2223,39 @@ class TradingService:
         )
         return f"{venue} is currently closed per IB trading hours"
 
+    @property
+    def quote_request_timeout_seconds(self) -> float:
+        # Qualification plus one live and up to three delayed observations,
+        # including the delayed retry backoff, all share one bounded deadline.
+        return (max(0.0, self._settings.ib_connect_timeout_seconds)
+                + max(0.0, self._settings.ib_request_timeout_seconds)
+                + 4 * self._settings.ib_market_data_timeout_seconds + 3.0)
+
+    @property
+    def quote_total_timeout_seconds(self) -> float:
+        # Include the optional venue lookup and a small response margin.
+        return self.quote_request_timeout_seconds + self._settings.ib_market_data_timeout_seconds + 3.0
+
+    async def _quote_session_generation(self) -> int:
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            if not self._client.is_connected():
+                raise TradingValidationError("Broker session unavailable for market quote")
+            return self._client._session_generation
+
+    def _assert_quote_session(self, generation: int) -> None:
+        if not self._client.is_connected() or self._client._session_generation != generation:
+            raise TradingValidationError("Broker session changed during market quote observation")
+
     async def get_market_quote(
         self,
         spec: InstrumentContractSpec,
     ) -> MarketQuoteResponse:
-        cache_key = self._instrument_cache_key("market_quote", spec)
+        generation = await self._quote_session_generation()
+        cache_key = self._instrument_cache_key("market_quote", spec) + f":session={generation}"
         async def factory() -> MarketQuoteResponse:
             async with self._request_lock:
+                self._assert_quote_session(generation)
                 self._logger.info(
                     "Starting market quote symbol=%s exchange=%s primary_exchange=%s cache_key=%s",
                     spec.symbol,
@@ -1975,15 +2263,21 @@ class TradingService:
                     spec.primary_exchange,
                     cache_key,
                 )
-                closed_note = await asyncio.wait_for(
-                    self._instrument_closed_note(spec),
-                    timeout=self._settings.ib_market_data_timeout_seconds + 1.0,
-                )
+                try:
+                    closed_note = await asyncio.wait_for(
+                        self._instrument_closed_note(spec),
+                        timeout=self._settings.ib_market_data_timeout_seconds + 1.0,
+                    )
+                except asyncio.TimeoutError:
+                    closed_note = None
+                    self._logger.warning("Venue-hours lookup timed out for symbol=%s", spec.symbol)
+                self._assert_quote_session(generation)
                 try:
                     quote = await asyncio.wait_for(
                         self._client.market_quote(spec),
-                        timeout=self._settings.ib_market_data_timeout_seconds + 1.0,
+                        timeout=self.quote_request_timeout_seconds,
                     )
+                    self._assert_quote_session(generation)
                 except asyncio.TimeoutError:
                     self._logger.warning(
                         "Market quote wrapper timed out symbol=%s exchange=%s primary_exchange=%s",
@@ -2036,18 +2330,32 @@ class TradingService:
                 return MarketQuoteResponse(
                     instrument_type=spec.instrument_type,
                     symbol=spec.symbol,
+                    con_id=getattr(getattr(quote["ticker"], "contract", None), "conId", None) or None,
                     exchange=spec.exchange,
                     currency=spec.currency,
                     data_mode=str(quote["data_mode"]),
                     quote_available=True,
                     availability_note=closed_note if quote["data_mode"] != "live" else None,
-                    bid=self._normalize_optional_float(quote["ticker"].bid),
-                    ask=self._normalize_optional_float(quote["ticker"].ask),
-                    last=self._normalize_optional_float(quote["ticker"].last),
-                    close=self._normalize_optional_float(quote["ticker"].close),
+                    bid_received_at=self._ticker_side_received_at(quote["ticker"], "bid"),
+                    ask_received_at=self._ticker_side_received_at(quote["ticker"], "ask"),
+                    bid=self._normalize_positive_price(quote["ticker"].bid),
+                    ask=self._normalize_positive_price(quote["ticker"].ask),
+                    last=self._normalize_positive_price(quote["ticker"].last),
+                    close=self._normalize_positive_price(quote["ticker"].close),
                 )
 
-        return cast(MarketQuoteResponse, await self._cached_read(cache_key, 3.0, factory))
+        result = cast(MarketQuoteResponse, await self._cached_read(cache_key, 3.0, factory))
+        self._assert_quote_session(generation)
+        return result
+
+    @staticmethod
+    def _ticker_side_received_at(ticker: object, side: str) -> datetime | None:
+        # A ticker can mutate after an event; do not attach an earlier timestamp
+        # to a different current price.
+        price = getattr(ticker, side, None)
+        observed = getattr(ticker, f"_etrader_{side}_received_price", None)
+        stamp = getattr(ticker, f"_etrader_{side}_received_at", None)
+        return stamp if isinstance(stamp, datetime) and price is not None and price == observed else None
 
     @staticmethod
     def _merge_availability_notes(primary: str | None, secondary: str | None) -> str | None:
@@ -2080,9 +2388,11 @@ class TradingService:
         self,
         spec: InstrumentContractSpec,
     ) -> MarketSnapshotResponse:
-        cache_key = self._instrument_cache_key("market_snapshot", spec)
+        generation = await self._quote_session_generation()
+        cache_key = self._instrument_cache_key("market_snapshot", spec) + f":session={generation}"
         async def factory() -> MarketSnapshotResponse:
             quote = await self.get_market_quote(spec)
+            self._assert_quote_session(generation)
             bid = quote.bid
             ask = quote.ask
             last = quote.last
@@ -2096,12 +2406,15 @@ class TradingService:
             return MarketSnapshotResponse(
                 instrument_type=spec.instrument_type,
                 symbol=spec.symbol,
+                con_id=quote.con_id,
                 exchange=spec.exchange,
                 currency=spec.currency,
                 primary_exchange=spec.primary_exchange,
                 data_mode=quote.data_mode,
                 quote_available=quote.quote_available,
                 availability_note=quote.availability_note,
+                bid_received_at=quote.bid_received_at,
+                ask_received_at=quote.ask_received_at,
                 bid=bid,
                 ask=ask,
                 last=last,
@@ -2111,7 +2424,7 @@ class TradingService:
                 spread_bps=spread_bps,
                 day_change=day_change,
                 day_change_percent=day_change_percent,
-                has_two_sided_market=bid is not None and ask is not None,
+                has_two_sided_market=bid is not None and ask is not None and ask >= bid,
                 quote_quality=self._quote_quality(
                     data_mode=quote.data_mode,
                     bid=bid,
@@ -2121,7 +2434,29 @@ class TradingService:
                 ),
             )
 
-        return cast(MarketSnapshotResponse, await self._cached_read(cache_key, 3.0, factory))
+        result = cast(MarketSnapshotResponse, await self._cached_read(cache_key, 3.0, factory))
+        self._assert_quote_session(generation)
+        return result
+
+    @property
+    def historical_request_timeout_seconds(self) -> float:
+        # Qualification and up to two broker history requests share a bound.
+        return (max(0.0, self._settings.ib_connect_timeout_seconds)
+                + 3 * max(0.0, self._settings.ib_request_timeout_seconds) + 3.0)
+
+    def historical_total_timeout_seconds(self, requests: int) -> float:
+        return self.historical_request_timeout_seconds * requests + 3.0
+
+    async def _historical_session_generation(self) -> int:
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            if not self._client.is_connected():
+                raise TradingValidationError("Broker session unavailable for historical data")
+            return self._client._session_generation
+
+    def _assert_historical_session(self, generation: int) -> None:
+        if not self._client.is_connected() or self._client._session_generation != generation:
+            raise TradingValidationError("Broker session changed during historical data observation")
 
     async def get_historical_bars(
         self,
@@ -2132,6 +2467,7 @@ class TradingService:
         what_to_show: str = "TRADES",
         use_rth: bool = True,
     ) -> HistoricalBarsResponse:
+        generation = await self._historical_session_generation()
         cache_key = self._instrument_cache_key(
             "historical_bars",
             InstrumentContractSpec(
@@ -2141,10 +2477,11 @@ class TradingService:
                 currency=spec.currency,
                 primary_exchange=spec.primary_exchange,
             ),
-        )
+        ) + f':session={generation}'
 
         async def factory() -> HistoricalBarsResponse:
             async with self._request_lock:
+                self._assert_historical_session(generation)
                 bars = await asyncio.wait_for(
                     self._client.historical_bars(
                         spec,
@@ -2153,8 +2490,9 @@ class TradingService:
                         what_to_show=what_to_show,
                         use_rth=use_rth,
                     ),
-                    timeout=self._settings.ib_request_timeout_seconds + 1.0,
+                    timeout=self.historical_request_timeout_seconds,
                 )
+                self._assert_historical_session(generation)
 
             normalized_bars = [self._normalize_historical_bar(bar) for bar in bars]
             return HistoricalBarsResponse(
@@ -2172,7 +2510,9 @@ class TradingService:
                 bars=normalized_bars,
             )
 
-        return cast(HistoricalBarsResponse, await self._cached_read(cache_key, 15.0, factory))
+        result = cast(HistoricalBarsResponse, await self._cached_read(cache_key, 15.0, factory))
+        self._assert_historical_session(generation)
+        return result
 
     async def get_multi_timeframe_bars(
         self,
@@ -2181,6 +2521,7 @@ class TradingService:
         what_to_show: str = "TRADES",
         use_rth: bool = True,
     ) -> MultiTimeframeBarsResponse:
+        generation = await self._historical_session_generation()
         frame_specs = {
             "1m": ("1 min", "1 D"),
             "5m": ("5 mins", "2 D"),
@@ -2196,6 +2537,7 @@ class TradingService:
                 what_to_show=what_to_show,
                 use_rth=use_rth,
             )
+            self._assert_historical_session(generation)
 
         return MultiTimeframeBarsResponse(
             instrument_type=spec.instrument_type,
@@ -2219,6 +2561,7 @@ class TradingService:
         what_to_show: str = "TRADES",
         use_rth: bool = True,
     ) -> LevelMapResponse:
+        generation = await self._historical_session_generation()
         cache_key = self._instrument_cache_key(
             "level_map",
             InstrumentContractSpec(
@@ -2231,7 +2574,7 @@ class TradingService:
                 currency=spec.currency,
                 primary_exchange=spec.primary_exchange,
             ),
-        )
+        ) + f':session={generation}'
 
         async def factory() -> LevelMapResponse:
             intraday = await self.get_historical_bars(
@@ -2241,6 +2584,7 @@ class TradingService:
                 what_to_show=what_to_show,
                 use_rth=use_rth,
             )
+            self._assert_historical_session(generation)
             daily = await self.get_historical_bars(
                 spec,
                 timeframe="1 day",
@@ -2248,6 +2592,7 @@ class TradingService:
                 what_to_show=what_to_show,
                 use_rth=use_rth,
             )
+            self._assert_historical_session(generation)
 
             intraday_bars = intraday.bars
             daily_bars = daily.bars
@@ -2286,7 +2631,17 @@ class TradingService:
                 daily_bar_count=len(daily_bars),
             )
 
-        return cast(LevelMapResponse, await self._cached_read(cache_key, 10.0, factory))
+        result = cast(LevelMapResponse, await self._cached_read(cache_key, 10.0, factory))
+        self._assert_historical_session(generation)
+        return result
+
+    async def _verify_risk_session(self, generation: int, accounts: list[str], message: str) -> None:
+        if not self._client.is_connected() or self._client._session_generation != generation:
+            raise TradingValidationError(message)
+        accounts_after = list(await self._client.managed_accounts())
+        if (not self._client.is_connected() or self._client._session_generation != generation
+                or accounts_after != accounts):
+            raise TradingValidationError(message)
 
     async def get_account_risk_snapshot(self) -> AccountRiskSnapshotResponse:
         async with self._request_lock:
@@ -2306,8 +2661,8 @@ class TradingService:
             trades = await self._client.open_trades()
             await self._verify_risk_session(generation, accounts, "Broker session changed during account risk observation")
 
-        account = accounts[0] if len(accounts) == 1 and self._portfolio_preferred_account(summary) == accounts[0] else None
-        base_currency = self._portfolio_account_base_currency(summary, account)
+        account = accounts[0] if len(accounts) == 1 and self._preferred_account(summary) == accounts[0] else None
+        base_currency = self._account_base_currency(summary, account)
         profile = self._policy_profile()
 
         return AccountRiskSnapshotResponse(
@@ -2316,19 +2671,19 @@ class TradingService:
             summary_observed_at=summary_observed_at,
             broker_value_freshness_verified=False,
             base_currency=base_currency,
-            net_liquidation=self._portfolio_base_currency_amount(summary, "NetLiquidation", account, base_currency),
-            available_funds=self._portfolio_base_currency_amount(summary, "AvailableFunds", account, base_currency),
-            buying_power=self._portfolio_base_currency_amount(summary, "BuyingPower", account, base_currency),
-            total_cash_value=self._portfolio_base_currency_amount(summary, "TotalCashValue", account, base_currency),
-            gross_position_value=self._portfolio_base_currency_amount(summary, "GrossPositionValue", account, base_currency),
-            cushion=self._portfolio_summary_float(summary, "Cushion", account=account, currency="") if account else None,
+            net_liquidation=self._base_currency_amount(summary, "NetLiquidation", account, base_currency),
+            available_funds=self._base_currency_amount(summary, "AvailableFunds", account, base_currency),
+            buying_power=self._base_currency_amount(summary, "BuyingPower", account, base_currency),
+            total_cash_value=self._base_currency_amount(summary, "TotalCashValue", account, base_currency),
+            gross_position_value=self._base_currency_amount(summary, "GrossPositionValue", account, base_currency),
+            cushion=self._summary_float(summary, "Cushion", account=account, currency="") if account else None,
             position_count=(sum(item.account == account for item in positions)
                             if account and all(isinstance(getattr(item, 'account', None), str) and item.account.strip() for item in positions) else None),
             open_order_count=(sum(item.order.account == account for item in trades)
                               if account and all(isinstance(getattr(getattr(item, 'order', None), 'account', None), str) and item.order.account.strip() for item in trades) else None),
             connected_mode=self._client.connected_mode,
             max_order_quantity=self._settings.max_order_quantity,
-            paper_order_submission_enabled=False,
+            paper_order_submission_enabled=self._paper_submission_binding_ready(),
             paper_order_submission_configured=self._settings.allow_paper_orders,
             policy_mode=profile.name,
         )
@@ -2344,9 +2699,9 @@ class TradingService:
             portfolio = await self._client.portfolio()
             await self._verify_risk_session(generation, accounts, "Broker session changed during portfolio risk observation")
 
-        account = accounts[0] if len(accounts) == 1 and self._portfolio_preferred_account(summary) == accounts[0] else None
-        base_currency = self._portfolio_account_base_currency(summary, account)
-        net_liquidation = self._portfolio_base_currency_amount(summary, "NetLiquidation", account, base_currency)
+        account = accounts[0] if len(accounts) == 1 and self._preferred_account(summary) == accounts[0] else None
+        base_currency = self._account_base_currency(summary, account)
+        net_liquidation = self._base_currency_amount(summary, "NetLiquidation", account, base_currency)
         warnings: list[str] = []
         if account is None:
             warnings.append("Account is unavailable; portfolio valuation cannot be determined.")
@@ -2426,7 +2781,7 @@ class TradingService:
             if not basic_type:
                 warnings.append(f"Gross exposure for broker security type {sec_type or '<missing>'} is not established.")
             currency = position.contract.currency
-            rate = 1.0 if currency == base_currency else self._portfolio_exchange_rate_to_base(summary, account, currency)
+            rate = 1.0 if currency == base_currency else self._exchange_rate_to_base(summary, account, currency)
             base_notional = estimated_notional * rate if estimated_notional is not None and rate is not None and rate > 0 else None
             if base_notional is not None and not math.isfinite(base_notional):
                 base_notional = None
@@ -2487,120 +2842,150 @@ class TradingService:
         )
 
     async def get_symbol_exposure(
-        self, *, instrument_type: str = "stock", symbol: str, exchange: str,
-        currency: str, primary_exchange: str | None,
+        self,
+        *,
+        instrument_type: str = "stock",
+        symbol: str,
+        exchange: str,
+        currency: str,
+        primary_exchange: str | None,
     ) -> SymbolExposureResponse:
         async with self._request_lock:
             accounts = list(await self._client.managed_accounts())
             if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
-                raise TradingValidationError("Exposure requires exactly one managed account")
+                raise TradingValidationError("Exposure requires exactly one managed account; account selection is not implemented")
             account = accounts[0]
             generation = self._client._session_generation
+            broker = self._client.ib
             contract = await self._client.qualify_contract(InstrumentContractSpec(
                 instrument_type=instrument_type, symbol=symbol, exchange=exchange,
-                currency=currency, primary_exchange=primary_exchange))
-            con_id = getattr(contract, 'conId', None)
-            if isinstance(con_id, bool) or not isinstance(con_id, int) or not 0 < con_id < 2147483647:
+                currency=currency, primary_exchange=primary_exchange,
+            ))
+            if isinstance(contract.conId, bool) or not isinstance(contract.conId, int) or not 0 < contract.conId < 2147483647:
                 raise TradingValidationError("Exposure requires a qualified contract ID")
             positions = await self._client.positions()
-            trades = await self._client.open_trades()
-            if any(not isinstance(getattr(t.order, 'account', None), str) or not t.order.account.strip() for t in trades):
+            trades = await self._client.risk_open_trades()
+            if any(not isinstance(getattr(t.order, "account", None), str) or not t.order.account.strip() for t in trades):
                 raise TradingValidationError("Cannot assess exposure: an open order has no account identity")
-            other_trades = [t for t in trades if t.order.account == account and getattr(t.contract, 'conId', None) != con_id]
+            other_trades = [trade for trade in trades
+                            if (getattr(trade.order, "account", "") or "") in ("", account)
+                            and getattr(trade.contract, "conId", 0) != contract.conId]
             other_summary = await self._client.account_summary() if other_trades else []
             other_portfolio = await self._client.portfolio() if other_trades else []
-            await self._verify_risk_session(generation, accounts, "Broker session changed during exposure evaluation")
+            accounts_after = await self._client.managed_accounts()
+            if (not self._client.is_connected() or self._client._session_generation != generation or self._client.ib is not broker
+                    or accounts_after != accounts):
+                raise TradingValidationError("Broker session changed during exposure evaluation")
 
         current_position = 0.0
+        costs: list[float | None] = []
         unmodeled_position_count = 0
-        costs = []
         seen_nonzero_position_ids: set[int] = set()
         for position in positions:
-            position_account = getattr(position, 'account', None)
-            if not isinstance(position_account, str) or not position_account.strip():
+            if not isinstance(position.account, str) or not position.account.strip():
                 raise TradingValidationError("Cannot assess exposure: a position has no account identity")
-            if position_account != account:
+            if position.account != account:
                 continue
-            position_contract = getattr(position, 'contract', None)
-            position_id = getattr(position_contract, 'conId', None)
-            if isinstance(position_id, bool) or not isinstance(position_id, int) or not 0 < position_id < 2147483647:
-                raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
-            raw_quantity = getattr(position, 'position', None)
-            quantity = None if isinstance(raw_quantity, bool) else self._normalize_optional_float(raw_quantity)
-            if quantity is None:
+            position_quantity = None if isinstance(position.position, bool) else self._normalize_optional_float(position.position)
+            if position_quantity is None:
                 raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
-            if quantity:
-                if position_id in seen_nonzero_position_ids:
-                    raise TradingValidationError("Cannot assess exposure: duplicate position contract IDs are ambiguous")
-                seen_nonzero_position_ids.add(position_id)
-            sec_type = str(getattr(position_contract, 'secType', '') or '').upper()
-            multiplier = str(getattr(position_contract, 'multiplier', '') or '')
-            if quantity and (sec_type != 'STK' or multiplier not in {'', '1'}):
+            sec_type = str(getattr(position.contract, "secType", "") or "").upper()
+            multiplier = str(getattr(position.contract, "multiplier", "") or "")
+            # IBKR's GrossPositionValue covers stocks and equity options, not
+            # all FX positions or balances. Until account-wide FX valuation is
+            # independently verified, do not treat CASH positions as covered.
+            if position_quantity and (sec_type != "STK" or multiplier not in {"", "1"}):
                 unmodeled_position_count += 1
-            if position_id != con_id:
-                continue
-            current_position += quantity
-            if not math.isfinite(current_position):
-                raise TradingValidationError("Cannot assess exposure: aggregate position is invalid")
-            raw_cost = getattr(position, 'avgCost', None)
-            costs.append(None if isinstance(raw_cost, bool) else self._normalize_optional_float(raw_cost))
+            if (isinstance(position.contract.conId, bool) or not isinstance(position.contract.conId, int)
+                    or not 0 < position.contract.conId < 2147483647):
+                raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
+            if position_quantity:
+                if position.contract.conId in seen_nonzero_position_ids:
+                    raise TradingValidationError("Cannot assess exposure: duplicate position contract IDs are ambiguous")
+                seen_nonzero_position_ids.add(position.contract.conId)
+            if position.contract.conId == contract.conId:
+                current_position += position_quantity
+                if not math.isfinite(current_position):
+                    raise TradingValidationError("Cannot assess exposure: aggregate position is invalid")
+                raw_cost = getattr(position, "avgCost", None)
+                costs.append(None if isinstance(raw_cost, bool) else self._normalize_optional_float(raw_cost))
 
-        buy = sell = 0.0
-        order_count = 0
-        highest_price = None
-        unpriced_count = 0
-        other_currency = self._portfolio_account_base_currency(other_summary, account) if other_trades else None
-        other_estimate, other_unvalued = self._estimate_other_pending_orders(other_trades, other_portfolio, other_summary, account, other_currency)
+        open_buy_quantity = 0.0
+        open_sell_quantity = 0.0
+        open_order_count = 0
+        highest_known_open_order_price = None
+        open_orders_without_known_price = 0
+        other_base_currency = self._account_base_currency(other_summary, account) if other_trades else None
+        other_estimate, other_unvalued = self._estimate_other_pending_orders(
+            other_trades, other_portfolio, other_summary, account, other_base_currency)
         for trade in trades:
-            order = trade.order
-            order_account = getattr(order, 'account', None)
-            if not isinstance(order_account, str) or not order_account.strip():
-                raise TradingValidationError("Cannot assess exposure: an open order has no account identity")
-            if order_account != account:
+            order_account = getattr(trade.order, "account", "")
+            if order_account and order_account != account:
                 continue
-            order_id = getattr(trade.contract, 'conId', None)
-            if isinstance(order_id, bool) or not isinstance(order_id, int) or not 0 < order_id < 2147483647:
+            if (isinstance(trade.contract.conId, bool) or not isinstance(trade.contract.conId, int)
+                    or not 0 < trade.contract.conId < 2147483647):
                 raise TradingValidationError("Cannot assess exposure: an open order has no contract ID")
-            if order_id != con_id:
+            if trade.contract.conId != contract.conId:
                 continue
-            raw_total = getattr(order, 'totalQuantity', None)
+            open_order_count += 1
+            known_prices = self._pending_order_prices(trade.order)
+            if known_prices:
+                high = max(known_prices)
+                highest_known_open_order_price = max(highest_known_open_order_price or high, high)
+            else:
+                open_orders_without_known_price += 1
+            raw_total = getattr(trade.order, "totalQuantity", None)
             total = None if isinstance(raw_total, bool) else self._normalize_optional_float(raw_total)
             if total is None or total <= 0:
                 raise TradingValidationError("Cannot assess exposure: open order quantity is invalid")
-            raw_remaining = getattr(trade.orderStatus, 'remaining', None)
+            raw_remaining = getattr(trade.orderStatus, "remaining", None)
             remaining = None if isinstance(raw_remaining, bool) else self._normalize_optional_float(raw_remaining)
             if remaining is not None and (remaining < 0 or remaining > total):
                 raise TradingValidationError("Cannot assess exposure: remaining order quantity is invalid")
+            # ib_async initializes PendingSubmit.remaining to zero before IB
+            # acknowledges the order. A still-open zero is not proof of no risk.
             quantity = remaining if remaining is not None and remaining > 0 else total
-            if order.action == 'BUY':
-                buy += quantity
-            elif order.action == 'SELL':
-                sell += quantity
+            if trade.order.action == "BUY":
+                open_buy_quantity += quantity
+            elif trade.order.action == "SELL":
+                open_sell_quantity += quantity
             else:
                 raise TradingValidationError("Cannot assess exposure: open order side is unknown")
-            if not math.isfinite(buy) or not math.isfinite(sell):
-                raise TradingValidationError("Cannot assess exposure: aggregate order quantity is invalid")
-            prices = self._pending_order_prices(order)
-            if prices:
-                highest_price = max([highest_price or 0, *prices])
-            else:
-                unpriced_count += 1
-            order_count += 1
-        net = buy - sell
-        combined = current_position + net
-        if not math.isfinite(combined):
-            raise TradingValidationError("Cannot assess exposure: aggregate quantity is invalid")
+            if not math.isfinite(open_buy_quantity) or not math.isfinite(open_sell_quantity):
+                raise TradingValidationError("Cannot assess exposure: aggregate open order quantity is invalid")
+
+        net_open_order_quantity = open_buy_quantity - open_sell_quantity
+        directional_exposure = "flat"
+        combined_position = current_position + net_open_order_quantity
+        if combined_position > 0:
+            directional_exposure = "long"
+        elif combined_position < 0:
+            directional_exposure = "short"
+
         return SymbolExposureResponse(
-            instrument_type=instrument_type, symbol=symbol, con_id=con_id, exchange=exchange,
-            currency=currency, primary_exchange=primary_exchange, current_position=current_position,
-            average_cost=costs[0] if len(costs) == 1 else None, open_buy_quantity=buy,
-            open_sell_quantity=sell, open_order_count=order_count, net_open_order_quantity=net,
-            highest_known_open_order_price=highest_price, open_orders_without_known_price=unpriced_count,
+            instrument_type=instrument_type,
+            symbol=symbol,
+            con_id=contract.conId,
+            exchange=exchange,
+            currency=currency,
+            primary_exchange=primary_exchange,
+            current_position=current_position,
+            average_cost=costs[0] if len(costs) == 1 else None,
+            open_buy_quantity=open_buy_quantity,
+            open_sell_quantity=open_sell_quantity,
+            open_order_count=open_order_count,
+            highest_known_open_order_price=highest_known_open_order_price,
+            open_orders_without_known_price=open_orders_without_known_price,
             unmodeled_position_count=unmodeled_position_count,
-            other_open_order_count=len(other_trades), other_open_orders_unvalued=other_unvalued,
-            other_open_order_base_currency=other_currency, other_open_order_estimated_base_notional=other_estimate,
-            has_position=not math.isclose(current_position, 0.0), has_open_orders=order_count > 0,
-            directional_exposure='long' if combined > 0 else 'short' if combined < 0 else 'flat')
+            other_open_order_count=len(other_trades),
+            other_open_orders_unvalued=other_unvalued,
+            other_open_order_base_currency=other_base_currency,
+            other_open_order_estimated_base_notional=other_estimate,
+            net_open_order_quantity=net_open_order_quantity,
+            has_position=not math.isclose(current_position, 0.0),
+            has_open_orders=open_order_count > 0,
+            directional_exposure=directional_exposure,
+        )
 
     async def get_order_conflicts(
         self,
@@ -2635,6 +3020,7 @@ class TradingService:
         return SymbolConflictResponse(
             instrument_type=instrument_type,
             symbol=symbol,
+            con_id=exposure.con_id,
             conflict_detected=bool(reasons),
             severity=severity,
             reasons=reasons,
@@ -2663,15 +3049,15 @@ class TradingService:
                 account = accounts[0]
                 generation = self._client._session_generation
                 summary, _observed_at = await self._client.observe_account_summary(account=account)
-                base_currency = self._portfolio_account_base_currency(summary, account)
+                base_currency = self._account_base_currency(summary, account)
                 fx_summary = await self._client.account_summary() if base_currency and quote_currency != base_currency else []
                 await self._verify_risk_session(generation, accounts, "Broker session changed during sizing")
-            if self._portfolio_preferred_account(summary) != account:
+            if self._preferred_account(summary) != account:
                 raise TradingValidationError("Account summary does not identify the managed account")
-            base_currency = self._portfolio_account_base_currency(summary, account)
-            buying_power = self._portfolio_base_currency_amount(summary, "BuyingPower", account, base_currency)
-            net_liquidation = self._portfolio_base_currency_amount(summary, "NetLiquidation", account, base_currency)
-            rate = 1.0 if base_currency and quote_currency == base_currency else self._portfolio_exchange_rate_to_base(fx_summary, account, quote_currency)
+            base_currency = self._account_base_currency(summary, account)
+            buying_power = self._base_currency_amount(summary, "BuyingPower", account, base_currency)
+            net_liquidation = self._base_currency_amount(summary, "NetLiquidation", account, base_currency)
+            rate = 1.0 if base_currency and quote_currency == base_currency else self._exchange_rate_to_base(fx_summary, account, quote_currency)
             if not account or not base_currency or rate is None or rate <= 0:
                 raise TradingValidationError("Account currency or exchange rate is unavailable for sizing")
             buying_power = buying_power / rate if buying_power is not None else None
@@ -2723,7 +3109,7 @@ class TradingService:
             warnings=warnings,
         )
 
-    async def get_execution_guardrails(self, request: OrderPreviewRequest) -> ExecutionGuardrailsResponse:
+    async def get_execution_guardrails(self, request: OrderPreviewRequest, *, expected_account: str | None = None) -> ExecutionGuardrailsResponse:
         warnings: list[str] = []
         blockers: list[str] = []
         checks: list[str] = []
@@ -2755,13 +3141,24 @@ class TradingService:
         )
         account_risk = await self.get_account_risk_snapshot()
         profile = self._policy_profile()
+        warnings.append(exposure.order_visibility_notice)
         warnings.append("Underlying broker account-value freshness and completeness are not verified")
+        warnings.append("Gross exposure estimate includes visible pending orders at known prices; it is not a daily exposure calculation or a bound on execution price")
 
-        # The configured gross-position threshold is not cumulative daily exposure.
-        # Never let a configuration flag turn this incomplete control into LIVE authority.
+        if expected_account is not None and account_risk.account != expected_account:
+            blockers.append("Risk account does not match the broker account selected for submission")
+        if expected_account is not None and not exposure.con_id:
+            blockers.append("Risk evaluation did not resolve a broker contract ID")
+        if expected_account is not None and snapshot.quote_available and snapshot.con_id != exposure.con_id:
+            blockers.append("Market quote contract does not match the risk-checked contract")
+        if expected_account is not None and conflicts.con_id != exposure.con_id:
+            blockers.append("Order conflict check contract does not match the risk-checked contract")
+
+        # The current daily limit uses gross holdings, not today's accumulated
+        # exposure. Never claim that it protects a live account.
         if profile.name == "live":
             blockers.append(
-                "Live order submission is blocked until verified cumulative daily exposure is enforced"
+                "Live execution is blocked until verified cumulative daily exposure is enforced"
             )
 
         if request.quantity > self._settings.max_order_quantity:
@@ -2824,89 +3221,106 @@ class TradingService:
             warnings.append("Bid/ask market is incomplete; slippage risk is higher")
         else:
             checks.append("Bid/ask market is available")
+        if snapshot.bid is not None and snapshot.ask is not None and snapshot.bid > snapshot.ask:
+            blockers.append("Crossed bid/ask market cannot be used for execution risk")
 
         reference_price = self._reference_price_for_order(snapshot=snapshot, request=request)
         estimated_notional: float | None = None
         estimated_resulting_position_notional: float | None = None
+        estimated_notional_base: float | None = None
+        estimated_resulting_position_notional_base: float | None = None
+        fx_rate: float | None = None
+        quote_currency = (request.symbol[-3:].upper() if request.instrument_type == "forex" and len(request.symbol) == 6
+                          else request.currency.upper())
         concentration_after_trade_percent: float | None = None
         approval_required = False
 
+        if exposure.open_orders_without_known_price:
+            blockers.append("Cannot assess pending exposure: visible open orders have no usable limit or stop price")
+
         if exposure.unmodeled_position_count:
             blockers.append("Cannot assess gross exposure: existing positions include products without a verified exposure model")
-        if exposure.open_orders_without_known_price:
-            blockers.append("Cannot assess pending exposure: visible open orders lack a usable type-specific price")
-        if exposure.other_open_orders_unvalued:
-            blockers.append("Cannot assess gross exposure: visible orders on other contracts could not be valued")
-        warnings.append("Pending-order estimates are indicative and do not bound execution prices or establish complete visibility")
 
         if reference_price is None:
             blockers.append("Unable to estimate notional because no reliable reference price is available")
         else:
             estimated_notional = abs(request.quantity) * reference_price
             position_reference_price = max(reference_price, exposure.highest_known_open_order_price or 0)
+            # Each side can fill independently; opposite orders must not cancel
+            # each other out when bounding potential position size.
             potential_long = exposure.current_position + exposure.open_buy_quantity + (request.quantity if request.action == "BUY" else 0)
             potential_short = exposure.current_position - exposure.open_sell_quantity - (request.quantity if request.action == "SELL" else 0)
             estimated_resulting_position_notional = max(abs(potential_long), abs(potential_short)) * position_reference_price
             if not all(math.isfinite(value) for value in (estimated_notional, potential_long, potential_short,
                                                            estimated_resulting_position_notional)):
                 raise TradingValidationError("Risk estimate exceeds the supported numeric range")
-            quote_currency = (request.symbol[-3:].upper() if request.instrument_type == 'forex' and len(request.symbol) == 6
-                              else request.currency.upper())
-            concentration_after_trade_percent = (
-                (estimated_resulting_position_notional / account_risk.net_liquidation) * 100
-                if account_risk.net_liquidation is not None and account_risk.net_liquidation > 0
-                and math.isfinite(account_risk.net_liquidation) and account_risk.base_currency == quote_currency
-                else None
-            )
-
-            if not account_risk.base_currency or account_risk.base_currency != quote_currency:
-                blockers.append("Cannot compare trade notional: account and quote currencies are not verified as equal")
-            elif estimated_notional > profile.max_trade_notional:
-                blockers.append(
-                    f"Estimated trade notional {estimated_notional:.2f} exceeds {profile.name} max_trade_notional={profile.max_trade_notional:.2f}"
-                )
+            if account_risk.account and account_risk.base_currency not in (None, "", "BASE") and quote_currency == account_risk.base_currency:
+                fx_rate = 1.0
+            elif account_risk.account and account_risk.base_currency not in (None, "", "BASE"):
+                # Account summary ExchangeRate values come from a shared cache
+                # without request correlation or verified value freshness.
+                blockers.append("Cross-currency risk requires a verified current FX conversion rate")
+            if fx_rate is not None and fx_rate > 0:
+                converted_trade = estimated_notional * fx_rate
+                converted_position = estimated_resulting_position_notional * fx_rate
+                if math.isfinite(converted_trade) and math.isfinite(converted_position):
+                    estimated_notional_base = converted_trade
+                    estimated_resulting_position_notional_base = converted_position
+            if estimated_notional_base is None or estimated_resulting_position_notional_base is None:
+                blockers.append("Cannot compare policy limits: account base-currency valuation is unavailable")
+            if (exposure.open_orders_without_known_price or estimated_resulting_position_notional_base is None
+                    or account_risk.net_liquidation is None or not math.isfinite(account_risk.net_liquidation)
+                    or account_risk.net_liquidation <= 0):
+                blockers.append("Cannot calculate concentration: account currency, exchange rate, or net liquidation is unavailable")
             else:
+                concentration_after_trade_percent = estimated_resulting_position_notional_base / account_risk.net_liquidation * 100
+
+            if estimated_notional_base is not None and estimated_notional_base > profile.max_trade_notional:
+                blockers.append(
+                    f"Estimated trade notional {estimated_notional_base:.2f} {account_risk.base_currency} exceeds {profile.name} max_trade_notional={profile.max_trade_notional:.2f}"
+                )
+            elif estimated_notional_base is not None:
                 checks.append("Estimated trade notional is within policy limit")
 
-            if exposure.open_orders_without_known_price:
-                blockers.append("Cannot compare position notional: visible order prices are unavailable")
-            elif not account_risk.base_currency or account_risk.base_currency != quote_currency:
-                blockers.append("Cannot compare position notional: account and quote currencies are not verified as equal")
-            elif estimated_resulting_position_notional > profile.max_position_notional:
+            if estimated_resulting_position_notional_base is not None and estimated_resulting_position_notional_base > profile.max_position_notional:
                 blockers.append(
                     "Estimated resulting position notional "
-                    f"{estimated_resulting_position_notional:.2f} exceeds {profile.name} max_position_notional={profile.max_position_notional:.2f}"
+                    f"{estimated_resulting_position_notional_base:.2f} {account_risk.base_currency} exceeds {profile.name} max_position_notional={profile.max_position_notional:.2f}"
                 )
-            else:
+            elif exposure.open_orders_without_known_price:
+                blockers.append("Cannot compare position notional: visible order prices are unavailable")
+            elif estimated_resulting_position_notional_base is not None:
                 checks.append("Estimated resulting position notional is within policy limit")
 
-            if exposure.open_orders_without_known_price:
-                blockers.append("Cannot calculate concentration: visible order prices are unavailable")
-            elif concentration_after_trade_percent is None or not math.isfinite(concentration_after_trade_percent):
-                blockers.append("Cannot calculate concentration: positive account value or currency is unavailable")
-            elif concentration_after_trade_percent > profile.max_symbol_concentration_pct:
+            if (
+                concentration_after_trade_percent is not None
+                and concentration_after_trade_percent > profile.max_symbol_concentration_pct
+            ):
                 blockers.append(
                     "Estimated symbol concentration after trade "
                     f"{concentration_after_trade_percent:.2f}% exceeds {profile.name} max_symbol_concentration_pct={profile.max_symbol_concentration_pct:.2f}%"
                 )
-            else:
+            elif concentration_after_trade_percent is not None and math.isfinite(concentration_after_trade_percent):
                 checks.append("Estimated symbol concentration is within policy limit")
+            elif concentration_after_trade_percent is not None:
+                blockers.append("Cannot calculate concentration: numeric range exceeded")
 
             gross_position_value = account_risk.gross_position_value
-            pending_notional = (exposure.open_buy_quantity + exposure.open_sell_quantity) * position_reference_price
-            if (exposure.open_orders_without_known_price or exposure.other_open_orders_unvalued
-                    or not account_risk.base_currency or account_risk.base_currency != quote_currency
-                    or (exposure.other_open_order_count and exposure.other_open_order_base_currency != account_risk.base_currency)
-                    or gross_position_value is None or not math.isfinite(gross_position_value) or gross_position_value < 0
-                    or not math.isfinite(pending_notional)):
-                blockers.append("Cannot calculate gross exposure: account value or currency is unavailable")
-            elif (gross_position_value + estimated_notional + pending_notional
+            pending_notional_base = ((exposure.open_buy_quantity + exposure.open_sell_quantity) * position_reference_price * fx_rate
+                                     if fx_rate is not None and fx_rate > 0 else None)
+            if exposure.other_open_orders_unvalued:
+                blockers.append("Cannot calculate gross exposure: visible orders on other contracts could not be valued")
+            elif exposure.other_open_order_count and exposure.other_open_order_base_currency != account_risk.base_currency:
+                blockers.append("Cannot calculate gross exposure: other-order base currency differs from the risk account")
+            elif (gross_position_value is None or not math.isfinite(gross_position_value) or gross_position_value < 0
+                    or estimated_notional_base is None or pending_notional_base is None
+                    or not math.isfinite(pending_notional_base)):
+                blockers.append("Cannot calculate gross exposure: account value or exchange rate is unavailable")
+            elif (gross_position_value + estimated_notional_base + pending_notional_base
                   + exposure.other_open_order_estimated_base_notional > profile.max_daily_new_exposure):
                 blockers.append(
                     f"Estimated gross exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}; cumulative daily exposure is not calculated"
                 )
-            else:
-                checks.append("Estimated gross exposure is within the configured threshold; cumulative daily exposure is not calculated")
 
         open_order_count_symbol = exposure.open_order_count
         if open_order_count_symbol >= profile.max_open_orders_per_symbol:
@@ -2916,7 +3330,16 @@ class TradingService:
         elif conflicts.conflict_detected:
             warnings.extend(conflicts.reasons)
         else:
-            checks.append("No duplicate-order conflicts detected")
+            checks.append("No duplicate-order conflicts detected in visible orders")
+
+        if request.action == "BUY" and request.position_intent == "reduce":
+            remaining_reducible_position = max(-exposure.current_position - exposure.open_buy_quantity, 0.0)
+            if exposure.current_position >= 0:
+                blockers.append("Buy reduction requires an existing short position")
+            elif request.quantity > remaining_reducible_position:
+                blockers.append("Buy quantity exceeds currently reducible short position after accounting for existing open buy orders")
+            else:
+                checks.append("Buy quantity stays within the currently held short position")
 
         if request.action == "SELL":
             remaining_reducible_position = max(exposure.current_position - exposure.open_sell_quantity, 0.0)
@@ -2941,26 +3364,48 @@ class TradingService:
         if request.order_type == "MKT" and profile.block_delayed_market_orders and snapshot.data_mode != "live":
             blockers.append("Market orders are blocked when only delayed market data is available")
 
-        if request.order_type == "MKT" and snapshot.spread_bps is not None and snapshot.spread_bps > profile.max_market_spread_bps:
+        market_spread_bps = None
+        if request.order_type == "MKT":
+            bid, ask = snapshot.bid, snapshot.ask
+            now = datetime.now(UTC)
+            for side, received in (("bid", snapshot.bid_received_at), ("ask", snapshot.ask_received_at)):
+                if received is None or received.tzinfo is None or received.utcoffset() is None:
+                    blockers.append(f"Market order requires a live {side} price receipt time")
+                else:
+                    age = (now - received.astimezone(UTC)).total_seconds()
+                    if age < 0 or age > self._settings.risk_quote_max_age_seconds:
+                        blockers.append(f"Market order {side} price receipt time is stale or in the future")
+            if snapshot.data_mode != "live":
+                blockers.append("Market order requires a live feed with independently timed bid and ask")
+            if (bid is None or ask is None or not math.isfinite(bid) or not math.isfinite(ask)
+                    or bid <= 0 or ask <= 0 or bid > ask):
+                blockers.append("Market orders require a valid, uncrossed two-sided bid and ask")
+            else:
+                market_spread_bps = ((ask - bid) / (bid + (ask - bid) / 2)) * 10000
+                if not math.isfinite(market_spread_bps):
+                    market_spread_bps = None
+                    blockers.append("Market order spread cannot be calculated reliably")
+
+        if request.order_type == "MKT" and market_spread_bps is not None and market_spread_bps > profile.max_market_spread_bps:
             blockers.append(
-                f"Market order blocked because spread {snapshot.spread_bps:.1f} bps exceeds policy max_market_spread_bps={profile.max_market_spread_bps:.1f}"
+                f"Market order blocked because spread {market_spread_bps:.1f} bps exceeds policy max_market_spread_bps={profile.max_market_spread_bps:.1f}"
             )
 
         if (
             request.order_type == "MKT"
             and profile.require_limit_for_wide_spread
-            and snapshot.spread_bps is not None
-            and snapshot.spread_bps > profile.wide_spread_bps
+            and market_spread_bps is not None
+            and market_spread_bps > profile.wide_spread_bps
         ):
             blockers.append(
-                f"Market order blocked because spread {snapshot.spread_bps:.1f} bps exceeds policy wide_spread_bps={profile.wide_spread_bps:.1f}; use a limit order"
+                f"Market order blocked because spread {market_spread_bps:.1f} bps exceeds policy wide_spread_bps={profile.wide_spread_bps:.1f}; use a limit order"
             )
 
         if request.approval_mode == "force_approval":
             approval_required = True
         elif profile.require_approval_for_all:
             approval_required = True
-        elif estimated_notional is not None and estimated_notional >= profile.approval_trade_notional:
+        elif estimated_notional_base is not None and estimated_notional_base >= profile.approval_trade_notional:
             approval_required = True
         if request.action == "SELL" and request.position_intent == "open_short":
             approval_required = True
@@ -2978,12 +3423,23 @@ class TradingService:
         except TradingValidationError as exc:
             blockers.append(exc.message)
 
+        from app.services.risk.account_observation_deadline import require_recent_account_observation
+        if account_risk.summary_source != "request_scoped":
+            blockers.append("Request-scoped account observation is required for submission")
+        else:
+            try:
+                require_recent_account_observation(account_risk.summary_observed_at,
+                                                   self._settings.risk_account_observation_max_age_seconds)
+            except PreSendAccountObservationRejected as exc:
+                blockers.append(exc.message)
+
         policy_decision = "blocked" if blockers else "allowed_with_approval" if approval_required else "allowed"
         severity = "error" if blockers else "warning" if warnings or approval_required else "ok"
         execution_quality = snapshot.quote_quality
         response = ExecutionGuardrailsResponse(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
+            con_id=exposure.con_id,
             action=request.action,
             quantity=request.quantity,
             order_type=request.order_type,
@@ -2999,8 +3455,18 @@ class TradingService:
             checks=checks,
             estimated_notional=estimated_notional,
             estimated_resulting_position_notional=estimated_resulting_position_notional,
+            notional_currency=quote_currency,
+            account=account_risk.account,
+            base_currency=account_risk.base_currency,
+            exchange_rate_to_base=fx_rate,
+            account_summary_source=account_risk.summary_source,
+            account_summary_observed_at=account_risk.summary_observed_at,
+            estimated_notional_base=estimated_notional_base,
+            estimated_resulting_position_notional_base=estimated_resulting_position_notional_base,
             concentration_after_trade_percent=concentration_after_trade_percent,
             execution_quality=execution_quality,
+            bid_received_at=snapshot.bid_received_at if request.order_type == "MKT" else None,
+            ask_received_at=snapshot.ask_received_at if request.order_type == "MKT" else None,
         )
         if blockers:
             self._remember_policy_block(response)
@@ -3106,7 +3572,7 @@ class TradingService:
         return await self.submit_order(normalized)
 
     async def preview_reduce_position(self, request: ReducePositionRequest) -> PositionActionPlanResponse:
-        normalized = await self._normalize_reduce_position_request(request)
+        normalized, _ = await self._normalize_reduce_position_request(request)
         preview = await self.preview_order(normalized)
         guardrails = await self.get_execution_guardrails(normalized)
         advice = await self.advise_order(normalized)
@@ -3118,14 +3584,115 @@ class TradingService:
         )
 
     async def submit_reduce_position(self, request: ReducePositionRequest) -> OrderSubmissionResponse:
-        normalized = await self._normalize_reduce_position_request(request)
-        return await self.submit_order(normalized)
+        async with self._runtime.execution_lock:
+            with execution_guard.hold("submit_reduce_position"):
+                binding = await self._capture_paper_order_binding()
+                replay = submission_journal.replay("reduce", request, account=binding[1])
+                if replay is not None:
+                    return replay
+                normalized, con_id = await self._normalize_reduce_position_request(request)
+                return await self._submit_order_locked(normalized, _binding=binding, _expected_con_id=con_id,
+                                                       _journal_operation="reduce", _journal_request=request)
+
+    async def preview_position_exit_oca(self, request: PositionExitOcaRequest) -> OcaPairRiskPreviewResponse:
+        """Observe each leg and a both-fill scenario; never authorize submission."""
+        if request.take_profit_price <= request.stop_loss_price:
+            raise TradingValidationError("Long OCA exit requires take_profit_price above stop_loss_price")
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
+                raise TradingValidationError("OCA preview requires exactly one managed account")
+            generation = self._client._session_generation
+            mode = self._client.connected_mode
+            if mode not in {"paper", "live"}:
+                raise TradingValidationError("Broker mode is unavailable for OCA preview")
+            await self._verify_risk_session(generation, accounts, "Broker session changed during OCA preview")
+        exposure = await self.get_symbol_exposure(instrument_type=request.instrument_type, symbol=request.symbol,
+            exchange=request.exchange, currency=request.currency, primary_exchange=request.primary_exchange)
+        if exposure.con_id is None or exposure.con_id <= 0:
+            raise TradingValidationError("OCA preview requires a positive qualified contract ID")
+        position, open_sells = exposure.current_position, exposure.open_sell_quantity
+        if not math.isfinite(position) or not math.isfinite(open_sells) or open_sells < 0:
+            raise TradingValidationError("OCA preview position or pending sell quantity is invalid")
+        if position <= 0:
+            raise TradingValidationError("OCA exit preview requires an existing long position")
+        common = dict(instrument_type=request.instrument_type, symbol=request.symbol, action="SELL",
+            quantity=request.quantity, position_intent="reduce", exchange=request.exchange,
+            currency=request.currency, primary_exchange=request.primary_exchange, time_in_force=request.time_in_force,
+            requester=request.requester, request_source=request.request_source, agent_id=request.agent_id,
+            run_id=request.run_id, strategy_id=request.strategy_id)
+        take_profit = await self.get_execution_guardrails(
+            OrderPreviewRequest(**common, order_type="LMT", limit_price=request.take_profit_price),
+            expected_account=accounts[0])
+        stop_loss = await self.get_execution_guardrails(
+            OrderPreviewRequest(**common, order_type="STP", stop_price=request.stop_loss_price),
+            expected_account=accounts[0])
+        account_risk = await self.get_account_risk_snapshot()
+        final_exposure = await self.get_symbol_exposure(instrument_type=request.instrument_type, symbol=request.symbol,
+            exchange=request.exchange, currency=request.currency, primary_exchange=request.primary_exchange)
+        async with self._request_lock:
+            await self._verify_risk_session(generation, accounts, "Broker session changed during OCA preview")
+        fields = ("con_id", "current_position", "open_sell_quantity", "open_buy_quantity", "open_order_count",
+                  "highest_known_open_order_price", "open_orders_without_known_price", "unmodeled_position_count",
+                  "other_open_order_count", "other_open_orders_unvalued", "other_open_order_base_currency",
+                  "other_open_order_estimated_base_notional")
+        if any(getattr(exposure, field) != getattr(final_exposure, field) for field in fields):
+            raise TradingValidationError("OCA preview exposure changed during observation")
+        if self._client.connected_mode != mode:
+            raise TradingValidationError("Broker mode changed during OCA preview")
+        if any(leg.account != accounts[0] or leg.con_id != exposure.con_id or leg.action != "SELL"
+               or leg.quantity != request.quantity or leg.order_type != expected_type
+               for leg, expected_type in ((take_profit, "LMT"), (stop_loss, "STP"))):
+            raise TradingValidationError("OCA preview legs do not match the selected account, contract or order")
+        # Decimal.from_float preserves the exact represented input for this
+        # hypothetical; it does not make the broker observations complete.
+        with localcontext() as context:
+            context.prec = 1600
+            both = (Decimal.from_float(position) - Decimal.from_float(open_sells)
+                    - Decimal.from_float(request.quantity) * 2)
+        try:
+            projected = float(both)
+            short = float(max(Decimal(0), -both))
+        except (OverflowError, ValueError) as exc:
+            raise TradingValidationError("OCA preview scenario exceeds supported range") from exc
+        if not math.isfinite(projected) or not math.isfinite(short):
+            raise TradingValidationError("OCA preview scenario exceeds supported range")
+        if account_risk.account is not None and account_risk.account != accounts[0]:
+            raise TradingValidationError("OCA preview account-risk observation does not match the selected account")
+        if account_risk.connected_mode != mode:
+            raise TradingValidationError("OCA preview account-risk mode does not match the broker session")
+        from app.services.oca_pair_policy import estimate_pair_exposure, estimate_pair_policy
+        profile = self._policy_profile()
+        pair = estimate_pair_policy(take_profit=take_profit, stop_loss=stop_loss,
+            open_order_count=exposure.open_order_count, position_if_both=both, profile=profile)
+        pair_exposure = estimate_pair_exposure(take_profit=take_profit, stop_loss=stop_loss, pair=pair,
+            exposure=exposure, account_risk=account_risk, quantity=request.quantity, position_if_both=both, profile=profile,
+            max_observation_age_seconds=self._settings.risk_account_observation_max_age_seconds)
+        return OcaPairRiskPreviewResponse(account=accounts[0], con_id=exposure.con_id,
+            combined_estimated_notional_base=pair.combined_notional, estimate_base_currency=pair.base_currency,
+            pair_approval_may_be_required=pair.approval_may_be_required,
+            combined_estimated_position_base=pair_exposure.position_base,
+            estimated_pair_concentration_percent=pair_exposure.concentration_percent,
+            estimated_pair_gross_proxy_base=pair_exposure.gross_proxy_base,
+            partial_pair_policy_blockers=pair.blockers + pair_exposure.blockers,
+            observed_position=position, observed_open_sell_quantity=open_sells, quantity_per_leg=request.quantity,
+            both_legs_and_observed_sells_position=projected, potential_short_quantity=short,
+            take_profit_guardrails=take_profit, stop_loss_guardrails=stop_loss, observed_at=datetime.now(UTC))
 
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
-        async with self._runtime.idempotency_lock:
-            replay = self._idempotent_replay(request.client_request_id)
-            if replay is not None:
-                return replay
+        async with self._runtime.execution_lock:
+            with execution_guard.hold("submit_position_exit_oca"):
+                binding = await self._capture_paper_order_binding()
+                replay = submission_journal.replay("oca", request, account=binding[1])
+                if replay is not None:
+                    return replay
+                return await self._submit_position_exit_oca_locked(request, _binding=binding)
+
+    async def _submit_position_exit_oca_locked(self, request: PositionExitOcaRequest, *, _binding: tuple[int, str] | None = None) -> OrderSubmissionResponse:
+        if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
+            raise TradingValidationError("OCA submission requires an explicit paper target until broker session and account verification is implemented; use the broker UI to manage live positions")
+        from app.services.oca_safety import require_verified_oca_controls
+        require_verified_oca_controls()
         account_value_execution_gate.require_verified_account_values()
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
@@ -3137,6 +3704,7 @@ class TradingService:
         if request.take_profit_price <= request.stop_loss_price:
             raise TradingValidationError("Long OCA exit requires take_profit_price above stop_loss_price")
 
+        binding = _binding if _binding is not None else await self._capture_paper_order_binding()
         exposure = await self.get_symbol_exposure(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
@@ -3144,6 +3712,8 @@ class TradingService:
             currency=request.currency,
             primary_exchange=request.primary_exchange,
         )
+        if not exposure.con_id:
+            raise TradingValidationError("OCA position requires a qualified broker contract ID")
         if exposure.current_position <= 0:
             raise TradingValidationError(
                 "Position exit OCA currently supports reducing an existing long position only"
@@ -3159,9 +3729,6 @@ class TradingService:
             )
 
         async with self._runtime.idempotency_lock:
-            replay = self._idempotent_replay(request.client_request_id)
-            if replay is not None:
-                return replay
             if request.client_request_id and request.client_request_id in self._runtime.pending_request_ids:
                 raise TradingValidationError(
                     f"A submission with client_request_id={request.client_request_id} is already in progress"
@@ -3170,18 +3737,30 @@ class TradingService:
                 self._runtime.pending_request_ids.add(request.client_request_id)
 
         try:
+            replay = submission_journal.begin("oca", request, account=binding[1])
+            if replay is not None:
+                return replay
+            reference = submission_journal.broker_reference("oca", request)
+            if reference is None:
+                raise TradingValidationError("Missing broker correlation reference")
             async with self._request_lock:
-                oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
-                    instrument_type=request.instrument_type,
-                    symbol=request.symbol,
-                    quantity=request.quantity,
-                    exchange=request.exchange,
-                    currency=request.currency,
-                    primary_exchange=request.primary_exchange,
-                    take_profit_price=request.take_profit_price,
-                    stop_loss_price=request.stop_loss_price,
-                    time_in_force=request.time_in_force,
-                )
+                with PaperAcknowledgements(self._client, binding) as ack:
+                    oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
+                        instrument_type=request.instrument_type,
+                        symbol=request.symbol,
+                        quantity=request.quantity,
+                        exchange=request.exchange,
+                        currency=request.currency,
+                        primary_exchange=request.primary_exchange,
+                        take_profit_price=request.take_profit_price,
+                        stop_loss_price=request.stop_loss_price,
+                        time_in_force=request.time_in_force,
+                        expected_binding=binding,
+                        expected_con_id=exposure.con_id,
+                        broker_reference=reference,
+                    )
+                    await ack.wait([take_profit_trade, stop_loss_trade], exposure.con_id, reference,
+                                   self._settings.ib_request_timeout_seconds)
             order_id = f"{take_profit_trade.order.orderId}:{stop_loss_trade.order.orderId}"
             status = f"{take_profit_trade.orderStatus.status}/{stop_loss_trade.orderStatus.status}"
             response = OrderSubmissionResponse(
@@ -3199,6 +3778,7 @@ class TradingService:
                 client_request_id=request.client_request_id,
                 idempotent_replay=False,
             )
+            submission_journal.complete("oca", request, response)
             await self._write_audit_event(
                 "position_exit_oca_submitted",
                 {
@@ -3217,7 +3797,6 @@ class TradingService:
                 },
             )
             self._record_order_lifecycle_from_submission(response, "position_exit_oca_submitted")
-            self._store_idempotency_result(request.client_request_id, response)
             return response
         finally:
             if request.client_request_id:
@@ -3243,15 +3822,25 @@ class TradingService:
         )
 
     async def submit_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
+        async with self._runtime.execution_lock:
+            with execution_guard.hold("submit_order"):
+                binding = await self._capture_paper_order_binding()
+                replay = submission_journal.replay("order", request, account=binding[1])
+                if replay is not None:
+                    return replay
+                return await self._submit_order_locked(request, _binding=binding, _journal_operation="order", _journal_request=request)
+
+    async def _submit_order_locked(self, request: OrderPreviewRequest, *, _binding: tuple[int, str] | None = None,
+                           _expected_con_id: int | None = None, _journal_operation: str,
+                           _journal_request: BaseModel) -> OrderSubmissionResponse:
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
         self._assert_live_order_submission_allowed()
+        # Independent defense at the order boundary, before approval or journal
+        # writes, even if an upstream guardrail implementation is bypassed.
+        account_value_execution_gate.require_verified_account_values()
 
         async with self._runtime.idempotency_lock:
-            replay = self._idempotent_replay(request.client_request_id)
-            if replay is not None:
-                return replay
-            account_value_execution_gate.require_verified_account_values()
             if request.client_request_id and request.client_request_id in self._runtime.pending_request_ids:
                 raise TradingValidationError(
                     f"A submission with client_request_id={request.client_request_id} is already in progress"
@@ -3260,16 +3849,48 @@ class TradingService:
                 self._runtime.pending_request_ids.add(request.client_request_id)
 
         try:
-            guardrails = await self.get_execution_guardrails(request)
+            binding = _binding if _binding is not None else await self._capture_paper_order_binding()
+            guardrails = await self.get_execution_guardrails(request, expected_account=binding[1])
             if guardrails.policy_decision == "blocked":
                 raise TradingValidationError("; ".join(guardrails.blockers) or "Order blocked by guardrails")
+            if not guardrails.con_id or (_expected_con_id is not None and guardrails.con_id != _expected_con_id):
+                raise TradingValidationError("Risk-checked contract does not match the position contract")
+            from app.services.risk.account_observation_deadline import require_recent_account_observation
+            if guardrails.account_summary_source != "request_scoped":
+                raise TradingValidationError("Request-scoped account observation is required for submission")
+            require_recent_account_observation(guardrails.account_summary_observed_at,
+                                               self._settings.risk_account_observation_max_age_seconds)
             if guardrails.policy_decision == "allowed_with_approval":
                 mandate = await self._consume_matching_approval_mandate(request, guardrails)
                 if mandate is None:
                     raise TradingValidationError("Order requires approval before submission")
 
-            submission = await self._submit_normalized_order(request)
-            self._store_idempotency_result(request.client_request_id, submission)
+            replay = submission_journal.begin(_journal_operation, _journal_request, account=binding[1])
+            if replay is not None:
+                return replay
+            reference = submission_journal.broker_reference(_journal_operation, _journal_request)
+            if reference is None:
+                raise TradingValidationError("Missing broker correlation reference")
+            try:
+                submission = await self._submit_normalized_order(request, binding, guardrails.con_id, reference,
+                    market_quote_times=(guardrails.bid_received_at, guardrails.ask_received_at) if request.order_type == "MKT" else None,
+                    account_observed_at=guardrails.account_summary_observed_at)
+            except PreSendQuoteRejected:
+                # This exception is emitted solely by the synchronous quote
+                # check before the single MKT placeOrder side effect.
+                if request.order_type != "MKT":
+                    raise
+                execution_guard.assert_owned()
+                submission_journal.record_pre_send_rejection(_journal_operation, _journal_request, account=binding[1],
+                                                             reason="quote_rejected_before_send")
+                raise
+            except PreSendAccountObservationRejected:
+                # Raised only before the first placeOrder invocation, including bracket orders.
+                execution_guard.assert_owned()
+                submission_journal.record_pre_send_rejection(_journal_operation, _journal_request, account=binding[1],
+                                                             reason="account_observation_rejected_before_send")
+                raise
+            submission_journal.complete(_journal_operation, _journal_request, submission)
             await self._write_audit_event(
                 "order_submitted",
                 {
@@ -3286,6 +3907,24 @@ class TradingService:
                     self._runtime.pending_request_ids.discard(request.client_request_id)
 
     async def create_approval_mandate(self, request: ApprovalMandateRequest) -> ApprovalMandateResponse:
+        if request.target_mode not in {"paper", "live"} or self._settings.ib_target_mode != request.target_mode:
+            raise TradingValidationError("Approval mandate requires an explicit target matching the configured broker mode")
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            accounts = list(await self._client.managed_accounts())
+            generation = getattr(self._client, "_session_generation", None)
+            mode = self._client.connected_mode
+        if len(accounts) != 1 or not accounts[0] or mode != request.target_mode or generation is None or not self._client.is_connected():
+            raise TradingValidationError("Approval mandate requires one account on a verified broker session")
+        account_risk = await self.get_account_risk_snapshot()
+        async with self._request_lock:
+            accounts_after = list(await self._client.managed_accounts())
+            if (not self._client.is_connected() or accounts_after != accounts or self._client.connected_mode != mode
+                    or getattr(self._client, "_session_generation", None) != generation):
+                raise TradingValidationError("Broker session changed during approval mandate creation")
+        if (account_risk.account != accounts[0] or not account_risk.base_currency
+                or account_risk.base_currency == "BASE"):
+            raise TradingValidationError("Approval mandate requires the verified account and base currency")
         now = datetime.now(UTC)
         expires_at = now + timedelta(
             seconds=request.expires_in_seconds if request.expires_in_seconds is not None else self._settings.approval_ttl_seconds
@@ -3309,84 +3948,270 @@ class TradingService:
                 "agent_id": request.agent_id,
                 "run_id": request.run_id,
                 "strategy_id": request.strategy_id,
+                "risk_account": account_risk.account,
+                "risk_currency": account_risk.base_currency,
+                "contract_ids": list(request.contract_ids),
             },
         )
         async with self._runtime.approval_lock:
+            with database.atomic("IMMEDIATE"):
+                if ApprovalMandateStore.get_or_none(ApprovalMandateStore.mandate_id == mandate.mandate_id):
+                    raise TradingValidationError("Approval mandate ID already exists")
+                self._persist_approval_mandate(mandate)
+                self._insert_audit_event("approval_mandate_created", {
+                    **mandate.request_context,
+                    "mandate_id": mandate.mandate_id,
+                    "target_mode": mandate.target_mode,
+                    "max_order_notional": mandate.max_order_notional,
+                    "max_uses": mandate.max_uses,
+                })
             self._runtime.approval_mandates[mandate.mandate_id] = mandate
-        self._persist_approval_mandate(mandate)
-        await self._write_audit_event(
-            "approval_mandate_created",
-            {
-                **mandate.request_context,
-                "mandate_id": mandate.mandate_id,
-                "target_mode": mandate.target_mode,
-                "max_order_notional": mandate.max_order_notional,
-                "max_uses": mandate.max_uses,
-            },
-        )
         return self._approval_mandate_response(mandate)
+
+    @staticmethod
+    def _assert_oca_pair_preview(order: PositionExitOcaRequest, preview: OcaPairRiskPreviewResponse, account: str) -> None:
+        legs = (preview.take_profit_guardrails, preview.stop_loss_guardrails)
+        if (preview.account != account or preview.con_id <= 0 or preview.quantity_per_leg != order.quantity
+                or preview.partial_pair_policy_blockers or preview.pair_approval_may_be_required is None
+                or preview.combined_estimated_notional_base is None or preview.estimate_base_currency is None
+                or preview.combined_estimated_position_base is None or preview.estimated_pair_concentration_percent is None
+                or preview.estimated_pair_gross_proxy_base is None or preview.authorizes_execution
+                or any(not math.isfinite(value) or value < 0 for value in (
+                    preview.combined_estimated_position_base, preview.estimated_pair_concentration_percent,
+                    preview.estimated_pair_gross_proxy_base))
+                or preview.pair_approval_verified or preview.observed_at.tzinfo is None
+                or preview.observed_at.utcoffset() is None
+                or any(leg.account != account or leg.con_id != preview.con_id or leg.action != "SELL"
+                       or leg.quantity != order.quantity or not leg.allowed
+                       or leg.policy_decision not in {"allowed", "allowed_with_approval"}
+                       or leg.base_currency != preview.estimate_base_currency
+                       or leg.estimated_notional_base is None or not math.isfinite(leg.estimated_notional_base)
+                       or leg.estimated_notional_base <= 0 for leg in legs)
+                or preview.combined_estimated_notional_base != 2 * max(leg.estimated_notional_base for leg in legs)
+                or legs[0].order_type != "LMT" or legs[0].limit_price != order.take_profit_price
+                or legs[1].order_type != "STP" or legs[1].stop_price != order.stop_loss_price):
+            raise TradingValidationError("OCA pair preview is incomplete, blocked or inconsistent")
+
+    async def create_oca_pair_approval_mandate(self, request: OcaPairApprovalRequest) -> ApprovalMandateResponse:
+        """Create a reviewable one-use pair scope; this cannot authorize execution."""
+        from app.services.oca_approval_scope import fingerprint
+        # Freeze and revalidate a private copy before any await so a caller
+        # cannot change the approved terms while the preview is in flight.
+        frozen = OcaPairApprovalRequest.model_validate(request.model_dump())
+        order = frozen.order
+        _, order_fingerprint = submission_journal._identity("oca", order)
+        if self._settings.ib_target_mode != "paper":
+            raise TradingValidationError("OCA approval requests require an explicit paper target")
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            accounts = list(await self._client.managed_accounts())
+            generation = self._client._session_generation
+            mode = self._client.connected_mode
+            if (len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].startswith("DU")
+                    or mode != "paper" or not self._client.is_connected()):
+                raise TradingValidationError("OCA approval requests require one Paper account on a stable session")
+        preview = await self.preview_position_exit_oca(order)
+        self._assert_oca_pair_preview(order, preview, accounts[0])
+        try:
+            scope = OcaPairApprovalScope(scope_version=2, order_fingerprint=order_fingerprint,
+                account=accounts[0], base_currency=preview.estimate_base_currency,
+                con_id=preview.con_id, instrument_type=order.instrument_type, symbol=order.symbol,
+                exchange=order.exchange, currency=order.currency, primary_exchange=order.primary_exchange,
+                quantity=order.quantity, take_profit_price=order.take_profit_price, stop_loss_price=order.stop_loss_price,
+                time_in_force=order.time_in_force, client_request_id=order.client_request_id,
+                requester=order.requester, request_source=order.request_source, agent_id=order.agent_id,
+                run_id=order.run_id, strategy_id=order.strategy_id,
+                estimated_combined_notional_base=preview.combined_estimated_notional_base,
+                estimated_position_base=preview.combined_estimated_position_base,
+                estimated_concentration_percent=preview.estimated_pair_concentration_percent,
+                estimated_gross_proxy_base=preview.estimated_pair_gross_proxy_base,
+                preview_observed_at=preview.observed_at, fingerprint="0" * 64)
+            scope = scope.model_copy(update={"fingerprint": fingerprint(scope)})
+            from app.services.oca_approval_scope import validated_scope
+            scope = validated_scope(scope.model_dump(mode="json"))
+        except (TypeError, ValueError):
+            raise TradingValidationError("OCA approval scope is invalid") from None
+        async with self._runtime.approval_lock:
+            async with self._request_lock:
+                accounts_after = list(await self._client.managed_accounts())
+                age = (datetime.now(UTC) - preview.observed_at.astimezone(UTC)).total_seconds()
+                if (not self._client.is_connected() or self._client._session_generation != generation
+                        or self._client.connected_mode != mode or accounts_after != accounts
+                        or not math.isfinite(age) or age < 0 or age > self._settings.risk_account_observation_max_age_seconds):
+                    raise TradingValidationError("Broker session or OCA preview changed before approval request")
+                now = datetime.now(UTC)
+                expires = now + timedelta(seconds=frozen.expires_in_seconds or min(self._settings.approval_ttl_seconds, 3600))
+                mandate = ApprovalMandate(mandate_id=str(uuid4()), status="pending", created_at=now, expires_at=expires,
+                    instrument_type=order.instrument_type, target_mode="paper", symbols=[order.symbol.upper()],
+                    actions=["SELL"], max_order_notional=scope.estimated_combined_notional_base,
+                    max_uses=1, uses_consumed=0, requester=order.requester, policy_decision="oca_pair_only",
+                    request_context={"scope_kind": "oca_pair", "risk_account": scope.account,
+                        "risk_currency": scope.base_currency, "contract_ids": [scope.con_id],
+                        "oca_scope": scope.model_dump(mode="json"), "requester": order.requester,
+                        "request_source": order.request_source, "agent_id": order.agent_id,
+                        "run_id": order.run_id, "strategy_id": order.strategy_id})
+                with database.atomic("IMMEDIATE"):
+                    duplicate = database.execute_sql("""SELECT 1 FROM approval_mandate
+                        WHERE policy_decision = ? AND json_extract(request_context_json, '$.oca_scope.client_request_id') = ?
+                        LIMIT 1""", ("oca_pair_only", scope.client_request_id)).fetchone()
+                    if (duplicate or SubmissionIntent.get_or_none(SubmissionIntent.request_id == scope.client_request_id)
+                            or IdempotencyRecord.get_or_none(IdempotencyRecord.client_request_id == scope.client_request_id)):
+                        raise TradingValidationError("This client_request_id has already been used")
+                    self._persist_approval_mandate(mandate)
+                    self._insert_audit_event("oca_pair_approval_mandate_created", {
+                        **mandate.request_context, "mandate_id": mandate.mandate_id, "target_mode": "paper",
+                        "max_order_notional": mandate.max_order_notional, "max_uses": 1,
+                    })
+                self._runtime.approval_mandates[mandate.mandate_id] = mandate
+        return self._approval_mandate_response(mandate)
+
+    async def _prepare_oca_pair_intent(self, *, mandate_id: str, request: PositionExitOcaRequest,
+                                       binding: tuple[int, str]) -> OrderSubmissionResponse | None:
+        """Atomically prepare a pair intent; no broker submission is permitted here.
+
+        This internal primitive is deliberately not wired to the blocked OCA
+        submission path. Partial-send handling and broker verification remain open.
+        """
+        from app.services.oca_approval_scope import validated_scope
+        order = PositionExitOcaRequest.model_validate(request.model_dump())
+        _, request_fingerprint = submission_journal._identity("oca", order)
+        if (self._settings.ib_target_mode != "paper" or self._settings.ib_read_only
+                or not self._settings.allow_paper_orders or self._client.connected_mode != "paper"):
+            raise TradingValidationError("OCA intent preparation requires an enabled Paper binding")
+        execution_guard.assert_owned()
+        if self._client._paper_order_binding() != binding:
+            raise TradingValidationError("Broker binding changed before OCA intent preparation")
+
+        def scope_for(mandate: ApprovalMandate) -> OcaPairApprovalScope:
+            if mandate.policy_decision != "oca_pair_only" or mandate.request_context.get("scope_kind") != "oca_pair":
+                raise TradingValidationError("A pair-specific OCA mandate is required")
+            scope = validated_scope(mandate.request_context.get("oca_scope"))
+            if (scope.scope_version != 2 or not scope.order_fingerprint
+                    or not hmac.compare_digest(scope.order_fingerprint, request_fingerprint)
+                    or scope.account != binding[1] or scope.target_mode != "paper"):
+                raise TradingValidationError("OCA request does not match the complete approved pair scope")
+            return scope
+
+        # Completed responses may be replayed without consuming an approval or
+        # collecting a new quote. The journal checks account and request identity.
+        scope_for(self._approval_mandate_record(mandate_id))
+        replay = submission_journal.replay("oca", order, account=binding[1])
+        if replay is not None:
+            execution_guard.assert_owned()
+            if self._client._paper_order_binding() != binding:
+                raise TradingValidationError("Broker binding changed during OCA replay")
+            return replay
+
+        preview = OcaPairRiskPreviewResponse.model_validate((await self.preview_position_exit_oca(order)).model_dump())
+        self._assert_oca_pair_preview(order, preview, binding[1])
+        async with self._runtime.approval_lock:
+            execution_guard.assert_owned()
+            if self._client._paper_order_binding() != binding:
+                raise TradingValidationError("Broker binding changed during OCA risk observation")
+            age = (datetime.now(UTC) - preview.observed_at.astimezone(UTC)).total_seconds()
+            if not math.isfinite(age) or age < 0 or age > self._settings.risk_account_observation_max_age_seconds:
+                raise TradingValidationError("OCA preview is stale or in the future")
+            with database.atomic("IMMEDIATE"):
+                mandate = self._approval_mandate_record(mandate_id)
+                scope = scope_for(mandate)
+                if mandate.status != "approved" or mandate.uses_consumed != 0 or mandate.max_uses != 1:
+                    raise TradingValidationError("An unused, unexpired approved pair mandate is required")
+                if (preview.con_id != scope.con_id or preview.estimate_base_currency != scope.base_currency
+                        or preview.combined_estimated_notional_base > scope.estimated_combined_notional_base
+                        or preview.combined_estimated_position_base > scope.estimated_position_base
+                        or preview.estimated_pair_concentration_percent > scope.estimated_concentration_percent
+                        or preview.estimated_pair_gross_proxy_base > scope.estimated_gross_proxy_base):
+                    raise TradingValidationError("Current OCA risk exceeds or differs from the approved scope")
+                # These records commit together; there is no broker I/O
+                # or await in this transaction.
+                mandate.uses_consumed = 1
+                mandate.status = "consumed"
+                self._persist_approval_mandate(mandate)
+                self._insert_audit_event("oca_pair_approval_mandate_consumed", {
+                    "mandate_id": mandate.mandate_id, "client_request_id": order.client_request_id,
+                    "scope_fingerprint": scope.fingerprint, "status": "consumed",
+                })
+                replay = submission_journal.begin("oca", order, account=binding[1])
+                if replay is not None:
+                    raise TradingValidationError("OCA submission changed during intent preparation")
+                from app.services import oca_leg_journal
+                oca_leg_journal.initialize(order, account=binding[1])
+                execution_guard.assert_owned()
+                if self._client._paper_order_binding() != binding:
+                    raise TradingValidationError("Broker binding changed during OCA intent preparation")
+            self._runtime.approval_mandates[mandate.mandate_id] = mandate
+        return None
 
     async def get_approval_mandate(self, mandate_id: str) -> ApprovalMandateResponse:
         return self._approval_mandate_response(self._approval_mandate_record(mandate_id))
 
     async def approve_mandate(self, mandate_id: str, decision: ApprovalDecisionRequest) -> ApprovalMandateResponse:
         async with self._runtime.approval_lock:
-            mandate = self._approval_mandate_record(mandate_id)
-            self._assert_mandate_pending(mandate)
-            mandate.status = "approved"
-            mandate.note = decision.note
-            mandate.approved_by = decision.actor
-            self._persist_approval_mandate(mandate)
-        await self._write_audit_event(
-            "approval_mandate_approved",
-            {"mandate_id": mandate_id, "actor": decision.actor, "note": decision.note},
-        )
+            with database.atomic("IMMEDIATE"):
+                mandate = self._approval_mandate_record(mandate_id)
+                self._assert_mandate_pending(mandate)
+                mandate.status = "approved"
+                mandate.note = decision.note
+                mandate.approved_by = decision.actor
+                self._persist_approval_mandate(mandate)
+                self._insert_audit_event("approval_mandate_approved", {
+                    "mandate_id": mandate_id, "actor": decision.actor, "note": decision.note,
+                })
+            self._runtime.approval_mandates[mandate_id] = mandate
         return self._approval_mandate_response(mandate)
 
     async def reject_mandate(self, mandate_id: str, decision: ApprovalDecisionRequest) -> ApprovalMandateResponse:
         async with self._runtime.approval_lock:
-            mandate = self._approval_mandate_record(mandate_id)
-            self._assert_mandate_pending(mandate)
-            mandate.status = "rejected"
-            mandate.note = decision.note
-            mandate.approved_by = decision.actor
-            self._persist_approval_mandate(mandate)
-        await self._write_audit_event(
-            "approval_mandate_rejected",
-            {"mandate_id": mandate_id, "actor": decision.actor, "note": decision.note},
-        )
+            with database.atomic("IMMEDIATE"):
+                mandate = self._approval_mandate_record(mandate_id)
+                self._assert_mandate_pending(mandate)
+                mandate.status = "rejected"
+                mandate.note = decision.note
+                mandate.approved_by = decision.actor
+                self._persist_approval_mandate(mandate)
+                self._insert_audit_event("approval_mandate_rejected", {
+                    "mandate_id": mandate_id, "actor": decision.actor, "note": decision.note,
+                })
+            self._runtime.approval_mandates[mandate_id] = mandate
         return self._approval_mandate_response(mandate)
 
     async def revoke_mandate(self, mandate_id: str, decision: ApprovalDecisionRequest) -> ApprovalMandateResponse:
         async with self._runtime.approval_lock:
-            mandate = self._approval_mandate_record(mandate_id)
-            if mandate.status not in {"approved", "pending"}:
-                raise TradingValidationError(f"Approval mandate cannot be revoked from status={mandate.status}")
-            mandate.status = "revoked"
-            mandate.note = decision.note
-            mandate.approved_by = decision.actor
-            self._persist_approval_mandate(mandate)
-        await self._write_audit_event(
-            "approval_mandate_revoked",
-            {"mandate_id": mandate_id, "actor": decision.actor, "note": decision.note},
-        )
+            with database.atomic("IMMEDIATE"):
+                mandate = self._approval_mandate_record(mandate_id)
+                if mandate.status not in {"approved", "pending"}:
+                    raise TradingValidationError(f"Approval mandate cannot be revoked from status={mandate.status}")
+                mandate.status = "revoked"
+                mandate.note = decision.note
+                mandate.approved_by = decision.actor
+                self._persist_approval_mandate(mandate)
+                self._insert_audit_event("approval_mandate_revoked", {
+                    "mandate_id": mandate_id, "actor": decision.actor, "note": decision.note,
+                })
+            self._runtime.approval_mandates[mandate_id] = mandate
         return self._approval_mandate_response(mandate)
 
     async def cancel_order(self, order_id: str) -> OrderCancellationResponse:
         try:
-            async with self._request_lock:
-                trade = await self._client.cancel_order(order_id=int(order_id))
+            numeric_id = int(order_id)
+            if numeric_id <= 0:
+                raise ValueError("Order ID must be positive")
+            async with self._runtime.execution_lock:
+                with execution_guard.hold("cancel_order"):
+                    binding = await self._capture_paper_order_binding()
+                    async with self._request_lock:
+                        trade = (await self._client.cancel_paper_orders(binding=binding, order_id=numeric_id))[0]
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
         status = str(trade.orderStatus.status)
-        self._audit_logger.info("order_canceled order_id=%s status=%s", order_id, status)
+        self._audit_logger.info("order_cancel_requested order_id=%s status=%s", order_id, status)
         await self._write_audit_event(
-            "order_canceled",
+            "order_cancel_requested",
             {"order_id": order_id, "status": status},
         )
         self._record_order_lifecycle(
             order_id=order_id,
-            source_event_type="order_canceled",
+            source_event_type="order_cancel_requested",
             symbol=trade.contract.symbol,
             action=trade.order.action,
             order_type=trade.order.orderType,
@@ -3400,60 +4225,112 @@ class TradingService:
         return OrderCancellationResponse(order_id=order_id, status=status)
 
     async def cancel_all_open_orders(self) -> CancelAllOrdersResponse:
-        async with self._request_lock:
-            trades = await self._client.open_trades()
-            canceled_ids: list[str] = []
-            for trade in trades:
-                self._client.ib.cancelOrder(trade.order)
-                order_id = str(trade.order.orderId)
-                canceled_ids.append(order_id)
-                self._record_order_lifecycle(
-                    order_id=order_id,
-                    source_event_type="orders_canceled_all",
-                    symbol=trade.contract.symbol,
-                    action=trade.order.action,
-                    order_type=trade.order.orderType,
-                    quantity=float(trade.order.totalQuantity),
-                    limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
-                    stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
-                    time_in_force=str(getattr(trade.order, "tif", "DAY")),
-                    latest_status="PendingCancel",
-                    payload={"order_id": order_id, "status": "PendingCancel"},
-                )
+        async with self._runtime.execution_lock:
+            with execution_guard.hold("cancel_all_open_orders"):
+                binding = await self._capture_paper_order_binding()
+                async with self._request_lock:
+                    trades = await self._client.cancel_paper_orders(binding=binding)
+                requested_ids: list[str] = []
+                for trade in trades:
+                    order_id = str(trade.order.orderId)
+                    requested_ids.append(order_id)
+                    self._record_order_lifecycle(
+                        order_id=order_id,
+                        source_event_type="orders_cancel_requested",
+                        symbol=trade.contract.symbol,
+                        action=trade.order.action,
+                        order_type=trade.order.orderType,
+                        quantity=float(trade.order.totalQuantity),
+                        limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
+                        stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
+                        time_in_force=str(getattr(trade.order, "tif", "DAY")),
+                        latest_status="PendingCancel",
+                        payload={"order_id": order_id, "status": "PendingCancel"},
+                    )
 
-        self._audit_logger.info("orders_canceled_all count=%s", len(canceled_ids))
+        self._audit_logger.info("orders_cancel_requested count=%s", len(requested_ids))
         await self._write_audit_event(
-            "orders_canceled_all",
-            {"count": len(canceled_ids), "canceled_order_ids": canceled_ids},
+            "orders_cancel_requested",
+            {"count": len(requested_ids), "requested_order_ids": requested_ids},
         )
-        return CancelAllOrdersResponse(canceled_order_ids=canceled_ids, count=len(canceled_ids))
+        return CancelAllOrdersResponse(requested_order_ids=requested_ids, count=len(requested_ids))
 
     async def flatten_all_positions(self) -> list[OrderSubmissionResponse]:
         positions = await self.get_positions()
-        submissions: list[OrderSubmissionResponse] = []
+        actionable = []
+        identities = set()
         for position in positions:
-            if math.isclose(position.position, 0.0):
+            quantity = self._normalize_optional_float(position.position)
+            if quantity is None:
+                raise TradingValidationError("Cannot flatten: position quantity is invalid")
+            if quantity == 0:
                 continue
-            submissions.append(
-                await self.close_symbol_position(
-                    ClosePositionRequest(
-                        instrument_type=position.instrument_type,
-                        symbol=position.symbol,
-                        exchange=position.exchange or "SMART",
-                        currency=position.currency,
-                        primary_exchange=None,
-                        time_in_force="DAY",
-                        client_request_id=f"flatten-{position.symbol}-{uuid4()}",
+            if not position.account or not position.account.strip() or not position.con_id or position.con_id <= 0:
+                raise TradingValidationError("Cannot flatten: position account or contract ID is missing")
+            identity = (position.account, position.con_id)
+            if identity in identities:
+                raise TradingValidationError("Cannot flatten: duplicate position identity")
+            identities.add(identity)
+            actionable.append(position)
+        if actionable:
+            binding = await self._capture_paper_order_binding()
+            if any(position.account != binding[1] for position in actionable):
+                raise TradingValidationError("Cannot flatten positions outside the verified paper account")
+        submissions: list[OrderSubmissionResponse] = []
+        for position in actionable:
+            try:
+                submissions.append(
+                    await self.close_symbol_position(
+                        ClosePositionRequest(
+                            instrument_type=position.instrument_type,
+                            symbol=position.symbol,
+                            exchange=position.exchange or "SMART",
+                            currency=position.currency,
+                            primary_exchange=position.primary_exchange,
+                            time_in_force="DAY",
+                            client_request_id=f"flatten-{position.symbol}-{uuid4()}",
+                        ),
+                        expected_contract_id=position.con_id,
+                        expected_account=position.account,
                     )
                 )
+            except Exception as exc:
+                raise TradingValidationError(
+                    "Flatten did not complete; close requests may have been submitted. "
+                    "Inspect broker orders and positions before retrying."
+                ) from exc
+        try:
+            await self._write_audit_event(
+                "position_close_requests_submitted",
+                {"count": len(submissions), "order_ids": [item.order_id for item in submissions]},
             )
-        await self._write_audit_event(
-            "positions_flattened_all",
-            {"count": len(submissions), "order_ids": [item.order_id for item in submissions]},
-        )
+        except Exception as exc:
+            raise TradingValidationError(
+                "Flatten audit failed; close requests may have been submitted. "
+                "Inspect broker orders and positions before retrying."
+            ) from exc
         return submissions
 
-    async def close_symbol_position(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
+    async def close_symbol_position(self, request: ClosePositionRequest, *, expected_contract_id: int | None = None,
+                                    expected_account: str | None = None) -> OrderSubmissionResponse:
+        async with self._runtime.execution_lock:
+            with execution_guard.hold("close_symbol_position"):
+                binding = await self._capture_paper_order_binding()
+                replay = submission_journal.replay("close", request, account=binding[1])
+                if replay is not None:
+                    if expected_contract_id is not None or expected_account is not None:
+                        raise TradingValidationError("Cannot verify a prior close replay against a bulk position identity")
+                    return replay
+                if expected_contract_id is None and expected_account is None:
+                    return await self._close_symbol_position_locked(request, _binding=binding)
+                return await self._close_symbol_position_locked(request, expected_contract_id=expected_contract_id,
+                                                                expected_account=expected_account, _binding=binding)
+
+    async def _close_symbol_position_locked(self, request: ClosePositionRequest, *, expected_contract_id: int | None = None,
+                                            expected_account: str | None = None, _binding: tuple[int, str] | None = None) -> OrderSubmissionResponse:
+        binding = _binding if _binding is not None else await self._capture_paper_order_binding()
+        if expected_account is not None and binding[1] != expected_account:
+            raise TradingValidationError("Position close account differs from the observed position account")
         exposure = await self.get_symbol_exposure(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
@@ -3461,6 +4338,10 @@ class TradingService:
             currency=request.currency,
             primary_exchange=request.primary_exchange,
         )
+        if not exposure.con_id:
+            raise TradingValidationError("Position close requires a qualified broker contract ID")
+        if expected_contract_id is not None and exposure.con_id != expected_contract_id:
+            raise TradingValidationError("Position close contract differs from the observed position contract")
         if math.isclose(exposure.current_position, 0.0):
             raise TradingValidationError("No open position exists for this symbol")
         if exposure.has_open_orders:
@@ -3477,6 +4358,8 @@ class TradingService:
         )
         if not snapshot.has_two_sided_market:
             raise TradingValidationError("Cannot derive a safe close price because bid/ask market is incomplete")
+        if snapshot.con_id != exposure.con_id:
+            raise TradingValidationError("Close quote contract does not match the position contract")
 
         action = "SELL" if exposure.current_position > 0 else "BUY"
         quantity = abs(exposure.current_position)
@@ -3489,7 +4372,7 @@ class TradingService:
             symbol=request.symbol,
             action=action,
             quantity=quantity,
-            position_intent="reduce" if action == "SELL" else "auto",
+            position_intent="reduce",
             exchange=request.exchange,
             currency=request.currency,
             primary_exchange=request.primary_exchange,
@@ -3503,7 +4386,8 @@ class TradingService:
             strategy_id=request.strategy_id,
             client_request_id=request.client_request_id,
         )
-        submission = await self.submit_order(close_request)
+        submission = await self._submit_order_locked(close_request, _binding=binding, _expected_con_id=exposure.con_id,
+                                                     _journal_operation="close", _journal_request=request)
         await self._write_audit_event(
             "position_close_requested",
             {
@@ -3556,7 +4440,7 @@ class TradingService:
             client_request_id=request.client_request_id,
         )
 
-    async def _normalize_reduce_position_request(self, request: ReducePositionRequest) -> OrderPreviewRequest:
+    async def _normalize_reduce_position_request(self, request: ReducePositionRequest) -> tuple[OrderPreviewRequest, int]:
         exposure = await self.get_symbol_exposure(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
@@ -3564,6 +4448,8 @@ class TradingService:
             currency=request.currency,
             primary_exchange=request.primary_exchange,
         )
+        if not exposure.con_id:
+            raise TradingValidationError("Position reduction requires a qualified broker contract ID")
         if math.isclose(exposure.current_position, 0.0):
             raise TradingValidationError("No open position exists for this symbol")
         if request.quantity > abs(exposure.current_position):
@@ -3584,18 +4470,20 @@ class TradingService:
         )
         if not snapshot.has_two_sided_market:
             raise TradingValidationError("Cannot derive a safe reduce price because bid/ask market is incomplete")
+        if snapshot.con_id != exposure.con_id:
+            raise TradingValidationError("Reduce quote contract does not match the position contract")
 
         action = "SELL" if exposure.current_position > 0 else "BUY"
         limit_price = snapshot.bid if action == "SELL" else snapshot.ask
         if limit_price is None:
             raise TradingValidationError("Cannot derive a safe reduce limit price from the current market snapshot")
 
-        return OrderPreviewRequest(
+        normalized = OrderPreviewRequest(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
             action=action,
             quantity=request.quantity,
-            position_intent="reduce" if action == "SELL" else "auto",
+            position_intent="reduce",
             exchange=request.exchange,
             currency=request.currency,
             primary_exchange=request.primary_exchange,
@@ -3610,87 +4498,104 @@ class TradingService:
             approval_mode="policy",
             client_request_id=request.client_request_id,
         )
+        return normalized, exposure.con_id
 
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
-        if self._execution_mode() == "live":
-            raise TradingValidationError(
-                "Live order replacement is blocked until modification risk checks are implemented"
-            )
-        try:
-            async with self._request_lock:
-                trade = await self._client.replace_order(
-                    order_id=int(request.order_id),
-                    quantity=request.quantity,
-                    limit_price=request.limit_price,
-                    stop_price=request.stop_price,
-                    time_in_force=request.time_in_force,
-                )
-        except ValueError as exc:
-            raise TradingValidationError(str(exc)) from exc
-        response = OrderSubmissionResponse(
-            instrument_type=self._instrument_type_from_contract(trade.contract),
-            order_id=str(trade.order.orderId),
-            status=str(trade.orderStatus.status),
-            symbol=trade.contract.symbol,
-            action=trade.order.action,
-            quantity=float(trade.order.totalQuantity),
-            order_type=trade.order.orderType,
-            limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
-            stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
-            time_in_force=str(getattr(trade.order, "tif", "DAY")),
-        )
-        self._audit_logger.info("order_replaced order_id=%s", request.order_id)
-        await self._write_audit_event(
-            "order_replaced",
-            {
-                "order_id": request.order_id,
-                "quantity": request.quantity,
-                "limit_price": request.limit_price,
-                "stop_price": request.stop_price,
-                "time_in_force": request.time_in_force,
-            },
-        )
-        self._record_order_lifecycle_from_submission(response, "order_replaced")
-        return response
+        raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
-    async def _submit_normalized_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
+    async def _capture_paper_order_binding(self) -> tuple[int, str]:
         async with self._request_lock:
-            if request.order_type == "BRACKET":
-                trades = await self._client.place_bracket_order(
-                    instrument_type=request.instrument_type,
-                    symbol=request.symbol,
-                    action=request.action,
-                    quantity=request.quantity,
-                    exchange=request.exchange,
-                    currency=request.currency,
-                    primary_exchange=request.primary_exchange,
-                    entry_limit_price=request.entry_limit_price or 0.0,
-                    take_profit_price=request.take_profit_price or 0.0,
-                    stop_loss_price=request.stop_price or 0.0,
-                    time_in_force=request.time_in_force,
-                )
-                parent = trades[0]
-                order_id = f"{parent.order.orderId}:{len(trades)}"
-                status = str(parent.orderStatus.status)
-                bracket_trades = trades
-            else:
-                trade = await self._client.place_order(
-                    instrument_type=request.instrument_type,
-                    symbol=request.symbol,
-                    action=request.action,
-                    quantity=request.quantity,
-                    exchange=request.exchange,
-                    currency=request.currency,
-                    primary_exchange=request.primary_exchange,
-                    order_type=request.order_type,
-                    limit_price=request.limit_price or request.entry_limit_price,
-                    stop_price=request.stop_price,
-                    time_in_force=request.time_in_force,
-                )
-                order_id = str(trade.order.orderId)
-                status = str(trade.orderStatus.status)
-                bracket_trades = None
+            return await self._client.capture_paper_order_binding()
+
+    async def observe_unresolved_submission(self, request_id: str) -> SubmissionBrokerObservation:
+        intent = submission_journal.pending_intent(request_id)
+        if not intent.account:
+            raise TradingValidationError("Legacy intent lacks a recorded broker account; manual verification is required")
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if intent.account not in accounts:
+                raise TradingValidationError("Recorded account is not visible in this broker session")
+            generation = self._client._session_generation
+            trades = await self._client.open_trades()
+            fills = await self._client.fills()
+            await self._verify_risk_session(generation, accounts,
+                                            "Broker session changed or managed accounts changed while reading observations")
+        # Replacements retain the original reference and need separate recovery.
+        allowed = {f"{intent.broker_reference}-{index}" for index in range(3)} if intent.broker_reference else set()
+        orders = [ObservedSubmissionOrder(order_id=str(trade.order.orderId), order_reference=trade.order.orderRef,
+                    status=str(trade.orderStatus.status), contract_id=int(trade.contract.conId))
+                  for trade in trades if trade.order.account == intent.account and trade.order.orderRef in allowed]
+        observed_fills = [ObservedSubmissionFill(execution_id=str(fill.execution.execId),
+                           order_reference=fill.execution.orderRef, order_id=str(fill.execution.orderId),
+                           quantity=self._normalize_optional_float(fill.execution.shares),
+                           price=self._normalize_optional_float(fill.execution.price))
+                          for fill in fills if fill.execution.acctNumber == intent.account
+                          and fill.execution.orderRef in allowed]
+        observation = SubmissionBrokerObservation(request_id=request_id, account=intent.account,
+                                                   broker_reference=intent.broker_reference, orders=orders, fills=observed_fills)
+        if not intent.broker_reference:
+            observation.notice += " Replacements retain the original order reference and are not matched by this tool."
+        return observation
+
+    async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int,
+                                       broker_reference: str, *, market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+                                       account_observed_at: datetime | None = None) -> OrderSubmissionResponse:
+        async with self._request_lock:
+            with PaperAcknowledgements(self._client, binding) as ack:
+                if request.order_type == "BRACKET":
+                    trades = await self._client.place_bracket_order(
+                        instrument_type=request.instrument_type,
+                        symbol=request.symbol,
+                        action=request.action,
+                        quantity=request.quantity,
+                        exchange=request.exchange,
+                        currency=request.currency,
+                        primary_exchange=request.primary_exchange,
+                        entry_limit_price=request.entry_limit_price or 0.0,
+                        take_profit_price=request.take_profit_price or 0.0,
+                        stop_loss_price=request.stop_price or 0.0,
+                        time_in_force=request.time_in_force,
+                        expected_binding=binding,
+                        expected_con_id=con_id,
+                        broker_reference=broker_reference,
+                        account_observed_at=account_observed_at,
+                    )
+                    if len(trades) != 3:
+                        raise TradingValidationError("Unexpected order leg count; broker reconciliation is required")
+                    parent = trades[0]
+                    order_id = f"{parent.order.orderId}:{len(trades)}"
+                    status = str(parent.orderStatus.status)
+                    bracket_trades = trades
+                else:
+                    trade = await self._client.place_order(
+                        instrument_type=request.instrument_type,
+                        symbol=request.symbol,
+                        action=request.action,
+                        quantity=request.quantity,
+                        exchange=request.exchange,
+                        currency=request.currency,
+                        primary_exchange=request.primary_exchange,
+                        order_type=request.order_type,
+                        limit_price=request.limit_price or request.entry_limit_price,
+                        stop_price=request.stop_price,
+                        time_in_force=request.time_in_force,
+                        expected_binding=binding,
+                        expected_con_id=con_id,
+                        broker_reference=broker_reference,
+                        market_quote_times=market_quote_times,
+                        account_observed_at=account_observed_at,
+                    )
+                    order_id = str(trade.order.orderId)
+                    status = str(trade.orderStatus.status)
+                    bracket_trades = None
+                expected_trades = bracket_trades if bracket_trades is not None else [trade]
+                if len(expected_trades) != (3 if request.order_type == "BRACKET" else 1):
+                    raise TradingValidationError("Unexpected order leg count; broker reconciliation is required")
+                await ack.wait(expected_trades, con_id, broker_reference, self._settings.ib_request_timeout_seconds)
+                status = str(expected_trades[0].orderStatus.status)
 
         self._audit_logger.info(
             "order_submitted symbol=%s action=%s quantity=%s order_type=%s order_id=%s",
@@ -3775,25 +4680,30 @@ class TradingService:
         return self._settings.ib_preferred_mode
 
     def _assert_live_order_submission_allowed(self) -> None:
-        if self._execution_mode() != "live":
-            return
-        if not self._settings.allow_live_orders:
-            raise TradingValidationError("Live order submission is disabled by configuration")
-        raise TradingValidationError(
-            "Live order submission is blocked until verified cumulative daily exposure is enforced"
-        )
+        if self._execution_mode() == "live":
+            raise TradingValidationError(
+                "Live order submission is blocked until verified cumulative daily exposure is enforced."
+            )
 
     def _approval_mandate_response(self, mandate: ApprovalMandate) -> ApprovalMandateResponse:
+        from app.services.oca_approval_scope import validated_scope
+        kind = mandate.request_context.get("scope_kind", "single_order")
+        scope = validated_scope(mandate.request_context.get("oca_scope")) if kind == "oca_pair" else None
         return ApprovalMandateResponse(
             instrument_type=mandate.instrument_type,
+            scope_kind=kind,
+            oca_pair_scope=scope,
             mandate_id=mandate.mandate_id,
             status=mandate.status,
             created_at=mandate.created_at.isoformat(),
             expires_at=mandate.expires_at.isoformat(),
             target_mode=mandate.target_mode,
             symbols=mandate.symbols,
+            contract_ids=self._mandate_contract_ids(mandate),
             actions=mandate.actions,
             max_order_notional=mandate.max_order_notional,
+            account=_string_or_none(mandate.request_context.get("risk_account")),
+            base_currency=_string_or_none(mandate.request_context.get("risk_currency")),
             max_uses=mandate.max_uses,
             uses_consumed=mandate.uses_consumed,
             note=mandate.note,
@@ -3802,16 +4712,58 @@ class TradingService:
         )
 
     def _approval_mandate_record(self, mandate_id: str) -> ApprovalMandate:
-        mandate = self._runtime.approval_mandates.get(mandate_id)
-        if mandate is None:
+        row = ApprovalMandateStore.get_or_none(ApprovalMandateStore.mandate_id == mandate_id)
+        if row is None:
             raise TradingValidationError(f"Unknown mandate_id={mandate_id}")
+        try:
+            mandate = self._mandate_from_row(row)
+        except Exception as exc:
+            raise TradingValidationError("Approval mandate data is invalid") from exc
         if mandate.status not in {"consumed", "expired", "rejected", "revoked"} and mandate.expires_at <= datetime.now(UTC):
             mandate.status = "expired"
-            self._persist_approval_mandate(mandate)
         if mandate.status == "approved" and mandate.uses_consumed >= mandate.max_uses:
             mandate.status = "consumed"
-            self._persist_approval_mandate(mandate)
         return mandate
+
+    @staticmethod
+    def _mandate_from_row(row: ApprovalMandateStore) -> ApprovalMandate:
+        symbols = json.loads(row.symbols_json)["symbols"]
+        actions = json.loads(row.actions_json)["actions"]
+        if not isinstance(symbols, list) or not isinstance(actions, list):
+            raise ValueError("Invalid approval scope")
+        request = OrderPreviewRequest(**json.loads(row.request_json)) if row.request_json else None
+        guardrails = ExecutionGuardrailsResponse(**json.loads(row.guardrails_json)) if row.guardrails_json else None
+        limit, maximum, used = float(row.max_order_notional), int(row.max_uses), int(row.uses_consumed)
+        if (not math.isfinite(limit) or limit <= 0 or maximum <= 0 or used < 0 or used > maximum
+                or row.expires_at.tzinfo is None or row.expires_at.utcoffset() is None):
+            raise ValueError("Invalid approval limits")
+        if any(not isinstance(value, str) for value in [*symbols, *actions]):
+            raise ValueError("Invalid approval scope")
+        context = _json_object(row.request_context_json)
+        kind = context.get("scope_kind", "single_order")
+        if kind not in {"single_order", "oca_pair"} or (row.policy_decision == "oca_pair_only") != (kind == "oca_pair"):
+            raise ValueError("Invalid mandate kind")
+        if kind == "oca_pair":
+            from app.services.oca_approval_scope import validated_scope
+            scope = validated_scope(context.get("oca_scope"))
+            if (row.target_mode != "paper" or maximum != 1 or row.request_json or row.guardrails_json
+                    or scope.instrument_type != InstrumentType(row.instrument_type)
+                    or scope.account != context.get("risk_account") or scope.base_currency != context.get("risk_currency")
+                    or context.get("contract_ids") != [scope.con_id] or symbols != [scope.symbol.upper()]
+                    or actions != ["SELL"] or limit != scope.estimated_combined_notional_base
+                    or (scope.scope_version == 2 and (row.requester != scope.requester
+                        or any(getattr(scope, key) != context.get(key)
+                            for key in ("requester", "request_source", "agent_id", "run_id", "strategy_id"))))):
+                raise ValueError("Inconsistent OCA approval scope")
+        return ApprovalMandate(
+            mandate_id=row.mandate_id, status=row.status, created_at=row.created_at, expires_at=row.expires_at,
+            instrument_type=InstrumentType(row.instrument_type), target_mode=row.target_mode,
+            symbols=[value.upper() for value in symbols], actions=[value.upper() for value in actions],
+            max_order_notional=limit, max_uses=maximum, uses_consumed=used, note=row.note,
+            requester=row.requester, approved_by=row.approved_by, request=request,
+            policy_decision=row.policy_decision, approval_required=bool(row.approval_required) if row.approval_required is not None else None,
+            guardrails=guardrails, request_context=context,
+        )
 
     @staticmethod
     def _assert_mandate_pending(mandate: ApprovalMandate) -> None:
@@ -3824,39 +4776,13 @@ class TradingService:
     def _approval_queue_count(self) -> int:
         now = datetime.now(UTC)
         count = 0
-        for mandate in self._runtime.approval_mandates.values():
-            if mandate.status == "pending" and mandate.expires_at > now:
-                count += 1
+        for row in ApprovalMandateStore.select().where(ApprovalMandateStore.status == "pending"):
+            try:
+                if self._mandate_from_row(row).expires_at > now:
+                    count += 1
+            except Exception:
+                continue
         return count
-
-    def _idempotent_replay(self, client_request_id: str | None) -> OrderSubmissionResponse | None:
-        if not client_request_id:
-            return None
-        existing = self._runtime.idempotency_records.get(client_request_id)
-        if existing is not None:
-            return existing.model_copy(update={"idempotent_replay": True})
-        try:
-            record = IdempotencyRecord.get_or_none(IdempotencyRecord.client_request_id == client_request_id)
-            if record is not None:
-                restored = OrderSubmissionResponse(**json.loads(record.response_json))
-                self._runtime.idempotency_records[client_request_id] = restored
-                return restored.model_copy(update={"idempotent_replay": True})
-        except Exception:
-            return None
-        return None
-
-    def _store_idempotency_result(self, client_request_id: str | None, response: OrderSubmissionResponse) -> None:
-        if not client_request_id:
-            return
-        self._runtime.idempotency_records[client_request_id] = response
-        response_payload = _model_payload(response)
-        IdempotencyRecord.insert(
-            client_request_id=client_request_id,
-            response_json=dump_json(response_payload),
-        ).on_conflict(
-            conflict_target=[IdempotencyRecord.client_request_id],
-            update={IdempotencyRecord.response_json: dump_json(response_payload)},
-        ).execute()
 
     @staticmethod
     def _persist_approval_mandate(mandate: ApprovalMandate) -> None:
@@ -3903,29 +4829,31 @@ class TradingService:
             },
         ).execute()
 
-    async def _write_audit_event(self, event_type: str, payload: dict[str, object]) -> None:
-        event_id = str(uuid4())
-        created_at = datetime.now(UTC)
+    def _insert_audit_event(self, event_type: str, payload: dict[str, object]) -> None:
+        """Synchronously insert into the caller's transaction, if one exists."""
         audit_fields = self._extract_audit_fields(event_type, payload)
+        AuditEventRecord.insert(
+            event_id=str(uuid4()),
+            event_type=event_type,
+            created_at=datetime.now(UTC),
+            actor=audit_fields["actor"],
+            requester=audit_fields["requester"],
+            request_source=audit_fields["request_source"],
+            agent_id=audit_fields["agent_id"],
+            run_id=audit_fields["run_id"],
+            strategy_id=audit_fields["strategy_id"],
+            symbol=audit_fields["symbol"],
+            order_id=audit_fields["order_id"],
+            client_request_id=audit_fields["client_request_id"],
+            approval_id=audit_fields["approval_id"],
+            status=audit_fields["status"],
+            policy_decision=audit_fields["policy_decision"],
+            payload_json=dump_json(payload),
+        ).execute()
+
+    async def _write_audit_event(self, event_type: str, payload: dict[str, object]) -> None:
         async with self._runtime.audit_lock:
-            AuditEventRecord.insert(
-                event_id=event_id,
-                event_type=event_type,
-                created_at=created_at,
-                actor=audit_fields["actor"],
-                requester=audit_fields["requester"],
-                request_source=audit_fields["request_source"],
-                agent_id=audit_fields["agent_id"],
-                run_id=audit_fields["run_id"],
-                strategy_id=audit_fields["strategy_id"],
-                symbol=audit_fields["symbol"],
-                order_id=audit_fields["order_id"],
-                client_request_id=audit_fields["client_request_id"],
-                approval_id=audit_fields["approval_id"],
-                status=audit_fields["status"],
-                policy_decision=audit_fields["policy_decision"],
-                payload_json=dump_json(payload),
-            ).execute()
+            self._insert_audit_event(event_type, payload)
 
     async def _consume_matching_approval_mandate(
         self,
@@ -3933,32 +4861,50 @@ class TradingService:
         guardrails: ExecutionGuardrailsResponse,
     ) -> ApprovalMandate | None:
         connected_mode = self._client.connected_mode or self._settings.ib_target_mode
-        estimated_notional = guardrails.estimated_notional
-        if estimated_notional is None or estimated_notional <= 0:
+        estimated_notional = guardrails.estimated_notional_base
+        if (estimated_notional is None or estimated_notional <= 0 or not math.isfinite(estimated_notional)
+                or not guardrails.account or not guardrails.base_currency or not guardrails.con_id):
             return None
 
         async with self._runtime.approval_lock:
-            for mandate in self._runtime.approval_mandates.values():
-                if not self._mandate_matches_request(mandate, request, connected_mode, estimated_notional):
-                    continue
-                mandate.uses_consumed += 1
-                if mandate.uses_consumed >= mandate.max_uses:
-                    mandate.status = "consumed"
-                self._persist_approval_mandate(mandate)
-                await self._write_audit_event(
-                    "approval_mandate_consumed",
-                    {
-                        **mandate.request_context,
+            mandate = None
+            with database.atomic("IMMEDIATE"):
+                for row in ApprovalMandateStore.select().where(ApprovalMandateStore.status == "approved"):
+                    try:
+                        candidate = self._mandate_from_row(row)
+                    except Exception:
+                        continue
+                    if not self._mandate_matches_request(candidate, request, connected_mode, estimated_notional,
+                                                         guardrails.account, guardrails.base_currency, guardrails.con_id):
+                        continue
+                    candidate.uses_consumed += 1
+                    if candidate.uses_consumed >= candidate.max_uses:
+                        candidate.status = "consumed"
+                    self._persist_approval_mandate(candidate)
+                    self._insert_audit_event("approval_mandate_consumed", {
+                        **candidate.request_context,
                         **self._audit_context_from_request(request),
-                        "mandate_id": mandate.mandate_id,
+                        "mandate_id": candidate.mandate_id,
                         "symbol": request.symbol,
                         "client_request_id": request.client_request_id,
                         "policy_decision": guardrails.policy_decision,
-                        "status": mandate.status,
-                    },
-                )
+                        "status": candidate.status,
+                    })
+                    mandate = candidate
+                    break
+            if mandate is not None:
+                self._runtime.approval_mandates[mandate.mandate_id] = mandate
                 return mandate
         return None
+
+    @staticmethod
+    def _mandate_contract_ids(mandate: ApprovalMandate) -> list[int]:
+        values = mandate.request_context.get("contract_ids")
+        if (not isinstance(values, list) or not values or len(values) > 100
+                or any(type(value) is not int or value <= 0 for value in values)
+                or len(values) != len(set(values))):
+            return []
+        return values.copy()
 
     def _mandate_matches_request(
         self,
@@ -3966,19 +4912,25 @@ class TradingService:
         request: OrderPreviewRequest,
         connected_mode: str | None,
         estimated_notional: float,
+        account: str,
+        base_currency: str,
+        con_id: int,
     ) -> bool:
         now = datetime.now(UTC)
+        if mandate.policy_decision == "oca_pair_only" or mandate.request_context.get("scope_kind", "single_order") != "single_order":
+            return False
         if mandate.status != "approved":
             return False
         if mandate.expires_at <= now:
-            mandate.status = "expired"
-            self._persist_approval_mandate(mandate)
             return False
         if mandate.uses_consumed >= mandate.max_uses:
-            mandate.status = "consumed"
-            self._persist_approval_mandate(mandate)
             return False
         if mandate.instrument_type != request.instrument_type:
+            return False
+        if (mandate.request_context.get("risk_account") != account
+                or mandate.request_context.get("risk_currency") != base_currency):
+            return False
+        if con_id not in self._mandate_contract_ids(mandate):
             return False
         if mandate.target_mode != "auto" and connected_mode is not None and mandate.target_mode != connected_mode:
             return False
@@ -4151,31 +5103,7 @@ class TradingService:
 
         for row in ApprovalMandateStore.select():
             try:
-                symbols = _json_object(row.symbols_json).get("symbols", [])
-                actions = _json_object(row.actions_json).get("actions", [])
-                request = OrderPreviewRequest(**json.loads(row.request_json)) if row.request_json else None
-                guardrails = ExecutionGuardrailsResponse(**json.loads(row.guardrails_json)) if row.guardrails_json else None
-                self._runtime.approval_mandates[row.mandate_id] = ApprovalMandate(
-                    mandate_id=row.mandate_id,
-                    status=row.status,
-                    created_at=row.created_at,
-                    expires_at=row.expires_at,
-                    instrument_type=InstrumentType(row.instrument_type),
-                    target_mode=row.target_mode,
-                    symbols=[str(symbol).upper() for symbol in symbols if isinstance(symbol, str)],
-                    actions=[str(action).upper() for action in actions if isinstance(action, str)],
-                    max_order_notional=float(row.max_order_notional),
-                    max_uses=int(row.max_uses),
-                    uses_consumed=int(row.uses_consumed),
-                    note=row.note,
-                    requester=row.requester,
-                    approved_by=row.approved_by,
-                    request=request,
-                    policy_decision=row.policy_decision,
-                    approval_required=bool(row.approval_required) if row.approval_required is not None else None,
-                    guardrails=guardrails,
-                    request_context=_json_object(row.request_context_json),
-                )
+                self._runtime.approval_mandates[row.mandate_id] = self._mandate_from_row(row)
             except Exception:
                 continue
 
@@ -4210,7 +5138,7 @@ class TradingService:
             return InstrumentType.FOREX
         if sec_type == "STK":
             return InstrumentType.STOCK
-        raise TradingValidationError("Unsupported broker security type; use generic portfolio observations")
+        raise TradingValidationError(f"Unsupported broker security type {sec_type or '<missing>'}; cannot treat it as stock")
 
     @staticmethod
     def _deserialize_instrument_type(value: object) -> InstrumentType:
@@ -4245,6 +5173,11 @@ class TradingService:
                 return None
             return numeric
         return None
+
+    @classmethod
+    def _normalize_positive_price(cls, value: object) -> float | None:
+        price = cls._normalize_optional_float(value)
+        return price if price is not None and price > 0 else None
 
     @classmethod
     def _normalize_historical_bar(cls, bar: object) -> HistoricalBarResponse:
@@ -4309,19 +5242,13 @@ class TradingService:
 
     @staticmethod
     def _reference_price_for_order(*, snapshot: MarketSnapshotResponse, request: OrderPreviewRequest) -> float | None:
-        if request.order_type == "BRACKET" and request.entry_limit_price is not None:
-            return request.entry_limit_price
-        if request.order_type in {"LMT", "STP LMT"}:
-            return request.limit_price or request.entry_limit_price
-        if request.order_type == "STP" and request.stop_price is not None:
-            return request.stop_price
-        if snapshot.last is not None:
-            return snapshot.last
-        if snapshot.mid_price is not None:
-            return snapshot.mid_price
-        if request.action == "BUY":
-            return snapshot.ask or snapshot.close
-        return snapshot.bid or snapshot.close
+        # A low sell limit is a minimum execution price, not a safe valuation
+        # of the position. Ignore IB's negative/unset values and use the highest
+        # valid observed or order price as a conservative estimate, not a bound.
+        candidates = (request.limit_price, request.entry_limit_price, request.stop_price,
+                      snapshot.bid, snapshot.ask, snapshot.last, snapshot.mid_price, snapshot.close)
+        valid = [float(value) for value in candidates if value is not None and math.isfinite(value) and value > 0]
+        return max(valid) if valid else None
 
     @staticmethod
     def _quote_quality(*, data_mode: str, bid: float | None, ask: float | None, spread_bps: float | None, last: float | None) -> str:
@@ -4331,6 +5258,8 @@ class TradingService:
             return "delayed"
         if bid is None or ask is None:
             return "partial"
+        if spread_bps is not None and spread_bps < 0:
+            return "crossed"
         if spread_bps is not None and spread_bps > 25:
             return "wide"
         if last is None:
@@ -4339,56 +5268,8 @@ class TradingService:
 
     @staticmethod
     def _preferred_account(summary: list[BrokerAccountValue]) -> str | None:
-        for item in summary:
-            account = item.account
-            if account and account != "All":
-                return str(account)
-        return None
-
-    @staticmethod
-    def _summary_value(
-        summary: list[BrokerAccountValue],
-        tag: str,
-        *,
-        account: str | None = None,
-        currency: str | None = None,
-    ) -> str | None:
-        for item in summary:
-            if item.tag != tag:
-                continue
-            if account is not None and item.account != account:
-                continue
-            if currency is not None and item.currency != currency:
-                continue
-            value = item.value
-            if value is not None:
-                return str(value)
-        return None
-
-    @classmethod
-    def _summary_float(
-        cls,
-        summary: list[BrokerAccountValue],
-        tag: str,
-        *,
-        account: str | None = None,
-        currency: str | None = None,
-    ) -> float | None:
-        value = cls._summary_value(summary, tag, account=account, currency=currency)
-        if value is None:
-            return None
-        try:
-            numeric = float(value)
-        except ValueError:
-            return None
-        return numeric if math.isfinite(numeric) else None
-
-    @classmethod
-    def _pending_positive_price(cls, value: object) -> float | None:
-        if isinstance(value, bool):
-            return None
-        price = cls._normalize_optional_float(value)
-        return price if price is not None and price > 0 else None
+        accounts = {str(item.account) for item in summary if item.account and item.account != "All"}
+        return next(iter(accounts)) if len(accounts) == 1 else None
 
     @classmethod
     def _pending_order_prices(cls, order: object) -> list[float]:
@@ -4399,7 +5280,7 @@ class TradingService:
                   "STP LMT": ("lmtPrice", "auxPrice")}.get(order_type)
         if fields is None:
             return []
-        prices = [cls._pending_positive_price(getattr(order, field, None)) for field in fields]
+        prices = [cls._normalize_positive_price(getattr(order, field, None)) for field in fields]
         return [price for price in prices if price is not None] if all(price is not None for price in prices) else []
 
     @classmethod
@@ -4416,7 +5297,7 @@ class TradingService:
             raw_remaining = getattr(trade.orderStatus, "remaining", None)
             total = None if isinstance(raw_total, bool) else cls._normalize_optional_float(raw_total)
             remaining = None if isinstance(raw_remaining, bool) else cls._normalize_optional_float(raw_remaining)
-            if (not base_currency or cls._portfolio_preferred_account(summary) != account or not contract_id
+            if (not base_currency or cls._preferred_account(summary) != account or not contract_id
                     or getattr(contract, "secType", "") not in {"STK", "CASH"} or multiplier not in {"", "1"}
                     or not currency or getattr(order, "action", "") not in {"BUY", "SELL"}
                     or total is None or total <= 0 or (remaining is not None and (remaining < 0 or remaining > total))):
@@ -4431,7 +5312,7 @@ class TradingService:
                 unvalued += 1
                 continue
             if matches:
-                candidates.append(cls._pending_positive_price(getattr(matches[0], "marketPrice", None)))
+                candidates.append(cls._normalize_positive_price(getattr(matches[0], "marketPrice", None)))
             prices = [price for price in candidates if price is not None]
             # Do not let an uncorrelated cached FX rate value another open
             # order for an execution decision. Report it as unvalued instead.
@@ -4448,12 +5329,7 @@ class TradingService:
         return total_base, unvalued
 
     @staticmethod
-    def _portfolio_preferred_account(summary: list[BrokerAccountValue]) -> str | None:
-        accounts = {str(item.account) for item in summary if item.account and item.account != "All"}
-        return next(iter(accounts)) if len(accounts) == 1 else None
-
-    @staticmethod
-    def _portfolio_account_base_currency(summary: list[BrokerAccountValue], account: str | None) -> str | None:
+    def _account_base_currency(summary: list[BrokerAccountValue], account: str | None) -> str | None:
         if not account:
             return None
         explicit = {str(item.value).strip().upper() for item in summary
@@ -4473,11 +5349,11 @@ class TradingService:
         return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
 
     @classmethod
-    def _portfolio_base_currency_amount(cls, summary: list[BrokerAccountValue], tag: str,
+    def _base_currency_amount(cls, summary: list[BrokerAccountValue], tag: str,
                               account: str | None, currency: str | None) -> float | None:
         if not account or not currency:
             return None
-        value = cls._portfolio_summary_float(summary, tag, account=account, currency=currency)
+        value = cls._summary_float(summary, tag, account=account, currency=currency)
         # GrossPositionValue is a magnitude. A negative value is not a credit
         # against pending exposure and cannot be used to authorize an order.
         if tag == "GrossPositionValue" and value is not None and value < 0:
@@ -4485,17 +5361,17 @@ class TradingService:
         return value
 
     @classmethod
-    def _portfolio_exchange_rate_to_base(cls, summary: list[BrokerAccountValue], account: str | None,
+    def _exchange_rate_to_base(cls, summary: list[BrokerAccountValue], account: str | None,
                                currency: str) -> float | None:
-        if not account or cls._portfolio_preferred_account(summary) != account:
+        if not account or cls._preferred_account(summary) != account:
             return None
         has_scoped = any(item.account == account and item.tag == "ExchangeRate" and item.currency == currency
                          for item in summary)
         scope = account if has_scoped else "All"
-        return cls._portfolio_summary_float(summary, "ExchangeRate", account=scope, currency=currency)
+        return cls._summary_float(summary, "ExchangeRate", account=scope, currency=currency)
 
     @staticmethod
-    def _portfolio_summary_value(
+    def _summary_value(
         summary: list[BrokerAccountValue],
         tag: str,
         *,
@@ -4518,7 +5394,7 @@ class TradingService:
         return next(iter(matches)) if len(matches) == 1 else None
 
     @classmethod
-    def _portfolio_summary_float(
+    def _summary_float(
         cls,
         summary: list[BrokerAccountValue],
         tag: str,
@@ -4526,7 +5402,7 @@ class TradingService:
         account: str | None = None,
         currency: str | None = None,
     ) -> float | None:
-        value = cls._portfolio_summary_value(summary, tag, account=account, currency=currency)
+        value = cls._summary_value(summary, tag, account=account, currency=currency)
         if value is None:
             return None
         try:
@@ -4551,14 +5427,6 @@ def _string_or_none(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
-
-
-def _normalize_fill_side(side: str | None) -> str | None:
-    if side == "BOT":
-        return "BUY"
-    if side == "SLD":
-        return "SELL"
-    return side
 
 
 @asynccontextmanager

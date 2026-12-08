@@ -91,6 +91,11 @@ MIGRATION_MODULES = [
     "app.db.migrations.005_audit_execution_context",
     "app.db.migrations.006_approval_mandates",
     "app.db.migrations.007_drop_legacy_approval_record",
+    "app.db.migrations.008_submission_intent",
+    "app.db.migrations.009_submission_correlation",
+    "app.db.migrations.010_execution_guard",
+    "app.db.migrations.011_guard_recovery",
+    "app.db.migrations.012_oca_leg_journal",
 ]
 
 

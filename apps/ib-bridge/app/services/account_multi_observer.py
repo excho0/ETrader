@@ -142,7 +142,8 @@ class AccountMultiObserver:
 
     async def observe(self, *, account: str, ledger_only: bool) -> AccountMultiObservation:
         if (not isinstance(account, str) or not account.startswith('DU') or account != account.strip()
-                or type(ledger_only) is not bool):
+                or type(ledger_only) is not bool
+                or (self.client._settings.ib_paper_account and self.client._settings.ib_paper_account != account)):
             raise TradingValidationError('A selected Paper account and explicit account-update mode are required')
         async with self._hold_lock():
             await self._bounded_call(self.client.ensure_connected,

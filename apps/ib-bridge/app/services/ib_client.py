@@ -2,17 +2,18 @@ import asyncio
 import copy
 import logging
 import math
-from typing import Literal, TypedDict
 from datetime import UTC, datetime
-from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
+from typing import Literal, TypedDict
+from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
 
 from app.core.config import Settings
 from app.core.error_privacy import connection_failure_category
-from app.core.errors import TradingConnectionError, TradingValidationError
+from app.core.errors import PreSendAccountObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import ComboHistoryRequest, OptionChainRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec
-from app.services.products.registry import get_product_adapter
+from app.models.trading import ComboHistoryRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest, PaperMarginPreviewRequest
 from app.services.products.quote_values import generic_quote_values
+from app.services.products.registry import get_product_adapter
+from app.services import execution_guard
 from app.services.startup_sync_guard import guard_startup_sync
 
 
@@ -38,6 +39,7 @@ class HistoricalBarsBrokerError(ValueError):
 
 
 class IBGatewayClient:
+    # 10167 announces a delayed-data fallback; ticks can still arrive afterward.
     _NONFATAL_MARKET_DATA_ERROR_CODES = frozenset({200, 300, 354, 10089})
     _HISTORICAL_IP_CONFLICT_FRAGMENT = "Trading TWS session is connected from a different IP address"
 
@@ -45,6 +47,16 @@ class IBGatewayClient:
         self._settings = settings
         self._ib = IB()
         self._lock = asyncio.Lock()
+        self._logger = logging.getLogger("uvicorn.app.ib")
+        self._connected_mode: Literal["paper", "live"] | None = None
+        self._connected_host: str | None = None
+        self._connected_port: int | None = None
+        self._connect_task: asyncio.Task[None] | None = None
+        self._session_generation = 0
+        self._observation_poisoned_generation: int | None = None
+        self._observation_lock = asyncio.Lock()
+        self._depth_venues_lock = asyncio.Lock()
+        self._depth_venues_poisoned_generation: int | None = None
         self._market_data_lock = asyncio.Lock()
         self._symbol_search_lock = asyncio.Lock()
         self._symbol_search_broker = None
@@ -54,21 +66,19 @@ class IBGatewayClient:
         self._symbol_search_generation: int | None = None
         self._symbol_search_pending: dict[int, tuple[object, object]] = {}
         self._symbol_search_used_ids: set[int] = set()
-        self._generic_pnl_lock = asyncio.Lock()
+        self._paper_whatif_lock = asyncio.Lock()
+        self._paper_whatif_poisoned_generation: int | None = None
+        self._paper_whatif_last_request: float | None = None
+        self._execution_snapshot_lock = asyncio.Lock()
+        self._execution_snapshot_poisoned_generation: int | None = None
+        self._execution_snapshot_last_request: float | None = None
+        self._pnl_lock = asyncio.Lock()
         self._generic_pnl_poisoned_generation: int | None = None
-        self._depth_venues_lock = asyncio.Lock()
         self._depth_venues_broker = None
-        self._depth_venues_poisoned_generation: int | None = None
-        self._logger = logging.getLogger("uvicorn.app.ib")
-        self._connected_mode: Literal["paper", "live"] | None = None
-        self._connected_host: str | None = None
-        self._connected_port: int | None = None
-        self._session_generation = 0
         self._account_summary_observer = None
         self._account_multi_observer = None
         self._market_rule_observer = None
         self._option_chain_observer = None
-        self._connect_task: asyncio.Task[None] | None = None
         self._disconnect_complete = asyncio.Event()
         self._disconnect_complete.set()
 
@@ -296,62 +306,94 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.managedAccounts())
 
+    def _paper_order_binding(self) -> tuple[int, str]:
+        account = self._settings.ib_paper_account
+        if (self._settings.ib_target_mode != "paper" or self._connected_mode != "paper"
+                or not self._ib.isConnected() or not account or self._settings.ib_read_only
+                or not self._settings.allow_paper_orders):
+            raise TradingValidationError("Paper order requires enabled submission, a writable paper target and explicit IB_PAPER_ACCOUNT")
+        if list(self._ib.managedAccounts()) != [account]:
+            raise TradingValidationError("Paper account does not match the sole account in the broker session")
+        return self._session_generation, account
+
+    async def capture_paper_order_binding(self) -> tuple[int, str]:
+        await self.ensure_connected()
+        return self._paper_order_binding()
+
+    async def _require_paper_order_binding(self, expected: tuple[int, str]) -> None:
+        await self.ensure_connected()
+        if self._paper_order_binding() != expected:
+            raise TradingValidationError("Broker session changed since the risk evaluation")
+
+    def _place_bound_paper_order(self, contract: Contract, order: Order, binding: tuple[int, str],
+                                 order_reference: str | None = None, *,
+                                 market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+                                 account_observed_at: datetime | None = None,
+                                 require_account_observation: bool = False) -> Trade:
+        if getattr(order, "ocaGroup", ""):
+            from app.services.oca_safety import require_verified_oca_controls
+            require_verified_oca_controls()
+        broker = self._ib
+        if self._paper_order_binding() != binding or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during order preparation")
+        if order.account and order.account != binding[1]:
+            raise TradingValidationError("Order account does not match the verified broker session")
+        if require_account_observation:
+            from app.services.risk.account_observation_deadline import require_recent_account_observation
+            require_recent_account_observation(account_observed_at, self._settings.risk_account_observation_max_age_seconds)
+        def require_recent_quote():
+            if order.orderType != "MKT":
+                return
+            if market_quote_times is None or len(market_quote_times) != 2:
+                raise PreSendQuoteRejected("Market order is missing quote receipt times at submission")
+            now = datetime.now(UTC)
+            for stamp in market_quote_times:
+                if stamp is None or stamp.tzinfo is None or stamp.utcoffset() is None:
+                    raise PreSendQuoteRejected("Market order has invalid quote receipt time at submission")
+                age = (now - stamp.astimezone(UTC)).total_seconds()
+                if age < 0 or age > self._settings.risk_quote_max_age_seconds:
+                    raise PreSendQuoteRejected("Market order quote expired before submission")
+        require_recent_quote()
+        order.account = binding[1]
+        if order_reference is not None:
+            order.orderRef = order_reference
+        execution_guard.assert_owned()
+        execution_guard.mark_effect_possible()
+        # Persisting the guard can block on SQLite. Recheck after it, before entering placeOrder.
+        if require_account_observation:
+            require_recent_account_observation(account_observed_at, self._settings.risk_account_observation_max_age_seconds)
+        require_recent_quote()
+        if self._ib is not broker or self._paper_order_binding() != binding or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during order preparation")
+        try:
+            return broker.placeOrder(contract, order)
+        except (PreSendQuoteRejected, PreSendAccountObservationRejected) as exc:
+            # Once placeOrder is entered, even an unexpectedly typed exception
+            # cannot prove that the broker did not receive the order.
+            raise TradingValidationError("Broker submission outcome is uncertain") from exc
+
+    @staticmethod
+    def _assert_expected_contract(contract: Contract, expected_con_id: int, expected_sec_type: str) -> None:
+        con_id = getattr(contract, "conId", None)
+        if (type(expected_con_id) is not int or not 0 < expected_con_id < 2147483647
+                or type(con_id) is not int or not 0 < con_id < 2147483647
+                or con_id != expected_con_id or getattr(contract, "secType", None) != expected_sec_type
+                or expected_sec_type not in {"STK", "CASH"}):
+            raise TradingValidationError("Qualified order contract differs from the risk-checked contract")
+
     async def account_summary(self) -> list[AccountValue]:
         await self.ensure_connected()
         return await self._ib.accountSummaryAsync()
 
     async def observe_account_multi(self, *, account: str, ledger_only: bool):
-        """Observe Paper account rows without authorizing trades or asserting freshness."""
+        """Return Paper callbacks; no authorization or proof of freshness or completeness."""
         if self._account_multi_observer is None:
             from app.services.account_multi_observer import AccountMultiObserver
             self._account_multi_observer = AccountMultiObserver(self)
         return await self._account_multi_observer.observe(account=account, ledger_only=ledger_only)
 
-    async def option_chains(self, query: OptionChainRequest):
-        timeout = self._settings.ib_request_timeout_seconds
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 300:
-            raise TradingValidationError("Option chain requires a finite timeout")
-        try:
-            await asyncio.wait_for(self.ensure_connected(), timeout)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            failure = True
-        else:
-            failure = False
-        if failure:
-            raise TradingConnectionError("Option chain connection failed")
-        generation, broker = self._session_generation, self._ib
-        if type(generation) is not int or generation <= 0 or not self.is_connected():
-            raise TradingValidationError("A stable broker session is required")
-        details = await self.discover_contracts(ContractDiscoveryRequest(
-            con_id=query.underlying_con_id, exchange=query.underlying_exchange))
-        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
-            raise TradingValidationError("Broker session changed during option chain discovery")
-        if (len(details) != 1 or getattr(details[0], "contract", None) is None
-                or type(details[0].contract.conId) is not int or details[0].contract.conId != query.underlying_con_id):
-            raise TradingValidationError("Underlying ID did not resolve to exactly one broker contract")
-        underlying = details[0].contract
-        if not isinstance(underlying.secType, str) or not underlying.secType or not isinstance(underlying.symbol, str) or not underlying.symbol:
-            raise TradingValidationError("Underlying contract identity is incomplete")
-        if underlying.secType.upper() == "FUT" and not query.futures_options_exchange:
-            raise TradingValidationError("Futures options require futures_options_exchange")
-        if self._option_chain_observer is None:
-            from app.services.option_chain_observer import OptionChainObserver
-            self._option_chain_observer = OptionChainObserver(self)
-        chains = await self._option_chain_observer.observe(underlying, query.futures_options_exchange.upper(), generation)
-        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
-            raise TradingValidationError("Broker session changed during option chain discovery")
-        return underlying, chains
-
-    async def market_rule(self, market_rule_id: int):
-        if self._market_rule_observer is None:
-            from app.services.market_rule_observer import MarketRuleObserver
-            self._market_rule_observer = MarketRuleObserver(self)
-        return await self._market_rule_observer.observe(market_rule_id)
-
     async def observe_account_summary(self, *, account: str) -> tuple[list[AccountValue], datetime]:
-        """Observe request-scoped account fields; not evidence for trade authorization."""
+        """Observe request-scoped rows; not proof of broker freshness or completeness."""
         if self._account_summary_observer is None:
             from app.services.account_summary_observer import AccountSummaryObserver
             self._account_summary_observer = AccountSummaryObserver(self)
@@ -369,6 +411,55 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.openTrades())
 
+    async def risk_open_trades(self) -> list[Trade]:
+        """Combine a bounded broker snapshot with cached locally visible orders.
+
+        The snapshot is not a subscription and cannot prove complete visibility.
+        """
+        class SessionChanged(Exception):
+            pass
+
+        async with self._observation_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            broker = self._ib
+            if type(generation) is not int or generation <= 0 or not self.is_connected():
+                raise TradingValidationError("A connected broker session is required for order snapshot")
+            if self._observation_poisoned_generation == generation:
+                raise TradingValidationError("Broker order snapshot is unavailable until reconnect")
+            try:
+                before = list(broker.openTrades())
+                if self._ib is not broker or self._session_generation != generation or not self.is_connected():
+                    raise SessionChanged()
+                snapshot = await asyncio.wait_for(broker.reqAllOpenOrdersAsync(),
+                                                  timeout=self._settings.ib_request_timeout_seconds)
+                if not isinstance(snapshot, (list, tuple)):
+                    raise ValueError("Broker returned no snapshot")
+                if self._ib is not broker or self._session_generation != generation or not self.is_connected():
+                    raise SessionChanged()
+                after = list(broker.openTrades())
+                if self._ib is not broker or self._session_generation != generation or not self.is_connected():
+                    raise SessionChanged()
+            except asyncio.CancelledError:
+                self._observation_poisoned_generation = generation
+                raise
+            except SessionChanged:
+                self._observation_poisoned_generation = generation
+                raise TradingValidationError("Broker session changed during order snapshot") from None
+            except Exception:
+                self._observation_poisoned_generation = generation
+                raise TradingValidationError("Broker order snapshot failed; reconnect before retrying") from None
+            # ib_async commonly returns the same Trade object through both
+            # paths. Distinct objects are retained, even if duplicated, to
+            # avoid accidentally dropping a real order under ambiguous IDs.
+            combined = []
+            seen = set()
+            for trade in [*before, *snapshot, *after]:
+                if id(trade) not in seen:
+                    combined.append(trade)
+                    seen.add(id(trade))
+            return combined
+
     async def open_orders(self) -> list[Order]:
         await self.ensure_connected()
         return list(self._ib.openOrders())
@@ -377,9 +468,66 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.fills())
 
+    @property
+    def execution_price_revision_supported(self) -> bool:
+        try:
+            version = self._ib.client.serverVersion()
+            return self.is_connected() and isinstance(version, int) and not isinstance(version, bool) and version >= 178
+        except Exception:
+            return False
+
+    async def request_execution_snapshot(self, *, account: str) -> tuple[list[Fill], bool]:
+        """Request executions, correlating errors and isolating late replies after timeout."""
+        async with self._execution_snapshot_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            broker = self._ib
+            if self._execution_snapshot_poisoned_generation == generation:
+                raise TradingConnectionError("Execution snapshot is unavailable until broker reconnect")
+            now = asyncio.get_running_loop().time()
+            if self._execution_snapshot_last_request is not None and now - self._execution_snapshot_last_request < 15:
+                raise TradingValidationError("Execution snapshots are rate limited; retry later")
+            req_id = broker.client.getReqId()
+            future = broker.wrapper.startReq(req_id)
+            errors: list[int] = []
+            def on_error(event_req_id, code, _message, _contract):
+                if event_req_id == req_id:
+                    errors.append(code)
+            broker.errorEvent.connect(on_error)
+            self._execution_snapshot_last_request = now
+            try:
+                broker.client.reqExecutions(req_id, ExecutionFilter(acctCode=account))
+                result = await asyncio.wait_for(future, timeout=self._settings.ib_request_timeout_seconds)
+                if errors:
+                    raise TradingConnectionError("Broker rejected the execution snapshot request")
+                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                    raise TradingConnectionError("Broker session changed during execution snapshot")
+                # ib_async defaults this field to False even when older broker
+                # protocols do not send it; only trust it from version 178.
+                try:
+                    version = broker.client.serverVersion()
+                    revision_supported = type(version) is int and version >= 178
+                except Exception:
+                    revision_supported = False
+                observed = copy.deepcopy(list(result))
+                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                    raise TradingConnectionError("Broker session changed during execution snapshot")
+                return observed, revision_supported
+            except (asyncio.CancelledError, asyncio.TimeoutError, TradingConnectionError):
+                # IB has no cancellation for this request. Keep the wrapper
+                # request registered until execDetailsEnd or disconnect so late
+                # replies are not misclassified as live executions.
+                self._execution_snapshot_poisoned_generation = generation
+                raise
+            except Exception:
+                self._execution_snapshot_poisoned_generation = generation
+                raise TradingConnectionError("Broker execution snapshot failed; reconnect before retrying") from None
+            finally:
+                broker.errorEvent.disconnect(on_error)
+
     async def _observe_fresh_pnl(self, *, account: str, model_code: str, con_id: int | None):
         """Wait for a new callback and retire only a subscription created here."""
-        async with self._generic_pnl_lock:
+        async with self._pnl_lock:
             await self.ensure_connected()
             generation = self._session_generation
             if self._generic_pnl_poisoned_generation == generation:
@@ -454,14 +602,19 @@ class IBGatewayClient:
     async def observe_generic_pnl_single(self, *, account: str, model_code: str, con_id: int):
         return await self._observe_fresh_pnl(account=account, model_code=model_code, con_id=con_id)
 
+    def _matching_pnl(self, *, account: str, model_code: str, con_id: int | None):
+        candidates = self._ib.pnl(account) if con_id is None else self._ib.pnlSingle(account, conId=con_id)
+        return [item for item in candidates if item.account == account and item.modelCode == model_code
+                and (con_id is None or item.conId == con_id)]
+
     async def pnl_subscriptions(self) -> tuple[list[PnL], list[PnLSingle]]:
-        async with self._generic_pnl_lock:
+        async with self._pnl_lock:
             await self.ensure_connected()
             return list(self._ib.pnl()), list(self._ib.pnlSingle())
 
     async def cancel_pnl_subscription(self, *, account: str, model_code: str,
                                       con_id: int | None, expected_generation: int, expected_accounts: list[str]) -> bool:
-        async with self._generic_pnl_lock:
+        async with self._pnl_lock:
             await self.ensure_connected()
             if not self.is_connected() or self._session_generation != expected_generation:
                 raise TradingValidationError("Broker session changed before P&L cancellation")
@@ -592,6 +745,13 @@ class IBGatewayClient:
         if not details:
             return None
         return details[0]
+
+    async def market_rule(self, market_rule_id: int):
+        """Observe a rule once per client; cached metadata never authorizes orders."""
+        if self._market_rule_observer is None:
+            from app.services.market_rule_observer import MarketRuleObserver
+            self._market_rule_observer = MarketRuleObserver(self)
+        return await self._market_rule_observer.observe(market_rule_id)
 
     async def market_depth_venues(self):
         timeout = self._settings.ib_request_timeout_seconds
@@ -740,12 +900,105 @@ class IBGatewayClient:
                                 exemptCode=leg.exempt_code) for leg in query.combo_legs],
         )
         try:
-            details = list(await asyncio.wait_for(self._ib.reqContractDetailsAsync(contract), timeout=timeout))
+            details = list(await asyncio.wait_for(
+                self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
+            ))
         except Exception:
             raise TradingConnectionError("Broker contract discovery failed or timed out") from None
         if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during contract discovery")
         return details
+
+    def _paper_whatif_binding(self, account: str) -> tuple[int, str]:
+        configured = self._settings.ib_paper_account
+        if (not self._settings.enable_paper_margin_preview or self._settings.ib_target_mode != "paper"
+                or not self._settings.ib_read_only or self._settings.allow_paper_orders or self._settings.allow_live_orders
+                or self._connected_mode != "paper" or not self.is_connected()
+                or type(self._session_generation) is not int or self._session_generation <= 0
+                or not isinstance(configured, str) or not configured.startswith("DU") or configured != account):
+            raise TradingValidationError("Paper margin preview requires opt-in, disabled order submission, a read-only Paper session and configured DU account")
+        if list(self._ib.managedAccounts()) != [account]:
+            raise TradingValidationError("Paper preview requires the configured sole managed account")
+        return self._session_generation, account
+
+    async def paper_margin_preview(self, query: PaperMarginPreviewRequest) -> tuple[Contract, OrderState]:
+        # This API sends only IBKR what-if requests; it never calls the ordinary
+        # order submission path. It is opt-in and confined to an explicit DU
+        # Paper account with read-only bridge configuration.
+        if not self._settings.enable_paper_margin_preview:
+            raise TradingValidationError("Paper margin preview is disabled")
+        # Snapshot and revalidate caller data before any await or broker request.
+        query = PaperMarginPreviewRequest.model_validate(query.model_dump(mode="python"))
+        async with self._paper_whatif_lock:
+            await self.ensure_connected()
+            broker = self._ib
+            binding = self._paper_whatif_binding(query.account)
+            if self._ib is not broker:
+                raise TradingValidationError("Broker session changed during Paper preview preparation")
+            generation = binding[0]
+            if self._paper_whatif_poisoned_generation == generation:
+                raise TradingConnectionError("Paper margin preview requires a broker reconnect before retrying")
+            if query.quantity > self._settings.max_order_quantity or abs(query.limit_price) >= 1e100:
+                raise TradingValidationError("Paper preview quantity or price is outside configured bounds")
+            details = await self.discover_contracts(ContractDiscoveryRequest(con_id=query.con_id, exchange=query.exchange))
+            if self._ib is not broker or self._paper_whatif_binding(query.account) != binding or self._ib is not broker:
+                raise TradingValidationError("Broker session changed during Paper preview preparation")
+            matches = [item for item in details if item.contract is not None
+                       and type(item.contract.conId) is int and item.contract.conId == query.con_id]
+            if len(matches) != 1:
+                raise TradingValidationError("Contract ID did not resolve to exactly one broker contract")
+            detail = matches[0]
+            contract = copy.deepcopy(detail.contract)
+            allowed = {"STK", "CASH", "OPT", "FUT", "FOP", "CFD", "BOND", "CMDTY", "FUND", "WAR", "IOPT", "CRYPTO"}
+            if contract.secType not in allowed:
+                raise TradingValidationError("This contract type is not supported for Paper margin preview")
+            if contract.secType != "FUT" and query.limit_price <= 0:
+                raise TradingValidationError("A positive limit price is required for this contract type")
+            venue = query.exchange.upper()
+            venues = {item.strip().upper() for item in (detail.validExchanges or "").split(",") if item.strip()}
+            if not venues or venue not in venues:
+                raise TradingValidationError("Requested venue is not confirmed by broker contract details")
+            contract.exchange = venue
+            now = asyncio.get_running_loop().time()
+            if self._paper_whatif_last_request is not None and now - self._paper_whatif_last_request < 15:
+                raise TradingValidationError("Paper margin previews are rate limited; retry later")
+            order = Order(action=query.action, totalQuantity=query.quantity, orderType="LMT", lmtPrice=query.limit_price,
+                          account=query.account, whatIf=True, transmit=True, tif="DAY")
+            req_id = broker.client.getReqId()
+            future = broker.wrapper.startReq(req_id, contract)
+            errors: list[int] = []
+            def on_error(event_req_id, code, _message, _contract):
+                if event_req_id == req_id:
+                    errors.append(code)
+            broker.errorEvent.connect(on_error)
+            try:
+                if (self._ib is not broker or self._paper_whatif_binding(query.account) != binding
+                        or self._ib is not broker or order.whatIf is not True
+                        or order.transmit is not True or order.account != binding[1] or order.orderType != "LMT"
+                        or order.action != query.action or order.totalQuantity != query.quantity
+                        or order.lmtPrice != query.limit_price or order.tif != "DAY"
+                        or type(contract.conId) is not int or contract.conId != query.con_id or contract.exchange != venue):
+                    raise TradingValidationError("Paper preview binding, contract or what-if order changed")
+                self._paper_whatif_last_request = now
+                # This call mirrors ib_async's whatIfOrderAsync implementation;
+                # whatIf=True is mandatory on the actual object sent to IBKR.
+                broker.client.placeOrder(req_id, contract, order)
+                state = await asyncio.wait_for(future, timeout=self._settings.ib_request_timeout_seconds)
+                if errors or not isinstance(state, OrderState):
+                    raise TradingConnectionError("Broker did not return a valid Paper margin preview")
+                if self._ib is not broker or self._paper_whatif_binding(query.account) != binding or self._ib is not broker:
+                    raise TradingValidationError("Broker session changed during Paper margin preview")
+                return contract, copy.deepcopy(state)
+            except (asyncio.CancelledError, asyncio.TimeoutError, TradingConnectionError, TradingValidationError):
+                # An in-flight broker what-if cannot be safely correlated after
+                # uncertainty until reconnect. It never authorizes trading.
+                self._paper_whatif_poisoned_generation = generation
+                raise
+            except Exception:
+                self._paper_whatif_poisoned_generation = generation
+                raise TradingConnectionError("Paper margin preview failed; reconnect before retrying") from None
+            finally:
+                broker.errorEvent.disconnect(on_error)
 
     async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
         await self.ensure_connected()
@@ -845,6 +1098,43 @@ class IBGatewayClient:
         if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during historical request")
         return contract, bars
+
+    async def option_chains(self, query: OptionChainRequest):
+        timeout = self._settings.ib_request_timeout_seconds
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise TradingValidationError("Option chain requires a finite timeout")
+        try:
+            await asyncio.wait_for(self.ensure_connected(), timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            failure = True
+        else:
+            failure = False
+        if failure:
+            raise TradingConnectionError("Option chain connection failed")
+        generation, broker = self._session_generation, self._ib
+        if type(generation) is not int or generation <= 0 or not self.is_connected():
+            raise TradingValidationError("A stable broker session is required")
+        details = await self.discover_contracts(ContractDiscoveryRequest(
+            con_id=query.underlying_con_id, exchange=query.underlying_exchange))
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during option chain discovery")
+        if (len(details) != 1 or getattr(details[0], "contract", None) is None
+                or type(details[0].contract.conId) is not int or details[0].contract.conId != query.underlying_con_id):
+            raise TradingValidationError("Underlying ID did not resolve to exactly one broker contract")
+        underlying = details[0].contract
+        if not isinstance(underlying.secType, str) or not underlying.secType or not isinstance(underlying.symbol, str) or not underlying.symbol:
+            raise TradingValidationError("Underlying contract identity is incomplete")
+        if underlying.secType.upper() == "FUT" and not query.futures_options_exchange:
+            raise TradingValidationError("Futures options require futures_options_exchange")
+        if self._option_chain_observer is None:
+            from app.services.option_chain_observer import OptionChainObserver
+            self._option_chain_observer = OptionChainObserver(self)
+        chains = await self._option_chain_observer.observe(underlying, query.futures_options_exchange.upper(), generation)
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during option chain discovery")
+        return underlying, chains
 
     async def request_historical_bars(
         self,
@@ -972,7 +1262,14 @@ class IBGatewayClient:
         limit_price: float | None,
         stop_price: float | None,
         time_in_force: str,
+        expected_binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
+        market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+        account_observed_at: datetime | None = None,
     ) -> Trade:
+        await self._require_paper_order_binding(expected_binding)
+        binding = expected_binding
         return await get_product_adapter(instrument_type).place_order(
             self,
             InstrumentContractSpec(
@@ -988,6 +1285,11 @@ class IBGatewayClient:
             limit_price=limit_price,
             stop_price=stop_price,
             time_in_force=time_in_force,
+            binding=binding,
+            expected_con_id=expected_con_id,
+            broker_reference=broker_reference,
+            market_quote_times=market_quote_times,
+            account_observed_at=account_observed_at,
         )
 
     async def place_bracket_order(
@@ -1004,7 +1306,13 @@ class IBGatewayClient:
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        expected_binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
+        account_observed_at: datetime | None = None,
     ) -> list[Trade]:
+        await self._require_paper_order_binding(expected_binding)
+        binding = expected_binding
         return await get_product_adapter(instrument_type).place_bracket_order(
             self,
             InstrumentContractSpec(
@@ -1020,6 +1328,10 @@ class IBGatewayClient:
             take_profit_price=take_profit_price,
             stop_loss_price=stop_loss_price,
             time_in_force=time_in_force,
+            binding=binding,
+            expected_con_id=expected_con_id,
+            broker_reference=broker_reference,
+            account_observed_at=account_observed_at,
         )
 
     async def place_position_exit_oca(
@@ -1034,7 +1346,14 @@ class IBGatewayClient:
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        expected_binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
     ) -> tuple[str, Trade, Trade]:
+        from app.services.oca_safety import require_verified_oca_controls
+        require_verified_oca_controls()
+        await self._require_paper_order_binding(expected_binding)
+        binding = expected_binding
         return await get_product_adapter(instrument_type).place_position_exit_oca(
             self,
             InstrumentContractSpec(
@@ -1048,14 +1367,52 @@ class IBGatewayClient:
             take_profit_price=take_profit_price,
             stop_loss_price=stop_loss_price,
             time_in_force=time_in_force,
+            binding=binding,
+            expected_con_id=expected_con_id,
+            broker_reference=broker_reference,
         )
 
-    async def cancel_order(self, *, order_id: int) -> Trade:
-        await self.ensure_connected()
-        for trade in self._ib.openTrades():
-            if trade.order.orderId == order_id:
-                return self._ib.cancelOrder(trade.order)
-        raise ValueError(f"Unable to find open order_id={order_id}")
+    async def cancel_paper_orders(self, *, binding: tuple[int, str], order_id: int | None = None) -> list[Trade]:
+        """Request cancellations only for unambiguously owned paper-session orders.
+
+        A successful call means requests were sent, not that IB confirmed them.
+        If a later request fails, earlier requests cannot be rolled back.
+        """
+        await self._require_paper_order_binding(binding)
+        trades = list(self._ib.openTrades())
+        if order_id is not None:
+            trades = [trade for trade in trades if trade.order.orderId == order_id]
+            if len(trades) != 1:
+                raise ValueError("Order ID did not resolve to exactly one visible open order")
+        if any(not trade.order.account or trade.order.account != binding[1] for trade in trades):
+            raise TradingValidationError("Open orders include missing or mismatched account identity; no cancellation requested")
+        client_id = getattr(getattr(self._ib, "client", None), "clientId", None)
+        if not isinstance(client_id, int) or any(getattr(trade.order, "clientId", None) != client_id for trade in trades):
+            raise TradingValidationError("Open orders include another or unknown API client; no cancellation requested")
+        if len({trade.order.orderId for trade in trades}) != len(trades):
+            raise TradingValidationError("Open orders have ambiguous IDs; no cancellation requested")
+        results = []
+        for trade in trades:
+            try:
+                current_binding = self._paper_order_binding()
+            except TradingValidationError as exc:
+                raise TradingValidationError(
+                    "Broker session unavailable during cancellation; earlier requests may have been sent"
+                ) from exc
+            if current_binding != binding:
+                raise TradingValidationError("Broker session changed during cancellation; earlier requests may have been sent")
+            execution_guard.assert_owned()
+            execution_guard.mark_effect_possible()
+            try:
+                result = self._ib.cancelOrder(trade.order)
+            except Exception as exc:
+                raise TradingValidationError(
+                    "Cancellation request failed; earlier requests may have been sent, check broker state"
+                ) from exc
+            if result is None:
+                raise TradingValidationError("Cancellation was sent but outcome is unknown; check broker state")
+            results.append(result)
+        return results
 
     async def replace_order(
         self,
@@ -1065,6 +1422,7 @@ class IBGatewayClient:
         limit_price: float | None,
         stop_price: float | None,
         time_in_force: str | None,
+        expected_binding: tuple[int, str],
     ) -> Trade:
         raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
@@ -1274,7 +1632,7 @@ class IBGatewayClient:
     @staticmethod
     def ticker_has_value(ticker: Ticker) -> bool:
         for value in (ticker.bid, ticker.ask, ticker.last, ticker.close):
-            if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            if isinstance(value, (int, float)) and math.isfinite(float(value)) and value > 0:
                 return True
         return False
 

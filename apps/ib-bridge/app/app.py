@@ -17,15 +17,16 @@ logger = logging.getLogger("uvicorn.app.lifecycle")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    # Copies and mutation may bypass model validation; fail before side effects.
+    # Copy and revalidate, including production invariants, even if callers use
+    # Pydantic's model_copy(update=...) which does not validate updates.
     settings = Settings.model_validate((settings or get_settings()).model_dump())
+    mcp_app = build_secure_http_mcp_app(settings)
     configure_logging(
         settings.log_level,
         log_path=settings.resolved_log_path(),
         max_bytes=settings.log_max_bytes,
         backup_count=settings.log_backup_count,
     )
-    mcp_app = build_secure_http_mcp_app()
     mcp_session_manager = mcp_app.state.mcp_session_manager
 
     @asynccontextmanager
@@ -59,6 +60,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="Async trading bridge between AI agents and IB Gateway.",
         lifespan=lifespan,
     )
+    # All HTTP security dependencies must use the same settings as this app.
+    app.dependency_overrides[get_settings] = lambda: settings
 
     app.add_middleware(RequestContextMiddleware)
     app.include_router(api_router)

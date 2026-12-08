@@ -1,10 +1,13 @@
 import asyncio
+from typing import Annotated
+
+from pydantic import BeforeValidator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.deps import get_trading_service
-from app.core.instrument_types import InstrumentType
 from app.services.products.capabilities import contract_capabilities
+from app.core.instrument_types import InstrumentType
 from app.core.security import (
     DIAGNOSTICS_SCOPE,
     EXECUTE_SCOPE,
@@ -14,9 +17,6 @@ from app.core.security import (
 )
 from app.models.trading import (
     AccountSummaryResponse,
-    PnLSubscriptionsResponse,
-    CancelPnLSubscriptionRequest,
-    CancelPnLSubscriptionResponse,
     AccountRiskSnapshotResponse,
     ApprovalDecisionRequest,
     ApprovalMandateRequest,
@@ -26,31 +26,42 @@ from app.models.trading import (
     CashSizingRequest,
     CashSizingResponse,
     CancelAllOrdersResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
+    PnLSubscriptionsResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
-    OptionChainRequest,
-    OptionChainsResponse,
-    MarketRuleResponse,
     ContractVenueMarketRuleRequest,
     ContractVenueMarketRuleResponse,
-    GenericHistoryRequest,
-    GenericHistoryResponse,
-    MarketDepthVenuesResponse,
     StockSymbolSearchRequest,
     StockSymbolSearchResponse,
-    GenericContractQuoteRequest,
-    GenericContractQuoteResponse,
+    ContractCapabilitiesResponse,
+    PaperMarginPreviewRequest,
+    PaperMarginPreviewResponse,
+    GenericPortfolioResponse,
+    GenericOpenOrdersResponse,
+    MarketRuleResponse,
+
+
     ComboQuoteRequest,
     ComboQuoteResponse,
     ComboHistoryRequest,
     ComboHistoryResponse,
-    GenericOpenOrdersResponse,
+    ComboLegHistoryResponse,
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
+    MarketDepthVenuesResponse,
     GenericContractPnLRequest,
     GenericContractPnLResponse,
-    GenericPortfolioResponse,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
+
+    OptionChainRequest,
+    OptionChainsResponse,
     ExecutionReportResponse,
+    BrokerExecutionSnapshot,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
     HistoricalBarsResponse,
@@ -73,6 +84,8 @@ from app.models.trading import (
     PolicyProfileResponse,
     PortfolioRiskSnapshotResponse,
     PositionExitOcaRequest,
+    OcaPairApprovalRequest,
+    OcaPairRiskPreviewResponse,
     PositionActionPlanResponse,
     PositionSnapshotResponse,
     PositionResponse,
@@ -80,15 +93,31 @@ from app.models.trading import (
     QualifiedStockContractResponse,
     ReducePositionRequest,
     BrokerReconciliationResponse,
-    ContractCapabilitiesResponse,
+    UnresolvedSubmissionIntentsResponse,
+    ExecutionGuardStatus,
+    PreEffectGuardRecoveryRequest,
+    SubmissionBrokerObservation,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
     SymbolExposureResponse,
     TradeCandidateEvaluationResponse,
 )
 from app.services.trading import TradingService
+from app.services import execution_guard, submission_journal
 
 router = APIRouter(prefix="/trading", tags=["trading"])
+
+
+@router.get('/execution-guard', response_model=ExecutionGuardStatus)
+async def get_execution_guard(_: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE))) -> ExecutionGuardStatus:
+    return ExecutionGuardStatus(**execution_guard.status())
+
+
+@router.post('/execution-guard/recover-pre-effect', response_model=ExecutionGuardStatus)
+async def recover_pre_effect_guard(request: PreEffectGuardRecoveryRequest,
+                                   _: object = Depends(require_http_scopes(EXECUTE_SCOPE))) -> ExecutionGuardStatus:
+    execution_guard.recover_pre_effect(request.guard_id, request.actor)
+    return ExecutionGuardStatus(**execution_guard.status())
 
 
 async def _with_market_data_timeout(coro, *, seconds: float):
@@ -156,6 +185,15 @@ async def supported_instrument_types(
     return await trading_service.get_supported_instrument_types()
 
 
+@router.post("/contracts/discover", response_model=ContractDiscoveryResponse)
+async def discover_contracts(
+    query: ContractDiscoveryRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> ContractDiscoveryResponse:
+    return await trading_service.discover_contracts(query)
+
+
 @router.get("/contracts/market-rules/{market_rule_id}", response_model=MarketRuleResponse)
 async def market_rule(market_rule_id: int, trading_service: TradingService = Depends(get_trading_service),
                       _: object = Depends(require_http_scopes(READ_SCOPE))) -> MarketRuleResponse:
@@ -169,30 +207,6 @@ async def resolve_contract_venue_market_rule(query: ContractVenueMarketRuleReque
     return await trading_service.resolve_contract_venue_market_rule(query)
 
 
-@router.post("/contracts/option-chains", response_model=OptionChainsResponse)
-async def option_chains(
-    query: OptionChainRequest,
-    trading_service: TradingService = Depends(get_trading_service),
-    _: object = Depends(require_http_scopes(READ_SCOPE)),
-) -> OptionChainsResponse:
-    return await trading_service.get_option_chains(query)
-
-
-@router.post("/contracts/combo-history", response_model=ComboHistoryResponse)
-async def combo_contract_history(query: ComboHistoryRequest, trading_service: TradingService = Depends(get_trading_service),
-                                 _: object = Depends(require_http_scopes(READ_SCOPE))) -> ComboHistoryResponse:
-    return await trading_service.get_combo_history(query)
-
-
-@router.post("/contracts/discover", response_model=ContractDiscoveryResponse)
-async def discover_contracts(
-    query: ContractDiscoveryRequest,
-    trading_service: TradingService = Depends(get_trading_service),
-    _: object = Depends(require_http_scopes(READ_SCOPE)),
-) -> ContractDiscoveryResponse:
-    return await trading_service.discover_contracts(query)
-
-
 @router.get("/contracts/market-depth-venues", response_model=MarketDepthVenuesResponse)
 async def market_depth_venues(
     limit: int = Query(default=100, ge=1, le=500),
@@ -200,12 +214,6 @@ async def market_depth_venues(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> MarketDepthVenuesResponse:
     return await trading_service.get_market_depth_venues(limit)
-
-
-@router.post("/contracts/stock-symbol-search", response_model=StockSymbolSearchResponse)
-async def stock_symbol_search(query: StockSymbolSearchRequest, trading_service: TradingService = Depends(get_trading_service),
-                              _: object = Depends(require_http_scopes(READ_SCOPE))) -> StockSymbolSearchResponse:
-    return await trading_service.search_stock_symbols(query)
 
 
 @router.post("/contracts/quote", response_model=GenericContractQuoteResponse)
@@ -217,6 +225,13 @@ async def generic_contract_quote(
     return await trading_service.get_generic_contract_quote(query)
 
 
+@router.post('/contracts/pnl', response_model=GenericContractPnLResponse)
+async def generic_contract_pnl(query: GenericContractPnLRequest,
+                               trading_service: TradingService = Depends(get_trading_service),
+                               _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericContractPnLResponse:
+    return await trading_service.get_generic_contract_pnl(query)
+
+
 @router.post("/contracts/combo-quote", response_model=ComboQuoteResponse)
 async def combo_contract_quote(
     query: ComboQuoteRequest,
@@ -224,6 +239,15 @@ async def combo_contract_quote(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ComboQuoteResponse:
     return await trading_service.get_combo_quote(query)
+
+
+@router.post("/contracts/combo-leg-history", response_model=ComboLegHistoryResponse)
+async def combo_leg_history(
+    query: ComboHistoryRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> ComboLegHistoryResponse:
+    return await trading_service.get_combo_leg_history(query)
 
 
 @router.post("/contracts/history", response_model=GenericHistoryResponse)
@@ -234,16 +258,13 @@ async def generic_contract_history(
 ) -> GenericHistoryResponse:
     return await trading_service.get_generic_history(query)
 
-@router.post('/contracts/pnl', response_model=GenericContractPnLResponse)
-async def generic_contract_pnl(query: GenericContractPnLRequest,
-                               trading_service: TradingService = Depends(get_trading_service),
-                               _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericContractPnLResponse:
-    return await trading_service.get_generic_contract_pnl(query)
-
-
-@router.get('/contracts/capabilities', response_model=ContractCapabilitiesResponse)
-async def generic_contract_capabilities(_: object = Depends(require_http_scopes(READ_SCOPE))) -> ContractCapabilitiesResponse:
-    return contract_capabilities()
+@router.post("/contracts/option-chains", response_model=OptionChainsResponse)
+async def option_chains(
+    query: OptionChainRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> OptionChainsResponse:
+    return await trading_service.get_option_chains(query)
 
 
 @router.get("/contracts/portfolio", response_model=GenericPortfolioResponse)
@@ -256,6 +277,33 @@ async def generic_portfolio(account: str | None = None, trading_service: Trading
 async def generic_open_orders(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
                               _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericOpenOrdersResponse:
     return await trading_service.get_generic_open_orders(account)
+
+
+@router.post("/contracts/paper-margin-preview", response_model=PaperMarginPreviewResponse,
+             description="Opt-in Paper-only broker what-if; not an order or risk approval.")
+async def paper_margin_preview(
+    query: PaperMarginPreviewRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
+) -> PaperMarginPreviewResponse:
+    return await trading_service.paper_margin_preview(query)
+
+
+@router.get("/contracts/capabilities", response_model=ContractCapabilitiesResponse)
+async def generic_contract_capabilities(_: object = Depends(require_http_scopes(READ_SCOPE))) -> ContractCapabilitiesResponse:
+    return contract_capabilities()
+
+
+@router.post("/contracts/combo-history", response_model=ComboHistoryResponse)
+async def combo_contract_history(query: ComboHistoryRequest, trading_service: TradingService = Depends(get_trading_service),
+                                 _: object = Depends(require_http_scopes(READ_SCOPE))) -> ComboHistoryResponse:
+    return await trading_service.get_combo_history(query)
+
+
+@router.post("/contracts/stock-symbol-search", response_model=StockSymbolSearchResponse)
+async def stock_symbol_search(query: StockSymbolSearchRequest, trading_service: TradingService = Depends(get_trading_service),
+                              _: object = Depends(require_http_scopes(READ_SCOPE))) -> StockSymbolSearchResponse:
+    return await trading_service.search_stock_symbols(query)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
@@ -290,12 +338,24 @@ async def open_orders(
     return await trading_service.get_open_orders()
 
 
-@router.get("/orders/executions", response_model=list[ExecutionReportResponse])
+@router.get("/orders/executions", response_model=list[ExecutionReportResponse],
+            description="Account-scoped cached fills only; an empty result does not establish complete broker history or final order status.")
 async def executions(
+    account: str | None = Query(default=None, min_length=1, max_length=64),
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> list[ExecutionReportResponse]:
-    return await trading_service.get_recent_executions()
+    return await trading_service.get_recent_executions(requested_account=account)
+
+
+@router.get("/orders/executions/broker-snapshot", response_model=BrokerExecutionSnapshot,
+            description="Request account-scoped broker executions; history and visibility can be incomplete.")
+async def broker_execution_snapshot(
+    account: str | None = Query(default=None, min_length=1, max_length=64),
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> BrokerExecutionSnapshot:
+    return await trading_service.get_broker_execution_snapshot(requested_account=account)
 
 
 @router.get("/orders/history", response_model=list[OrderLifecycleEventResponse])
@@ -340,19 +400,23 @@ async def audit_summary(
 @router.get("/orders/status/{order_id}", response_model=OrderStatusResponse)
 async def order_status(
     order_id: str,
+    account: str | None = Query(default=None, min_length=1, max_length=64),
+    client_id: int | None = Query(default=None, ge=0),
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> OrderStatusResponse:
-    return await trading_service.get_order_status(order_id)
+    return await trading_service.get_order_status(order_id, requested_account=account, client_id=client_id)
 
 
 @router.get("/orders/execution-quality/{order_id}", response_model=ExecutionQualityResponse)
 async def execution_quality(
     order_id: str,
+    account: str | None = Query(default=None, min_length=1, max_length=64),
+    client_id: int | None = Query(default=None, ge=0),
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ExecutionQualityResponse:
-    return await trading_service.get_execution_quality(order_id)
+    return await trading_service.get_execution_quality(order_id, requested_account=account, client_id=client_id)
 
 
 @router.get("/contracts/stock/{symbol}", response_model=QualifiedStockContractResponse)
@@ -409,7 +473,7 @@ async def quote(
             currency=currency,
             primary_exchange=primary_exchange,
         ),
-        seconds=trading_service._settings.ib_market_data_timeout_seconds + 1.0,
+        seconds=trading_service.quote_total_timeout_seconds,
     )
 
 
@@ -433,7 +497,7 @@ async def instrument_quote(
                 primary_exchange=primary_exchange,
             )
         ),
-        seconds=trading_service._settings.ib_market_data_timeout_seconds + 1.0,
+        seconds=trading_service.quote_total_timeout_seconds,
     )
 
 
@@ -453,7 +517,7 @@ async def market_snapshot(
             currency=currency,
             primary_exchange=primary_exchange,
         ),
-        seconds=trading_service._settings.ib_market_data_timeout_seconds + 1.0,
+        seconds=trading_service.quote_total_timeout_seconds,
     )
 
 
@@ -477,7 +541,7 @@ async def instrument_market_snapshot(
                 primary_exchange=primary_exchange,
             )
         ),
-        seconds=trading_service._settings.ib_market_data_timeout_seconds + 1.0,
+        seconds=trading_service.quote_total_timeout_seconds,
     )
 
 
@@ -509,7 +573,7 @@ async def historical_bars(
             what_to_show=what_to_show,
             use_rth=use_rth,
         ),
-        seconds=trading_service._settings.ib_request_timeout_seconds + 1.0,
+        seconds=trading_service.historical_total_timeout_seconds(1),
     )
 
 
@@ -537,7 +601,7 @@ async def multi_timeframe_bars(
             what_to_show=what_to_show,
             use_rth=use_rth,
         ),
-        seconds=trading_service._settings.ib_request_timeout_seconds + 1.0,
+        seconds=trading_service.historical_total_timeout_seconds(4),
     )
 
 
@@ -571,16 +635,26 @@ async def level_map(
             what_to_show=what_to_show,
             use_rth=use_rth,
         ),
-        seconds=trading_service._settings.ib_request_timeout_seconds + 1.0,
+        seconds=trading_service.historical_total_timeout_seconds(2),
     )
+
+
+def _contract_id_query_input(value):
+    # Query parameters arrive as text; reject floats, booleans and non-ASCII
+    # numerals before Pydantic performs integer conversion.
+    if isinstance(value, str) and (not value.isascii() or not value.isdecimal()):
+        raise ValueError("Contract ID must be an unsigned decimal integer")
+    return value
 
 
 @router.get("/market-session", response_model=MarketSessionStatusResponse)
 async def market_session(
+    con_id: Annotated[int | None, BeforeValidator(_contract_id_query_input), Query(gt=0, lt=2147483647)] = None,
+    exchange: str | None = Query(default=None, min_length=1, max_length=64),
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> MarketSessionStatusResponse:
-    return await trading_service.get_market_session_status()
+    return await trading_service.get_market_session_status(con_id=con_id, exchange=exchange)
 
 
 @router.get("/exposure/{symbol}", response_model=SymbolExposureResponse)
@@ -726,6 +800,24 @@ async def submit_reduce_position(
     return await trading_service.submit_reduce_position(request)
 
 
+@router.post("/positions/exit/oca/preview", response_model=OcaPairRiskPreviewResponse)
+async def preview_position_exit_oca(
+    request: PositionExitOcaRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
+) -> OcaPairRiskPreviewResponse:
+    return await trading_service.preview_position_exit_oca(request)
+
+
+@router.post("/positions/exit/oca/approval-mandate", response_model=ApprovalMandateResponse)
+async def create_oca_pair_approval_mandate(
+    request: OcaPairApprovalRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
+) -> ApprovalMandateResponse:
+    return await trading_service.create_oca_pair_approval_mandate(request)
+
+
 @router.post("/positions/exit/oca", response_model=OrderSubmissionResponse)
 async def submit_position_exit_oca(
     request: PositionExitOcaRequest,
@@ -851,3 +943,20 @@ async def reconcile_broker(
     _: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE)),
 ) -> BrokerReconciliationResponse:
     return await trading_service.reconcile_broker_state()
+
+
+@router.get("/broker/unresolved-submissions", response_model=UnresolvedSubmissionIntentsResponse)
+async def unresolved_submissions(
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE)),
+) -> UnresolvedSubmissionIntentsResponse:
+    return submission_journal.unresolved()
+
+
+@router.get("/broker/unresolved-submissions/{request_id}/observations", response_model=SubmissionBrokerObservation)
+async def observe_unresolved_submission(
+    request_id: str,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(DIAGNOSTICS_SCOPE)),
+) -> SubmissionBrokerObservation:
+    return await trading_service.observe_unresolved_submission(request_id)

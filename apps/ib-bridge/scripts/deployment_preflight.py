@@ -10,6 +10,7 @@ import subprocess
 import sys
 from typing import Any
 
+# Preserve direct-script invocation as well as ``python -m scripts...``.
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -85,10 +86,12 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
         if health is not None and health != "healthy":
             add("blocker", f"{name}_unhealthy", f"{name}: container health is not healthy.")
         network_mode = container.get("HostConfig", {}).get("NetworkMode")
-        if not network_mode:
+        if not isinstance(network_mode, str) or not network_mode.strip():
             add("blocker", f"{name}_network_unknown", f"{name}: container network mode is unavailable.")
         elif network_mode == "host":
             add("blocker", f"{name}_host_network", f"{name}: host networking bypasses Docker port isolation.")
+        elif network_mode.startswith("container:"):
+            add("blocker", f"{name}_shared_network", f"{name}: shared container networking requires separate namespace and port inspection.")
         mappings = container.get("NetworkSettings", {}).get("Ports")
         if mappings is None:
             add("blocker", f"{name}_ports_unknown", f"{name}: published port information is unavailable.")
@@ -112,6 +115,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
         ("MCP_HTTP_LOCALHOST_AUTH_BYPASS", "mcp_http_bypass", False),
         ("MCP_STDIO_AUTH_BYPASS", "mcp_stdio_bypass", False),
         ("ALLOW_LIVE_ORDERS", "live_orders", False),
+        ("ENABLE_PAPER_MARGIN_PREVIEW", "paper_margin_preview", False),
         ("IB_READ_ONLY", "broker_read_only", True),
         ("ALLOW_PAPER_ORDERS", "paper_orders", False),
     ):

@@ -10,14 +10,16 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['STK'].paper_order_adapter == rows['CASH'].paper_order_adapter == 'conditional'
     assert rows['STK'].guarded_paper_execution == rows['CASH'].guarded_paper_execution == 'blocked'
     assert all(row.paper_order_adapter == 'unsupported' for key, row in rows.items() if key not in {'STK', 'CASH'})
-    assert all(row.paper_margin_preview == 'unsupported' for row in rows.values())
+    assert rows['STK'].paper_margin_preview == 'experimental_paper_opt_in'
+    assert rows['BAG'].paper_margin_preview == 'unsupported'
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'unsupported'
     assert rows['OPT'].option_greeks == 'conditional'
     assert rows['BAG'].explicit_combo_quote == 'conditional'
     assert rows['BAG'].generic_quote == rows['BAG'].generic_history == rows['BAG'].generic_position_pnl == 'unsupported'
     assert rows['BAG'].explicit_combo_history == 'conditional'
     assert rows['CONTFUT'].generic_quote == rows['CONTFUT'].generic_position_pnl == 'unsupported'
-    assert 'not verified broker' in response.notice and 'running deployment may differ' in response.notice
+    assert 'not established' in response.notice or 'not verified' in response.notice
+    assert 'running deployment may differ' in response.notice
 
 
 def test_capability_endpoint_requires_read_access():

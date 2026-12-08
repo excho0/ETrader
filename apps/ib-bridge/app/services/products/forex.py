@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from uuid import uuid4
 
 from ib_async import Contract, Forex, Order
@@ -115,8 +117,14 @@ class ForexProductAdapter(ProductAdapter):
         limit_price: float | None,
         stop_price: float | None,
         time_in_force: str,
+        binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
+        market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+        account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "CASH")
         order = Order()
         order.action = action
         order.totalQuantity = quantity
@@ -129,7 +137,8 @@ class ForexProductAdapter(ProductAdapter):
         if order_type == "STP LMT":
             order.lmtPrice = limit_price
             order.auxPrice = stop_price
-        return client.ib.placeOrder(qualified_contract, order)
+        return client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-0", market_quote_times=market_quote_times,
+            account_observed_at=account_observed_at, require_account_observation=True)
 
     async def place_bracket_order(
         self,
@@ -142,8 +151,13 @@ class ForexProductAdapter(ProductAdapter):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
+        account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "CASH")
         orders = client.ib.bracketOrder(
             action=action,
             quantity=quantity,
@@ -151,10 +165,15 @@ class ForexProductAdapter(ProductAdapter):
             takeProfitPrice=take_profit_price,
             stopLossPrice=stop_loss_price,
         )
+        # Reject any OCA-labelled bracket before sending its first leg.
+        if any(getattr(order, "ocaGroup", "") for order in orders):
+            from app.services.oca_safety import require_verified_oca_controls
+            require_verified_oca_controls()
         trades: list = []
-        for order in orders:
+        for index, order in enumerate(orders):
             order.tif = time_in_force
-            trades.append(client.ib.placeOrder(qualified_contract, order))
+            trades.append(client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-{index}",
+                account_observed_at=account_observed_at, require_account_observation=(index == 0)))
         return trades
 
     async def place_position_exit_oca(
@@ -166,8 +185,14 @@ class ForexProductAdapter(ProductAdapter):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
     ):
+        from app.services.oca_safety import require_verified_oca_controls
+        require_verified_oca_controls()
         qualified_contract = await self.qualify_contract(client, spec)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "CASH")
         oca_group = f"etrader-exit-{qualified_contract.symbol}{qualified_contract.currency}-{uuid4()}"
 
         take_profit = Order()
@@ -188,6 +213,6 @@ class ForexProductAdapter(ProductAdapter):
         stop_loss.ocaGroup = oca_group
         stop_loss.ocaType = 1
 
-        take_profit_trade = client.ib.placeOrder(qualified_contract, take_profit)
-        stop_loss_trade = client.ib.placeOrder(qualified_contract, stop_loss)
+        take_profit_trade = client._place_bound_paper_order(qualified_contract, take_profit, binding, f"{broker_reference}-0")
+        stop_loss_trade = client._place_bound_paper_order(qualified_contract, stop_loss, binding, f"{broker_reference}-1")
         return oca_group, take_profit_trade, stop_loss_trade
