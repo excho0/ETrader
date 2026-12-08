@@ -153,6 +153,26 @@ Approval tools do not bypass execute-scope protection. Creating or reading a man
 
 HTTP routes are versioned under `/api/v1`.
 
+`POST /api/v1/trading/contracts/discover` and MCP `trading_discover_contracts`
+send an identifying contract description to IBKR's contract-details API. They
+return broker identifiers and product metadata, including derivative expiry,
+strike, multiplier, trading hours and combo legs when provided by IBKR. Use
+specific identifiers to avoid large ambiguous searches. Results depend on the
+broker, account and entitlements; truncation limits the response, not the amount
+of data requested from IBKR. IOPT requests require a contract ID or local symbol
+to avoid large broker responses. Requests use a finite timeout, and results from
+a changed broker session are rejected. Discovery is read-only and does **not** indicate
+that a contract is supported by ETrader's quote, history, risk or execution
+paths. Those paths currently support stocks and forex only. In particular, the
+broker's shared combo contract ID is not a unique identity for a combination.
+Additional broker-supplied fields include security identifiers, underlying and
+expiration metadata, price magnifiers, optional delta-neutral components and
+bond details. Bond flags with the library's default false and a zero coupon are
+reported unknown because absence cannot be distinguished from an actual value.
+IBKR may omit fields or require entitlements; discovery does not validate order
+eligibility, pricing, contract risk or execution. See the [IBKR contract details
+reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
+
 Examples:
 
 - `GET /api/v1/`
