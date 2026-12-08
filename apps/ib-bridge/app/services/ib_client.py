@@ -56,6 +56,7 @@ class IBGatewayClient:
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
         self._market_data_lock = asyncio.Lock()
+        self._pnl_lock = asyncio.Lock()
         self._symbol_search_lock = asyncio.Lock()
         self._last_symbol_search_at: float | None = None
 
@@ -407,6 +408,15 @@ class IBGatewayClient:
             return results, status
 
     async def _observe_pnl(self, *, account: str, model_code: str, con_id: int | None):
+        async with self._pnl_lock:
+            return await self._observe_pnl_locked(account=account, model_code=model_code, con_id=con_id)
+
+    def _matching_pnl(self, *, account: str, model_code: str, con_id: int | None):
+        candidates = self._ib.pnl(account) if con_id is None else self._ib.pnlSingle(account, conId=con_id)
+        return [item for item in candidates if item.account == account and item.modelCode == model_code
+                and (con_id is None or item.conId == con_id)]
+
+    async def _observe_pnl_locked(self, *, account: str, model_code: str, con_id: int | None):
         await self.ensure_connected()
         generation = self._session_generation
         event = self._ib.pnlEvent if con_id is None else self._ib.pnlSingleEvent
@@ -424,10 +434,11 @@ class IBGatewayClient:
 
         event.connect(on_update)
         try:
-            existing = (self._ib.pnl(account, model_code) if con_id is None
-                        else self._ib.pnlSingle(account, model_code, con_id))
+            existing = self._matching_pnl(account=account, model_code=model_code, con_id=con_id)
             if len(existing) > 1:
                 raise TradingValidationError("Ambiguous broker P&L subscription")
+            if not existing and len(self._ib.pnl()) + len(self._ib.pnlSingle()) >= self._settings.pnl_max_active_subscriptions:
+                raise TradingValidationError("P&L subscription limit reached; release an existing subscription")
             target = existing[0] if existing else (
                 self._ib.reqPnL(account, model_code) if con_id is None
                 else self._ib.reqPnLSingle(account, model_code, con_id))
@@ -448,8 +459,26 @@ class IBGatewayClient:
         return await self._observe_pnl(account=account, model_code=model_code, con_id=con_id)
 
     async def pnl_subscriptions(self) -> tuple[list[PnL], list[PnLSingle]]:
-        await self.ensure_connected()
-        return list(self._ib.pnl()), list(self._ib.pnlSingle())
+        async with self._pnl_lock:
+            await self.ensure_connected()
+            return list(self._ib.pnl()), list(self._ib.pnlSingle())
+
+    async def cancel_pnl_subscription(self, *, account: str, model_code: str, con_id: int | None) -> bool:
+        async with self._pnl_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            matches = self._matching_pnl(account=account, model_code=model_code, con_id=con_id)
+            if len(matches) > 1:
+                raise TradingValidationError("Ambiguous broker P&L subscription")
+            if not matches:
+                return False
+            if con_id is None:
+                self._ib.cancelPnL(account, model_code)
+            else:
+                self._ib.cancelPnLSingle(account, model_code, con_id)
+            if not self.is_connected() or self._session_generation != generation:
+                raise TradingValidationError("Broker session changed during P&L cancellation")
+            return True
 
     async def news_providers(self) -> list[object]:
         await self.ensure_connected()

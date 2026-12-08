@@ -22,6 +22,9 @@ from app.models.trading import (
     CashSizingRequest,
     CashSizingResponse,
     CancelAllOrdersResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
+    PnLSubscriptionsResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
@@ -145,6 +148,19 @@ async def account_summary(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> AccountSummaryResponse:
     return await trading_service.get_account_summary()
+
+
+@router.get('/pnl/subscriptions', response_model=PnLSubscriptionsResponse)
+async def pnl_subscriptions(trading_service: TradingService = Depends(get_trading_service),
+                            _: object = Depends(require_http_scopes(READ_SCOPE))) -> PnLSubscriptionsResponse:
+    return await trading_service.get_pnl_subscriptions()
+
+
+@router.post('/pnl/subscriptions/cancel', response_model=CancelPnLSubscriptionResponse)
+async def cancel_pnl_subscription(request: CancelPnLSubscriptionRequest,
+                                  trading_service: TradingService = Depends(get_trading_service),
+                                  _: object = Depends(require_http_scopes(PREVIEW_SCOPE))) -> CancelPnLSubscriptionResponse:
+    return await trading_service.cancel_pnl_subscription(request)
 
 
 @router.get("/instruments/supported", response_model=SupportedInstrumentTypesResponse)

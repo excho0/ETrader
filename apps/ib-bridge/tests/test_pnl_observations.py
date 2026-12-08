@@ -83,3 +83,69 @@ async def test_service_does_not_invent_position_and_validates_account():
     client.symbol_pnl_single = wrong
     with pytest.raises(TradingValidationError, match='identity'):
         await service.get_symbol_pnl(InstrumentContractSpec(symbol='ABC'))
+
+
+@pytest.mark.asyncio
+async def test_empty_model_does_not_reuse_another_model_subscription(monkeypatch):
+    client = broker(monkeypatch)
+    ids = iter([101, 102])
+    monkeypatch.setattr(client.ib.client, 'getReqId', lambda: next(ids))
+    client.ib.reqPnL('DU123', 'MODEL_A')
+    task = asyncio.create_task(client.account_pnl(account='DU123', model_code=''))
+    await asyncio.sleep(0)
+    client.ib.wrapper.pnl(101, 10, 10, 10)
+    assert not task.done()
+    client.ib.wrapper.pnl(102, 1, 2, 3)
+    result, received = await task
+    assert result.modelCode == '' and result.dailyPnL == 1 and received is not None
+
+
+@pytest.mark.asyncio
+async def test_subscription_limit_allows_reuse_but_blocks_new_subscription(monkeypatch):
+    client = broker(monkeypatch)
+    client._settings.pnl_max_active_subscriptions = 1
+    client.ib.reqPnL('DU123', '')
+    with pytest.raises(TradingValidationError, match='limit reached'):
+        await client.symbol_pnl_single(account='DU123', model_code='', con_id=42)
+    result, timestamp = await client.account_pnl(account='DU123')
+    assert result is None and timestamp is None
+
+
+@pytest.mark.asyncio
+async def test_cancel_subscription_matches_exact_model_and_is_idempotent(monkeypatch):
+    client = broker(monkeypatch)
+    ids = iter([101, 102])
+    monkeypatch.setattr(client.ib.client, 'getReqId', lambda: next(ids))
+    cancelled = []
+    monkeypatch.setattr(client.ib.client, 'cancelPnL', lambda req_id: cancelled.append(req_id))
+    client.ib.reqPnL('DU123', 'MODEL_A')
+    client.ib.reqPnL('DU123', '')
+    assert await client.cancel_pnl_subscription(account='DU123', model_code='', con_id=None)
+    assert cancelled == [102] and client.ib.pnl('DU123')[0].modelCode == 'MODEL_A'
+    assert not await client.cancel_pnl_subscription(account='DU123', model_code='', con_id=None)
+    assert cancelled == [102]
+
+
+@pytest.mark.asyncio
+async def test_cancel_single_subscription_preserves_other_contracts(monkeypatch):
+    client = broker(monkeypatch)
+    ids = iter([101, 102])
+    monkeypatch.setattr(client.ib.client, 'getReqId', lambda: next(ids))
+    cancelled = []
+    monkeypatch.setattr(client.ib.client, 'cancelPnLSingle', lambda req_id: cancelled.append(req_id))
+    client.ib.reqPnLSingle('DU123', '', 42)
+    client.ib.reqPnLSingle('DU123', '', 43)
+    assert await client.cancel_pnl_subscription(account='DU123', model_code='', con_id=42)
+    assert cancelled == [101] and [p.conId for p in client.ib.pnlSingle('DU123')] == [43]
+
+
+@pytest.mark.asyncio
+async def test_cancel_rejects_foreign_account_before_touching_subscription():
+    from app.models.trading import CancelPnLSubscriptionRequest
+    service = TradingService(Settings(env='test'))
+    async def accounts(): return ['DU123']
+    async def cancel(**kwargs): raise AssertionError('must not cancel')
+    service._client = SimpleNamespace(managed_accounts=accounts, cancel_pnl_subscription=cancel,
+                                      _session_generation=1, is_connected=lambda: True)
+    with pytest.raises(TradingValidationError, match='managed broker account'):
+        await service.cancel_pnl_subscription(CancelPnLSubscriptionRequest(account='DU999'))

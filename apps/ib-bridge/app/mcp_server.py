@@ -34,6 +34,8 @@ from app.models.trading import (
     CashSizingRequest,
     CashSizingResponse,
     CancelAllOrdersResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
@@ -556,6 +558,16 @@ async def pnl_subscriptions() -> PnLSubscriptionsResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_pnl_subscriptions()
+
+
+@mcp.tool(name='trading_cancel_pnl_subscription', title='Release P&L Subscription',
+          description='Request release of a matching P&L subscription on this connection; this does not cancel orders.',
+          annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False), structured_output=True,
+          meta={'category': 'portfolio', 'risk_tier': 'low', 'side_effects': 'cancels_pnl_subscription'})
+async def cancel_pnl_subscription(request: CancelPnLSubscriptionRequest) -> CancelPnLSubscriptionResponse:
+    require_mcp_scopes(PREVIEW_SCOPE)
+    async with current_trading_service() as service:
+        return await service.cancel_pnl_subscription(request)
 
 
 @mcp.tool(

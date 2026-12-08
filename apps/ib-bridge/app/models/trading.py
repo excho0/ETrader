@@ -535,6 +535,19 @@ class PnLSubscriptionsResponse(BaseModel):
     subscriptions: list[PnLSubscriptionItem]
 
 
+class CancelPnLSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    account: str = Field(min_length=1, max_length=128)
+    model_code: str = Field(default='', max_length=128)
+    con_id: int | None = Field(default=None, gt=0)
+
+
+class CancelPnLSubscriptionResponse(BaseModel):
+    cancellation_requested: bool
+    notice: str = ("Only the matching subscription on this connection is affected. "
+                   "Broker-side cancellation acknowledgement is not established.")
+
+
 class ConnectivityProbeResponse(BaseModel):
     host: str
     port: int
