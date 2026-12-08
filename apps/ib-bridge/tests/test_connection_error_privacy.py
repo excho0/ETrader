@@ -74,7 +74,8 @@ async def test_readiness_log_does_not_include_broker_error(caplog):
     service = TradingService(Settings(env='test'))
     async def accounts(): raise RuntimeError(SECRET)
     service._client = SimpleNamespace(is_connected=lambda: True, managed_accounts=accounts,
-        connected_mode='paper', connected_host='127.0.0.1', connected_port=7497)
+        _session_generation=1, connected_mode='paper', connected_host='127.0.0.1', connected_port=7497,
+        connection_candidates=lambda: [{'host': '127.0.0.1', 'port': 7497}])
     await service.readiness()
     assert SECRET not in caplog.text
     assert 'Connection or broker operation failed' in caplog.text
