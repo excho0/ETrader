@@ -110,23 +110,17 @@ MCP_HTTP_ISSUER_URL=http://localhost:8040
 MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 ```
 
-## Live Safety
+## Execution safety
 
-Live order creation is blocked by default even if the bridge is connected to a live broker session.
+New Paper and LIVE orders, including reductions and OCA exits, are blocked until
+independent verification of broker account-value freshness and account-wide FX
+exposure is implemented and reviewed. Configuration flags alone cannot enable
+submission. Where the existing configuration permits retries, recorded
+idempotent responses remain available. Cancellation remains available; use the broker interface for position
+management while new submissions are blocked.
 
-To permit new live orders, all of the following should be true:
-
-- `IB_TARGET_MODE=live` or the bridge actually resolves to `connected_mode=live`
-- `IB_READ_ONLY=false`
-- `ALLOW_LIVE_ORDERS=true`
-- the execute token is used
-- approval and preview flows pass
-- approval mandates, if used, are scoped narrowly and reviewed before approval
-
-Operational rule:
-
-- `cancel`, `flatten`, and `close-position` remain the preferred emergency actions
-- do not enable `ALLOW_LIVE_ORDERS` until you have completed a paper smoke pass and a live runbook review
+This repository change does not update a running deployment. Check the deployed
+version and settings before relying on any of these safeguards.
 
 ## Authentication
 
