@@ -1,3 +1,4 @@
+from app.services.products.capabilities import contract_capabilities
 import asyncio
 from contextlib import asynccontextmanager
 import ipaddress
@@ -85,6 +86,7 @@ from app.models.trading import (
     QualifiedStockContractResponse,
     ReducePositionRequest,
     BrokerReconciliationResponse,
+    ContractCapabilitiesResponse,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
     SymbolExposureResponse,
@@ -215,6 +217,14 @@ async def contract_pnl(query: GenericContractPnLRequest) -> GenericContractPnLRe
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_generic_contract_pnl(query)
+
+
+@mcp.tool(name="trading_contract_capabilities", title="Read contract capability matrix",
+          description="Describe software paths, not broker entitlement or permission to trade.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False), structured_output=True)
+async def generic_contract_capabilities() -> ContractCapabilitiesResponse:
+    require_mcp_scopes(READ_SCOPE)
+    return contract_capabilities()
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
