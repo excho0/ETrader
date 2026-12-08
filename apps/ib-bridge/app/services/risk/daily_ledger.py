@@ -366,7 +366,7 @@ class DailyExposureLedger:
                 "observed_not_recorded_sample": missing[:50], "conflicting_sample": conflicting[:50],
                 "samples_truncated": len(missing) > 50 or len(conflicting) > 50,
                 "compared_at": datetime.now(UTC).isoformat(), "history_complete": False, "reconciled": False,
-                "authorizes_live_execution": False,
+                "authorizes_execution": False, "authorizes_live_execution": False,
                 "notice": "Broker visibility and history may be incomplete; local records not seen can be outside the broker's window. "
                           "A zero difference is not reconciliation, order status, or permission to trade."}
 
@@ -392,4 +392,4 @@ class DailyExposureLedger:
             reserved, filled = self._totals(db, account, day)
             return {"account": account, "broker_mode": self._broker_mode, "currency": currency, "trading_day": day,
                     "reserved_micros": reserved, "filled_micros": filled,
-                    "reconciled": False, "authorizes_live_execution": False}
+                    "reconciled": False, "authorizes_execution": False, "authorizes_live_execution": False}

@@ -21,7 +21,7 @@ def test_partial_fills_are_conservative_and_survive_restart(ledger):
     snapshot = DailyExposureLedger(ledger.path, broker_mode='paper').snapshot("DU1", now)
     assert snapshot["reserved_micros"] == 100_000_000
     assert snapshot["filled_micros"] == 40_000_000
-    assert snapshot["reconciled"] is False and snapshot["authorizes_live_execution"] is False
+    assert snapshot["reconciled"] is False and snapshot["authorizes_execution"] is False and snapshot["authorizes_live_execution"] is False
     with pytest.raises(LedgerError):
         ledger.reserve("DU1", "request-2", "61", "200", now)
     ledger.confirm_terminal("DU1", "request-1", "cancelled", now)
