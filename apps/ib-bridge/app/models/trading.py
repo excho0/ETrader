@@ -462,6 +462,19 @@ class SymbolPnLResponse(InstrumentTypeAwareModel):
     notice: str = "A recent callback is not proof of complete or continuously current position data."
 
 
+class CancelPnLSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    account: str = Field(min_length=1, max_length=128)
+    model_code: str = Field(default='', max_length=128)
+    con_id: int | None = Field(default=None, strict=True, gt=0, lt=2147483647)
+
+
+class CancelPnLSubscriptionResponse(BaseModel):
+    cancellation_requested: bool
+    notice: str = ("Only the matching subscription on this connection is affected. "
+                   "Broker-side cancellation acknowledgement is not established; no orders are canceled.")
+
+
 class PnLSubscriptionItem(BaseModel):
     kind: str
     account: str

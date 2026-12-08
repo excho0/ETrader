@@ -181,6 +181,8 @@ IBKR may omit fields or require entitlements; discovery does not validate order
 eligibility, pricing, contract risk or execution. See the [IBKR contract details
 reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
 
+`GET /api/v1/trading/pnl/subscriptions` lists this connection’s local P&L subscriptions. `POST /api/v1/trading/pnl/subscriptions/cancel` and MCP `trading_cancel_pnl_subscription` request release of an exact account/model/contract subscription with preview scope. Broker-side acknowledgement is not established; this does not cancel orders. New P&L observations have a configurable local subscription ceiling (`PNL_MAX_ACTIVE_SUBSCRIPTIONS`, default 50).
+
 Account and symbol P&L tools wait for a new callback from a validated managed account. They return unavailable values on timeout, close temporary subscriptions they created, and report local receipt time rather than asserting broker-data freshness. Existing subscriptions are not canceled.
 
 `POST /api/v1/trading/contracts/pnl` and MCP `trading_contract_pnl` observe a new position P&L callback for a uniquely resolved, non-combination contract and managed account. A temporary subscription is closed after the observation; existing subscriptions are left intact. If no callback arrives, values remain unavailable. Receipt time is local and does not establish broker-value freshness or P&L currency.
