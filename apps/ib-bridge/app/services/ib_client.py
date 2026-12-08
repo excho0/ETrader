@@ -307,14 +307,17 @@ class IBGatewayClient:
         if getattr(order, "ocaGroup", ""):
             from app.services.oca_safety import require_verified_oca_controls
             require_verified_oca_controls()
-        if self._paper_order_binding() != binding:
+        broker = self._ib
+        if self._paper_order_binding() != binding or self._ib is not broker:
             raise TradingValidationError("Broker session changed during order preparation")
         if order.account and order.account != binding[1]:
             raise TradingValidationError("Order account does not match the verified broker session")
         if require_account_observation:
             from app.services.risk.account_observation_deadline import require_recent_account_observation
             require_recent_account_observation(account_observed_at, self._settings.risk_account_observation_max_age_seconds)
-        if order.orderType == "MKT":
+        def require_recent_quote():
+            if order.orderType != "MKT":
+                return
             if market_quote_times is None or len(market_quote_times) != 2:
                 raise PreSendQuoteRejected("Market order is missing quote receipt times at submission")
             now = datetime.now(UTC)
@@ -324,6 +327,7 @@ class IBGatewayClient:
                 age = (now - stamp.astimezone(UTC)).total_seconds()
                 if age < 0 or age > self._settings.risk_quote_max_age_seconds:
                     raise PreSendQuoteRejected("Market order quote expired before submission")
+        require_recent_quote()
         order.account = binding[1]
         if order_reference is not None:
             order.orderRef = order_reference
@@ -332,8 +336,11 @@ class IBGatewayClient:
         # Persisting the guard can block on SQLite. Recheck after it, before entering placeOrder.
         if require_account_observation:
             require_recent_account_observation(account_observed_at, self._settings.risk_account_observation_max_age_seconds)
+        require_recent_quote()
+        if self._ib is not broker or self._paper_order_binding() != binding or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during order preparation")
         try:
-            return self._ib.placeOrder(contract, order)
+            return broker.placeOrder(contract, order)
         except (PreSendQuoteRejected, PreSendAccountObservationRejected) as exc:
             # Once placeOrder is entered, even an unexpectedly typed exception
             # cannot prove that the broker did not receive the order.
