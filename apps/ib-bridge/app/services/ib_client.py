@@ -40,6 +40,8 @@ class IBGatewayClient:
         self._connected_port: int | None = None
         self._connect_task: asyncio.Task[None] | None = None
         self._session_generation = 0
+        self._observation_poisoned_generation: int | None = None
+        self._observation_lock = asyncio.Lock()
 
     @property
     def ib(self) -> IB:
