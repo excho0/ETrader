@@ -64,3 +64,30 @@ def test_discovery_rejects_unbounded_derivative_search():
         ContractDiscoveryRequest(sec_type="OPT", symbol="SPY")
     with pytest.raises(ValidationError):
         ContractDiscoveryRequest()
+
+
+@pytest.mark.parametrize('sec_type', ['IOPT', 'iopt'])
+@pytest.mark.parametrize('extra', [
+    {'expiry': '20271217'},
+    {'sec_id_type': 'ISIN', 'sec_id': 'DE000EXAMPLE'},
+    {'expiry': '20271217', 'sec_id_type': 'ISIN', 'sec_id': 'DE000EXAMPLE'},
+])
+def test_iopt_rejects_broad_lookups_even_with_expiry_or_security_id(sec_type, extra):
+    with pytest.raises(ValidationError, match='IOPT discovery requires'):
+        ContractDiscoveryRequest(sec_type=sec_type, symbol='XYZ', exchange='SMART', **extra)
+
+
+@pytest.mark.parametrize('identity', [
+    {'con_id': 123}, {'local_symbol': 'ABC123', 'sec_type': 'IOPT'},
+    {'local_symbol': 'ABC123', 'sec_type': 'iopt', 'sec_id_type': 'ISIN', 'sec_id': 'DE000EXAMPLE'},
+])
+def test_iopt_accepts_contract_or_local_symbol(identity):
+    query = ContractDiscoveryRequest(**identity)
+    assert query.con_id == 123 or query.local_symbol == 'ABC123'
+
+
+def test_other_derivative_discovery_still_accepts_expiry_and_notice_explains_limit():
+    from app.models.trading import ContractDiscoveryResponse
+    assert ContractDiscoveryRequest(sec_type='OPT', symbol='SPY', expiry='20271217').expiry == '20271217'
+    response = ContractDiscoveryResponse(results=[], returned_count=0, total_matches=0, truncated=False)
+    assert 'does not limit the upstream broker response' in response.notice

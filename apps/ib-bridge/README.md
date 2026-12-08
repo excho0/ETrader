@@ -294,11 +294,13 @@ HTTP routes are versioned under `/api/v1`.
 send an identifying contract description to IBKR's contract-details API. They
 return broker identifiers and product metadata, including derivative expiry,
 strike, multiplier, trading hours and combo legs when provided by IBKR. Use
-specific identifiers to avoid large ambiguous searches. Results depend on the
+specific identifiers to avoid large ambiguous searches. IOPT warrants and
+structured products require a `con_id` or `local_symbol`. Results depend on the
 broker, account and entitlements; truncation limits the response, not the amount
 of data requested from IBKR. Discovery is read-only and does **not** indicate
 that a contract is supported by ETrader's quote, history, risk or execution
-paths. Those paths currently support stocks and forex only. In particular, the
+paths. Generic read paths cover additional types with documented limitations;
+execution paths are restricted to stocks and forex and remain safety-blocked. In particular, the
 broker's shared combo contract ID is not a unique identity for a combination.
 Additional broker-supplied fields include security identifiers, underlying and
 expiration metadata, price magnifiers, optional delta-neutral components and
