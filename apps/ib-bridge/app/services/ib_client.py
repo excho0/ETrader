@@ -14,6 +14,7 @@ from app.models.trading import ComboHistoryRequest, ComboQuoteRequest, ContractD
 from app.services.products.quote_values import generic_quote_values
 from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
+from app.services.startup_sync_guard import guard_startup_sync
 
 
 class QuoteResult(TypedDict):
@@ -78,6 +79,8 @@ class IBGatewayClient:
         self._account_multi_observer = None
         self._market_rule_observer = None
         self._option_chain_observer = None
+        self._disconnect_complete = asyncio.Event()
+        self._disconnect_complete.set()
 
     @property
     def ib(self) -> IB:
@@ -88,7 +91,9 @@ class IBGatewayClient:
         return self._logger
 
     def is_connected(self) -> bool:
-        return self._ib.isConnected()
+        task = self._connect_task
+        return (self._disconnect_complete.is_set() and self._ib.isConnected()
+                and (task is None or (task.done() and self._connected_mode is not None)))
 
     @property
     def connected_mode(self) -> Literal["paper", "live"] | None:
@@ -175,6 +180,7 @@ class IBGatewayClient:
         candidates = self.connection_candidates()
         primary_mode = candidates[0]["mode"] if candidates else None
         for candidate in candidates:
+            broker = self._ib
             try:
                 await self.probe_socket(
                     host=candidate["host"],
@@ -188,16 +194,19 @@ class IBGatewayClient:
                     candidate["port"],
                     self._settings.ib_client_id,
                 )
-                await self._ib.connectAsync(
-                    candidate["host"],
-                    candidate["port"],
-                    clientId=self._settings.ib_client_id,
-                    timeout=self._settings.ib_connect_timeout_seconds,
-                    readonly=self._settings.ib_read_only,
-                    # A timed-out initial position/order/account request must
-                    # not be reported as a successfully synchronized session.
-                    raiseSyncErrors=True,
-                )
+                if self._ib is not broker:
+                    raise ConnectionError('Broker object changed during startup')
+                with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
+                    await broker.connectAsync(
+                        candidate["host"],
+                        candidate["port"],
+                        clientId=self._settings.ib_client_id,
+                        timeout=self._settings.ib_connect_timeout_seconds,
+                        readonly=self._settings.ib_read_only,
+                        raiseSyncErrors=True,
+                    )
+                    if self._ib is not broker:
+                        raise ConnectionError('Broker object changed during startup')
                 self._connected_host = candidate["host"]
                 self._connected_mode = candidate["mode"]
                 self._connected_port = candidate["port"]
@@ -220,7 +229,7 @@ class IBGatewayClient:
                 )
                 errors.append(detail)
                 try:
-                    self._ib.disconnect()
+                    broker.disconnect()
                 except Exception:
                     pass
                 # In auto mode, a timeout on the primary candidate usually
@@ -238,16 +247,18 @@ class IBGatewayClient:
         raise ConnectionError(" ; ".join(errors))
 
     async def connect(self) -> None:
-        if self._ib.isConnected():
-            return
-
-        async with self._lock:
-            if self._ib.isConnected():
-                return
-            connect_task = self._connect_task
-            if connect_task is None:
-                connect_task = asyncio.create_task(self._connect_once())
-                self._connect_task = connect_task
+        while True:
+            await self._disconnect_complete.wait()
+            async with self._lock:
+                if not self._disconnect_complete.is_set():
+                    continue
+                connect_task = self._connect_task
+                if connect_task is None:
+                    if self._ib.isConnected():
+                        return
+                    connect_task = asyncio.create_task(self._connect_once())
+                    self._connect_task = connect_task
+                break
 
         try:
             await asyncio.shield(connect_task)
@@ -257,26 +268,38 @@ class IBGatewayClient:
                     self._connect_task = None
 
     async def disconnect(self) -> None:
-        async with self._lock:
-            connect_task = self._connect_task
-            self._connect_task = None
-        if connect_task is not None and not connect_task.done():
-            connect_task.cancel()
-            try:
-                await connect_task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                pass
-        async with self._lock:
-            if self._ib.isConnected():
-                self._ib.disconnect()
-            self._connected_host = None
-            self._connected_mode = None
-            self._connected_port = None
+        while True:
+            await self._disconnect_complete.wait()
+            async with self._lock:
+                if not self._disconnect_complete.is_set():
+                    continue
+                self._disconnect_complete.clear()
+                connect_task = self._connect_task
+                break
+        try:
+            if connect_task is not None and not connect_task.done():
+                connect_task.cancel()
+                try:
+                    await connect_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+        finally:
+            async with self._lock:
+                try:
+                    if self._ib.isConnected():
+                        self._ib.disconnect()
+                finally:
+                    if self._connect_task is connect_task:
+                        self._connect_task = None
+                    self._connected_host = None
+                    self._connected_mode = None
+                    self._connected_port = None
+                    self._disconnect_complete.set()
 
     async def ensure_connected(self) -> None:
-        if not self._ib.isConnected():
+        if self._connect_task is not None or not self._ib.isConnected():
             await self.connect()
 
     async def managed_accounts(self) -> list[str]:
