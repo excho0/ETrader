@@ -5,6 +5,33 @@ Milestones are ordered by dependency; dates are deliberately unset until the
 work and broker-backed validation are scoped. See the live [milestones](https://github.com/excho0/ETrader/milestones)
 and [issues](https://github.com/excho0/ETrader/issues) for current status.
 
+## Readiness snapshot — 2026-12-08
+
+This is a dated snapshot; the linked issues and milestones are the live source
+of progress. **The running deployment is not ready for production or LIVE.**
+Merged code and published container images do not change the running service.
+
+| Milestone | Delivered in `dev` | Remaining exit blockers |
+| --- | --- | --- |
+| 01 — Secure foundation | Protected default `dev`, CI, image publishing, issue/PR triage, scoped-token, log redaction and conservative Paper preflight checks. | Secure and migrate the running bridge and broker endpoints, coordinate client credentials, and verify a fresh protected off-host backup and rollback ([#12](https://github.com/excho0/ETrader/issues/12)); secure existing sensitive log records and retention ([#35](https://github.com/excho0/ETrader/issues/35)). |
+| 02 — Verified execution risk | Account-scoped risk observations, conservative pending-order handling, request isolation and an execution block for unverified account inputs. | Establish independently usable broker-value freshness and account-wide FX valuation ([#314](https://github.com/excho0/ETrader/issues/314), [#311](https://github.com/excho0/ETrader/issues/311)); complete durable exposure, reconciliation and failure testing ([#8](https://github.com/excho0/ETrader/issues/8)). |
+| 03 — Broker contract coverage | Read-only contract discovery, generic quotes/history, option chains and venue-aligned market-rule observations. | Validate each advertised product, venue, entitlement and operation; expand product-specific risk and remaining session protections ([#18](https://github.com/excho0/ETrader/issues/18), [#177](https://github.com/excho0/ETrader/issues/177)). Discovery does not imply order support. |
+| 04 — Live readiness | LIVE submissions are blocked in the current `dev` safeguards. | Finish prior exits, independently review the controls, verify the live account in read-only mode, and rehearse Paper recovery before considering real orders ([#9](https://github.com/excho0/ETrader/issues/9), [#15](https://github.com/excho0/ETrader/issues/15)). |
+
+The running bridge's recent journal contained account-related portfolio and
+position records. Its local data directory and existing SQLite files have been
+restricted without restarting the service; existing journal entries and other
+handlers remain to be secured. A fresh encrypted local backup was restored and
+checked, but the separately captured databases are not cross-database atomic,
+and an off-host backup and independent key recovery remain outstanding.
+
+Automatic deletion of merged source branches is **disabled**: an observed GitHub
+retargeting behavior and the race between a dependency check and deletion can
+break stacked pull requests. Safe cleanup remains tracked in
+[#377](https://github.com/excho0/ETrader/issues/377). The combined integration
+view [#281](https://github.com/excho0/ETrader/pull/281) is a draft with overlapping
+work; reconcile the stack before merging it or its component PRs.
+
 ## 01 — Secure foundation
 
 Secure the running bridge, broker API and desktop access; require authentication
@@ -54,3 +81,13 @@ read-only live connectivity, and rehearse operational response. See
 **Exit:** the earlier milestones' relevant blockers are resolved and reviewed;
 the operator independently verifies the live account and performs the
 read-only and paper checks. Enabling real orders is a separate deliberate step.
+
+## Implementation status (snapshot: 2026-12-08)
+
+PR state and stack bases change frequently; use the live [open PR list](https://github.com/excho0/ETrader/pulls) as the source of truth. A PR merged into an intermediate stack branch has not necessarily reached `dev`, and source merged to `dev` is not proof that the running deployment has changed.
+
+- **Foundation landed on `dev`:** [security and CI #210](https://github.com/excho0/ETrader/pull/210), [deployment defaults #211](https://github.com/excho0/ETrader/pull/211), and [public health hardening #238](https://github.com/excho0/ETrader/pull/238). The running bridge and broker host still need operational validation under [#12](https://github.com/excho0/ETrader/issues/12).
+- **Security follow-up in review:** [authentication consistency #239](https://github.com/excho0/ETrader/pull/239) and [log privacy #240](https://github.com/excho0/ETrader/pull/240).
+- **Paper risk and reconciliation in review:** the stacked chain from [core risk #214](https://github.com/excho0/ETrader/pull/214) through [reconciliation reporting #222](https://github.com/excho0/ETrader/pull/222). Daily exposure, independent broker reconciliation, and external-client activity remain open under [#8](https://github.com/excho0/ETrader/issues/8) and [#103](https://github.com/excho0/ETrader/issues/103).
+- **Contract observations in review:** the stacked chain from [contract discovery #225](https://github.com/excho0/ETrader/pull/225) through [contract P&L #242](https://github.com/excho0/ETrader/pull/242). Current broker-backed checks cover selected Paper cases only; they do not prove support or entitlements for every product or authorize derivative execution.
+- **LIVE:** [operations and readiness #9](https://github.com/excho0/ETrader/issues/9) and [running deployment #12](https://github.com/excho0/ETrader/issues/12) remain open. Live order submission is not ready.

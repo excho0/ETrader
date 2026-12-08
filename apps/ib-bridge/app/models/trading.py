@@ -1,4 +1,8 @@
-from pydantic import BaseModel, Field, field_validator, model_validator
+from decimal import Decimal
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.instrument_types import InstrumentType, ensure_supported_instrument_type
 
@@ -32,6 +36,486 @@ class InstrumentContractSpec(InstrumentTypeAwareModel):
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
+
+
+class ContractComboLeg(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    ratio: int = Field(gt=0)
+    action: str = Field(pattern=r"^(BUY|SELL)$")
+    exchange: str = Field(min_length=1, max_length=64)
+    open_close: int = Field(default=0, ge=0, le=3)
+    short_sale_slot: int = Field(default=0, ge=0, le=2)
+    designated_location: str = Field(default="", max_length=128)
+    exempt_code: int = -1
+
+
+class DeltaNeutralFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    delta: float = Field(allow_inf_nan=False)
+    price: float = Field(allow_inf_nan=False)
+
+
+class SecurityIdentifier(BaseModel):
+    type: str
+    value: str
+
+
+class BondContractDetails(BaseModel):
+    cusip: str | None = None
+    ratings: str | None = None
+    description_appendix: str | None = None
+    bond_type: str | None = None
+    coupon_type: str | None = None
+    coupon: float | None = None
+    maturity: str | None = None
+    issue_date: str | None = None
+    callable_reported: bool | None = None
+    putable_reported: bool | None = None
+    convertible_reported: bool | None = None
+    next_option_date: str | None = None
+    next_option_type: str | None = None
+    next_option_partial_reported: bool | None = None
+    notes: str | None = None
+    notice: str = ("IBKR may omit these fields. False/default flags and zero coupon are reported as unknown, "
+                   "not proof of absence; availability depends on broker data and entitlements.")
+
+
+class ContractDiscoveryRequest(BaseModel):
+    """Broker contract lookup; discovery does not grant trading support."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    sec_type: str = Field(default="", max_length=24, pattern=r"^[A-Za-z+]*$")
+    con_id: int = Field(default=0, strict=True, ge=0, lt=2147483647)
+    symbol: str = Field(default="", max_length=64)
+    exchange: str = Field(default="", max_length=64)
+    currency: str = Field(default="", max_length=12)
+    primary_exchange: str = Field(default="", max_length=64)
+    local_symbol: str = Field(default="", max_length=128)
+    trading_class: str = Field(default="", max_length=64)
+    expiry: str = Field(default="", max_length=8, pattern=r"^([0-9]{6}|[0-9]{8})?$")
+    strike: float = Field(default=0, allow_inf_nan=False)
+    right: str = Field(default="", max_length=4)
+    multiplier: str = Field(default="", max_length=24)
+    sec_id_type: str = Field(default="", max_length=16)
+    sec_id: str = Field(default="", max_length=64)
+    description: str = Field(default="", max_length=256)
+    issuer_id: str = Field(default="", max_length=64)
+    include_expired: bool = False
+    combo_legs: list[ContractComboLeg] = Field(default_factory=list, max_length=100)
+    delta_neutral: DeltaNeutralFields | None = None
+    limit: int = Field(default=25, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def require_specific_identity(self):
+        if bool(self.sec_id_type) != bool(self.sec_id):
+            raise ValueError("sec_id_type and sec_id must be supplied together")
+        if not (self.con_id or (self.sec_id_type and self.sec_id) or
+                (self.sec_type and (self.symbol or self.local_symbol)) or
+                (self.sec_type.upper() == "BAG" and self.combo_legs and self.exchange)):
+            raise ValueError("Provide con_id, a security identifier, or sec_type with symbol/local_symbol")
+        # Result limits are applied after the broker responds, so prevent broad IOPT requests.
+        if self.sec_type.upper() == "IOPT" and not (self.con_id or self.local_symbol):
+            raise ValueError("IOPT discovery requires con_id or local_symbol")
+        if (self.sec_type.upper() in {"OPT", "FOP", "WAR", "IOPT"} and not
+                (self.con_id or self.local_symbol or self.expiry or self.sec_id)):
+            raise ValueError("Derivative discovery requires expiry, con_id, local_symbol or security identifier")
+        if self.combo_legs and self.sec_type.upper() != "BAG":
+            raise ValueError("Combo legs require sec_type BAG")
+        if self.delta_neutral is not None and self.sec_type.upper() != "BAG":
+            raise ValueError("Delta-neutral fields require sec_type BAG")
+        return self
+
+
+class DiscoveredContract(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    exchange: str
+    primary_exchange: str
+    currency: str
+    local_symbol: str
+    trading_class: str
+    expiry: str
+    strike: float
+    right: str
+    multiplier: str
+    sec_id_type: str = ""
+    sec_id: str = ""
+    description: str = ""
+    issuer_id: str = ""
+    combo_legs_description: str = ""
+    delta_neutral: DeltaNeutralFields | None = None
+    combo_legs: list[ContractComboLeg] = Field(default_factory=list)
+    long_name: str
+    min_tick: float | None
+    min_size: float | None
+    size_increment: float | None
+    order_types: str
+    valid_exchanges: str
+    market_rule_ids: str
+    time_zone: str
+    trading_hours: str
+    liquid_hours: str
+    underlying_con_id: int
+    underlying_symbol: str = ""
+    underlying_sec_type: str = ""
+    contract_month: str = ""
+    real_expiration_date: str = ""
+    last_trade_time: str = ""
+    market_name: str = ""
+    stock_type: str = ""
+    price_magnifier: int | None = None
+    suggested_size_increment: float | None = None
+    economic_value_rule: str = ""
+    economic_value_multiplier: float | None = None
+    security_identifiers: list[SecurityIdentifier] = Field(default_factory=list)
+    bond: BondContractDetails | None = None
+    metadata_warnings: list[str] = Field(default_factory=list)
+
+
+class ContractDiscoveryResponse(BaseModel):
+    results: list[DiscoveredContract]
+    returned_count: int
+    total_matches: int
+    truncated: bool
+    notice: str = ("Discovery only; returned contracts are not necessarily supported for trading or market data. "
+                   "The result limit does not limit the upstream broker response.")
+
+
+class PriceIncrementItem(BaseModel):
+    low_edge: float
+    increment: float
+
+
+class MarketRuleResponse(BaseModel):
+    market_rule_id: int
+    available: bool
+    increments: list[PriceIncrementItem]
+    observed_at: datetime
+    from_cache: bool
+    notice: str = ("Rules may change and may be cached for this session; this observation "
+                   "does not validate or authorize an order.")
+
+
+class ContractVenueMarketRuleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    exchange: str = Field(min_length=1, max_length=64)
+    reference_price: Decimal | None = Field(default=None, allow_inf_nan=False,
+                                             gt=Decimal("-1e100"), lt=Decimal("1e100"))
+
+    @field_validator("reference_price", mode="before")
+    @classmethod
+    def reject_boolean_price(cls, value):
+        if isinstance(value, bool) or (isinstance(value, str) and len(value) > 128):
+            raise ValueError("Reference price must be a bounded finite number")
+        return value
+
+    @field_validator("exchange")
+    @classmethod
+    def validate_exchange(cls, value: str) -> str:
+        if not value.isascii() or not value.isprintable() or any(char.isspace() for char in value):
+            raise ValueError("Exchange must be an explicit printable ASCII venue without whitespace")
+        return value.upper()
+
+
+class ContractVenueMarketRuleResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    market_rule_id: int | None = None
+    status: Literal["available", "venue_unavailable", "rule_unavailable", "bands_unavailable"]
+    increments: list[PriceIncrementItem] = Field(default_factory=list)
+    reference_price: Decimal | None = None
+    band_selection: Literal["not_requested", "selected", "below_first_band", "unavailable"] = "not_requested"
+    selected_band: PriceIncrementItem | None = None
+    observed_at: datetime | None = None
+    from_cache: bool | None = None
+    authorizes_execution: Literal[False] = False
+    notice: str = ("Broker mapping and bands are informational, may be cached or change, and do not "
+                   "validate a price or authorize an order.")
+
+
+class MarketDepthVenue(BaseModel):
+    exchange: str
+    sec_type: str
+    listing_exchange: str
+    service_data_type: str
+    aggregation_group: int
+
+
+class MarketDepthVenuesResponse(BaseModel):
+    venues: list[MarketDepthVenue]
+    total_returned_by_broker: int
+    truncated: bool
+    notice: str = ("Broker venue catalogue only; it does not establish market-data entitlement, "
+                   "contract support, order-book completeness or trading permission. "
+                   "The response limit does not limit the upstream broker response.")
+
+
+class StockSymbolSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    pattern: str = Field(min_length=1, max_length=64)
+    limit: int = Field(default=16, ge=1, le=16)
+
+    @field_validator("pattern")
+    @classmethod
+    def printable_pattern(cls, value: str) -> str:
+        if not value.isprintable():
+            raise ValueError("Search pattern must contain printable characters")
+        return value
+
+
+class StockSymbolMatch(BaseModel):
+    con_id: int
+    symbol: str
+    sec_type: str
+    primary_exchange: str
+    currency: str
+    description: str
+    issuer_id: str
+    derivative_sec_types: list[str]
+
+
+class StockSymbolSearchResponse(BaseModel):
+    pattern: str
+    matches: list[StockSymbolMatch]
+    broker_returned_count: int
+    truncated_by_limit: bool
+    broker_may_have_more: bool
+    notice: str = ("IBKR matching-symbol search can return other security types and derivative types are hints; "
+                   "qualify individual contracts before requesting data. This is not a complete securities catalog.")
+
+
+class GenericContractQuoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    exchange: str = Field(min_length=1, max_length=64)
+
+
+class ComboQuoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    symbol: str = Field(min_length=1, max_length=128)
+    currency: str = Field(min_length=1, max_length=12)
+    exchange: str = Field(min_length=1, max_length=64)
+    legs: list[ContractComboLeg] = Field(min_length=2, max_length=8)
+
+
+class ComboQuoteResponse(BaseModel):
+    symbol: str
+    currency: str
+    exchange: str
+    legs: list[ContractComboLeg]
+    data_mode: str
+    bid: float | None = None
+    bid_size: float | None = None
+    ask: float | None = None
+    ask_size: float | None = None
+    quote_time: str | None = None
+    quote_available: bool
+    availability_note: str | None = None
+    notice: str = ("Broker-reported combination quote for the supplied legs; quote freshness, "
+                   "leg entitlements and execution or risk support are not established.")
+
+
+class OptionGreeks(BaseModel):
+    implied_volatility: float | None = None
+    delta: float | None = None
+    gamma: float | None = None
+    vega: float | None = None
+    theta: float | None = None
+    option_price: float | None = None
+    underlying_price: float | None = None
+    present_value_dividends: float | None = None
+
+
+class OptionModelSensitivity(BaseModel):
+    multiplier: float
+    model_delta: float
+    quote_currency: str
+    premium_change_per_underlying_unit_for_one_long_contract: float
+    notice: str = ("Model sensitivity only, per one long contract and one underlying price unit. "
+                   "Not maximum loss, margin, account-base exposure, assignment risk, or execution approval. "
+                   "Greek freshness is not established by the quote timestamp.")
+
+
+class GenericContractQuoteResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    data_mode: str
+    bid: float | None = None
+    ask: float | None = None
+    last: float | None = None
+    close: float | None = None
+    quote_time: str | None = None
+    model_greeks: OptionGreeks | None = None
+    bid_greeks: OptionGreeks | None = None
+    ask_greeks: OptionGreeks | None = None
+    last_greeks: OptionGreeks | None = None
+    model_sensitivity: OptionModelSensitivity | None = None
+    quote_available: bool
+    notice: str = ("May include delayed data or a prior close. Quote freshness, execution permission "
+                   "and product-specific risk support are not established.")
+
+
+class OptionChainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    underlying_con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    underlying_exchange: str = Field(min_length=1, max_length=64)
+    futures_options_exchange: str = Field(default="", max_length=64)
+    max_chains: int = Field(default=25, ge=1, le=100)
+    max_expirations: int = Field(default=100, ge=1, le=500)
+    max_strikes: int = Field(default=250, ge=1, le=1000)
+
+
+class OptionChainItem(BaseModel):
+    exchange: str
+    underlying_con_id: int
+    trading_class: str
+    multiplier: str
+    expirations: list[str]
+    strikes: list[float]
+    total_expirations: int
+    total_strikes: int
+    truncated: bool
+
+
+class OptionChainsResponse(BaseModel):
+    underlying_con_id: int
+    underlying_symbol: str
+    underlying_sec_type: str
+    chains: list[OptionChainItem]
+    total_chains: int
+    truncated: bool
+    notice: str = "Expirations and strikes are broker-provided sets, not a guarantee that every combination exists or is tradable. Limits do not cap the upstream broker response."
+
+
+class GenericPortfolioItem(BaseModel):
+    account: str
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    local_symbol: str
+    trading_class: str
+    expiry: str
+    strike: float
+    right: str
+    multiplier: str
+    combo_legs: list[ContractComboLeg] = Field(default_factory=list)
+    position: float
+    market_price: float | None
+    market_value: float | None
+    average_cost: float | None
+    unrealized_pnl: float | None
+    realized_pnl: float | None
+
+
+class GenericPortfolioResponse(BaseModel):
+    account: str
+    items: list[GenericPortfolioItem]
+    reconciliation_complete: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    notice: str = "Broker portfolio cache only; completeness, valuation freshness and product trading support are not established."
+
+
+class GenericOpenOrderItem(BaseModel):
+    account: str | None
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    local_symbol: str
+    trading_class: str
+    expiry: str
+    strike: float
+    right: str
+    multiplier: str
+    combo_legs: list[ContractComboLeg] = Field(default_factory=list)
+    order_id: int
+    perm_id: int
+    client_id: int
+    action: str
+    order_type: str
+    status: str
+    total_quantity: float
+    filled_quantity: float | None
+    remaining_quantity: float | None
+    limit_price: float | None
+    stop_price: float | None
+    time_in_force: str
+    parent_id: int
+    oca_group: str
+
+
+class GenericOpenOrdersResponse(BaseModel):
+    account: str
+    orders: list[GenericOpenOrderItem]
+    warnings: list[str] = Field(default_factory=list)
+    notice: str = "Only open orders visible to this broker session are reported; other sessions may have additional orders."
+
+
+class GenericContractPnLRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    exchange: str = Field(min_length=1, max_length=64)
+    account: str | None = Field(default=None, min_length=1, max_length=128)
+    model_code: str = Field(default='', max_length=128)
+
+
+class GenericContractPnLResponse(BaseModel):
+    account: str
+    model_code: str
+    con_id: int
+    sec_type: str
+    symbol: str
+    exchange: str
+    contract_currency: str
+    position: float | None = None
+    value: float | None = None
+    value_currency: str | None = None
+    daily_pnl: float | None = None
+    unrealized_pnl: float | None = None
+    realized_pnl: float | None = None
+    observed_at: str | None = None
+    notice: str = ("Local receipt time is not broker data time; values, currencies, completeness and "
+                   "freshness are not independently verified. P&L is not product risk or trading approval.")
+
+
+class ContractCapability(BaseModel):
+    sec_type: str
+    description: str
+    discovery: Literal['conditional', 'unsupported'] = 'conditional'
+    generic_quote: Literal['conditional', 'unsupported'] = 'conditional'
+    generic_history: Literal['conditional', 'unsupported'] = 'conditional'
+    generic_position_pnl: Literal['conditional', 'unsupported'] = 'conditional'
+    portfolio_read: Literal['conditional', 'unsupported'] = 'conditional'
+    open_orders_read: Literal['conditional', 'unsupported'] = 'conditional'
+    explicit_combo_quote: Literal['conditional', 'unsupported'] = 'unsupported'
+    explicit_combo_history: Literal['conditional', 'unsupported'] = 'unsupported'
+    option_greeks: Literal['conditional', 'unsupported'] = 'unsupported'
+    risk_preview: Literal['estimate_only', 'conditional', 'unsupported'] = 'unsupported'
+    paper_margin_preview: Literal['conditional', 'unsupported'] = 'unsupported'
+    paper_order_adapter: Literal['conditional', 'unsupported'] = 'unsupported'
+    guarded_paper_execution: Literal['blocked', 'unsupported'] = 'unsupported'
+    paper_execution: Literal['blocked'] = 'blocked'
+    live_execution: Literal['blocked'] = 'blocked'
+    notes: list[str] = Field(default_factory=list)
+
+
+class ContractCapabilitiesResponse(BaseModel):
+    products: list[ContractCapability]
+    notice: str = ("Conditional describes a software path, not verified broker availability, entitlement, "
+                   "data completeness or trading permission. Unlisted security types are not guaranteed. "
+                   "The running deployment may differ from this build.")
 
 
 class SupportedInstrumentTypesResponse(BaseModel):
@@ -80,6 +564,8 @@ class AccountPnLResponse(BaseModel):
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
     source: str = "ib_pnl_subscription"
+    observed_at: str | None = None
+    notice: str = "A recent callback is not proof of complete or continuously current account data."
 
 
 class SymbolPnLResponse(InstrumentTypeAwareModel):
@@ -97,6 +583,21 @@ class SymbolPnLResponse(InstrumentTypeAwareModel):
     position: float | None = None
     value: float | None = None
     source: str = "ib_pnl_single_subscription"
+    observed_at: str | None = None
+    notice: str = "A recent callback is not proof of complete or continuously current position data."
+
+
+class CancelPnLSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    account: str = Field(min_length=1, max_length=128)
+    model_code: str = Field(default='', max_length=128)
+    con_id: int | None = Field(default=None, strict=True, gt=0, lt=2147483647)
+
+
+class CancelPnLSubscriptionResponse(BaseModel):
+    cancellation_requested: bool
+    notice: str = ("Only the matching subscription on this connection is affected. "
+                   "Broker-side cancellation acknowledgement is not established; no orders are canceled.")
 
 
 class PnLSubscriptionItem(BaseModel):
@@ -175,6 +676,60 @@ class HistoricalBarResponse(BaseModel):
     volume: float | None = None
     average: float | None = None
     bar_count: int | None = None
+
+
+class ComboHistoryRequest(ComboQuoteRequest):
+    timeframe: str = Field(default="1 day", min_length=1, max_length=32)
+    duration: str = Field(default="1 M", min_length=1, max_length=32)
+    what_to_show: str = Field(default="TRADES", min_length=1, max_length=32)
+    use_rth: bool = True
+    max_bars: int = Field(default=500, ge=1, le=5000)
+
+
+class ComboHistoryResponse(BaseModel):
+    symbol: str
+    currency: str
+    exchange: str
+    legs: list[ContractComboLeg]
+    timeframe: str
+    duration: str
+    what_to_show: str
+    use_rth: bool
+    total_bars: int
+    truncated: bool
+    bars: list[HistoricalBarResponse]
+    data_mode: str = "unknown"
+    notice: str = ("IBKR historical combo data is derived from leg data, not a separate traded combo history. "
+                   "Availability depends on contract, venue, entitlements and broker retention; response limits do not cap upstream data; not execution approval.")
+
+
+class GenericHistoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    contract: ContractDiscoveryRequest
+    timeframe: str = Field(default="1 day", min_length=1, max_length=32)
+    duration: str = Field(default="1 M", min_length=1, max_length=32)
+    what_to_show: str = Field(default="TRADES", min_length=1, max_length=32)
+    use_rth: bool = True
+    max_bars: int = Field(default=500, ge=1, le=5000)
+
+
+class GenericHistoryResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    timeframe: str
+    duration: str
+    what_to_show: str
+    use_rth: bool
+    total_bars: int
+    truncated: bool
+    bars: list[HistoricalBarResponse]
+    data_mode: str = "unknown"
+    notice: str = ("Data mode is unknown. The latest entries in broker-provided order are returned; "
+                   "chronological order, freshness, entitlement and trading permission are not established. "
+                   "The response limit does not limit the upstream broker response.")
 
 
 class HistoricalBarsResponse(InstrumentTypeAwareModel):
@@ -299,12 +854,28 @@ class LevelMapResponse(InstrumentTypeAwareModel):
     rolling_5d_high: float | None = None
     rolling_5d_low: float | None = None
     intraday_vwap: float | None = None
+    range_first_open: float | None = None
+    range_high: float | None = None
+    range_low: float | None = None
+    last_historical_bar_close: float | None = None
+    last_historical_bar_time: str | None = None
+    previous_daily_bar_close: float | None = None
+    previous_daily_bar_high: float | None = None
+    previous_daily_bar_low: float | None = None
+    last_five_daily_bars_high: float | None = None
+    last_five_daily_bars_low: float | None = None
+    range_volume_weighted_average: float | None = None
     intraday_bar_count: int = 0
     daily_bar_count: int = 0
+    notice: str = ("Range fields summarize returned historical bars, not a verified complete trading session. "
+                   "Session, prior-session, live-price and VWAP fields are unavailable without verified coverage.")
 
 
 class AccountRiskSnapshotResponse(BaseModel):
     account: str | None = None
+    summary_source: Literal["request_scoped", "unavailable"] = "unavailable"
+    summary_observed_at: datetime | None = None
+    broker_value_freshness_verified: bool = False
     base_currency: str | None = None
     net_liquidation: float | None = None
     available_funds: float | None = None
@@ -312,17 +883,30 @@ class AccountRiskSnapshotResponse(BaseModel):
     total_cash_value: float | None = None
     gross_position_value: float | None = None
     cushion: float | None = None
-    position_count: int
-    open_order_count: int
+    position_count: int | None
+    open_order_count: int | None
     connected_mode: str | None = None
     max_order_quantity: float
     paper_order_submission_enabled: bool
+    paper_order_submission_configured: bool = False
     policy_mode: str | None = None
+    notice: str = ("The summary observation time is local receipt time, not proof of broker-value freshness. "
+                   "Broker collections may be incomplete; FX valuation and continuous freshness are not established.")
 
 
 class SymbolExposureResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
+    con_id: int | None = None
+    open_order_count: int = 0
+    highest_known_open_order_price: float | None = None
+    open_orders_without_known_price: int = 0
+    unmodeled_position_count: int = 0
+    other_open_order_count: int = 0
+    other_open_orders_unvalued: int = 0
+    other_open_order_base_currency: str | None = None
+    other_open_order_estimated_base_notional: float = 0
+    notice: str = "Only locally visible positions and orders are observed; completeness and freshness are not established."
     exchange: str
     currency: str
     primary_exchange: str | None = None
@@ -347,19 +931,30 @@ class SymbolConflictResponse(InstrumentTypeAwareModel):
     open_sell_quantity: float
 
 
-class PortfolioRiskItem(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+class PortfolioRiskItem(BaseModel):
+    instrument_type: InstrumentType | None = None
+    sec_type: str
+    con_id: int
+    multiplier: str = ""
     symbol: str
     currency: str
     position: float
     average_cost: float
     estimated_mark_price: float | None = None
+    broker_market_value: float | None = None
     estimated_notional: float | None = None
+    notional_base_currency: float | None = None
     concentration_percent: float | None = None
 
 
 class PortfolioRiskSnapshotResponse(BaseModel):
     account: str | None = None
+    base_currency: str | None = None
+    valuation_complete: bool = False
+    broker_snapshot_verified: bool = False
+    notice: str = ("Arithmetic completeness describes matching cached rows only; broker freshness, "
+                   "account-wide FX balances and product risk are not verified. Do not use for trade authorization.")
+    warnings: list[str] = []
     net_liquidation: float | None = None
     total_gross_notional: float | None = None
     largest_position_symbol: str | None = None
@@ -371,10 +966,11 @@ class PortfolioRiskSnapshotResponse(BaseModel):
 class CashSizingRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
-    reference_price: float = Field(gt=0)
+    currency: str = "USD"
+    reference_price: float = Field(gt=0, allow_inf_nan=False)
     budget_type: str = Field(pattern="^(cash|buying_power_percent|net_liquidation_percent)$")
-    budget_value: float = Field(gt=0)
-    current_position: float = 0
+    budget_value: float = Field(gt=0, allow_inf_nan=False)
+    current_position: float = Field(default=0, allow_inf_nan=False)
 
 
 class CashSizingResponse(InstrumentTypeAwareModel):
@@ -384,10 +980,15 @@ class CashSizingResponse(InstrumentTypeAwareModel):
     budget_type: str
     budget_value: float
     notional_budget: float
+    budget_currency: str
+    account: str | None = None
+    quantity_unit: Literal['shares', 'base_currency_units']
     max_whole_shares: int
     current_position: float
     projected_position: float
     warnings: list[str] = []
+    notice: str = ("Theoretical sizing based on supplied price and position; not a risk approval, "
+                   "broker buying-power guarantee, or check of lot sizes, fees, and execution price.")
 
 
 class PolicyProfileResponse(BaseModel):
@@ -407,6 +1008,9 @@ class PolicyProfileResponse(BaseModel):
     approval_trade_notional: float
     paper_order_submission_enabled: bool
     live_order_submission_enabled: bool
+    paper_order_submission_configured: bool = False
+    live_order_submission_configured: bool = False
+    submission_status_notice: str = "Submission is blocked pending account-value and FX verification."
 
 
 class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.deps import get_trading_service
 from app.core.instrument_types import InstrumentType
+from app.services.products.capabilities import contract_capabilities
 from app.core.security import (
     DIAGNOSTICS_SCOPE,
     EXECUTE_SCOPE,
@@ -13,6 +14,9 @@ from app.core.security import (
 )
 from app.models.trading import (
     AccountSummaryResponse,
+    PnLSubscriptionsResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
     AccountRiskSnapshotResponse,
     ApprovalDecisionRequest,
     ApprovalMandateRequest,
@@ -24,6 +28,28 @@ from app.models.trading import (
     CancelAllOrdersResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
+    ContractDiscoveryRequest,
+    ContractDiscoveryResponse,
+    OptionChainRequest,
+    OptionChainsResponse,
+    MarketRuleResponse,
+    ContractVenueMarketRuleRequest,
+    ContractVenueMarketRuleResponse,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
+    MarketDepthVenuesResponse,
+    StockSymbolSearchRequest,
+    StockSymbolSearchResponse,
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
+    ComboQuoteRequest,
+    ComboQuoteResponse,
+    ComboHistoryRequest,
+    ComboHistoryResponse,
+    GenericOpenOrdersResponse,
+    GenericContractPnLRequest,
+    GenericContractPnLResponse,
+    GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -54,6 +80,7 @@ from app.models.trading import (
     QualifiedStockContractResponse,
     ReducePositionRequest,
     BrokerReconciliationResponse,
+    ContractCapabilitiesResponse,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
     SymbolExposureResponse,
@@ -108,12 +135,127 @@ async def account_summary(
     return await trading_service.get_account_summary()
 
 
+@router.get('/pnl/subscriptions', response_model=PnLSubscriptionsResponse)
+async def pnl_subscriptions(trading_service: TradingService = Depends(get_trading_service),
+                            _: object = Depends(require_http_scopes(READ_SCOPE))) -> PnLSubscriptionsResponse:
+    return await trading_service.get_pnl_subscriptions()
+
+
+@router.post('/pnl/subscriptions/cancel', response_model=CancelPnLSubscriptionResponse)
+async def cancel_pnl_subscription(request: CancelPnLSubscriptionRequest,
+                                  trading_service: TradingService = Depends(get_trading_service),
+                                  _: object = Depends(require_http_scopes(PREVIEW_SCOPE))) -> CancelPnLSubscriptionResponse:
+    return await trading_service.cancel_pnl_subscription(request)
+
+
 @router.get("/instruments/supported", response_model=SupportedInstrumentTypesResponse)
 async def supported_instrument_types(
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> SupportedInstrumentTypesResponse:
     return await trading_service.get_supported_instrument_types()
+
+
+@router.get("/contracts/market-rules/{market_rule_id}", response_model=MarketRuleResponse)
+async def market_rule(market_rule_id: int, trading_service: TradingService = Depends(get_trading_service),
+                      _: object = Depends(require_http_scopes(READ_SCOPE))) -> MarketRuleResponse:
+    return await trading_service.get_market_rule(market_rule_id)
+
+
+@router.post("/contracts/market-rules/resolve", response_model=ContractVenueMarketRuleResponse)
+async def resolve_contract_venue_market_rule(query: ContractVenueMarketRuleRequest,
+                                             trading_service: TradingService = Depends(get_trading_service),
+                                             _: object = Depends(require_http_scopes(READ_SCOPE))) -> ContractVenueMarketRuleResponse:
+    return await trading_service.resolve_contract_venue_market_rule(query)
+
+
+@router.post("/contracts/option-chains", response_model=OptionChainsResponse)
+async def option_chains(
+    query: OptionChainRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> OptionChainsResponse:
+    return await trading_service.get_option_chains(query)
+
+
+@router.post("/contracts/combo-history", response_model=ComboHistoryResponse)
+async def combo_contract_history(query: ComboHistoryRequest, trading_service: TradingService = Depends(get_trading_service),
+                                 _: object = Depends(require_http_scopes(READ_SCOPE))) -> ComboHistoryResponse:
+    return await trading_service.get_combo_history(query)
+
+
+@router.post("/contracts/discover", response_model=ContractDiscoveryResponse)
+async def discover_contracts(
+    query: ContractDiscoveryRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> ContractDiscoveryResponse:
+    return await trading_service.discover_contracts(query)
+
+
+@router.get("/contracts/market-depth-venues", response_model=MarketDepthVenuesResponse)
+async def market_depth_venues(
+    limit: int = Query(default=100, ge=1, le=500),
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> MarketDepthVenuesResponse:
+    return await trading_service.get_market_depth_venues(limit)
+
+
+@router.post("/contracts/stock-symbol-search", response_model=StockSymbolSearchResponse)
+async def stock_symbol_search(query: StockSymbolSearchRequest, trading_service: TradingService = Depends(get_trading_service),
+                              _: object = Depends(require_http_scopes(READ_SCOPE))) -> StockSymbolSearchResponse:
+    return await trading_service.search_stock_symbols(query)
+
+
+@router.post("/contracts/quote", response_model=GenericContractQuoteResponse)
+async def generic_contract_quote(
+    query: GenericContractQuoteRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> GenericContractQuoteResponse:
+    return await trading_service.get_generic_contract_quote(query)
+
+
+@router.post("/contracts/combo-quote", response_model=ComboQuoteResponse)
+async def combo_contract_quote(
+    query: ComboQuoteRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> ComboQuoteResponse:
+    return await trading_service.get_combo_quote(query)
+
+
+@router.post("/contracts/history", response_model=GenericHistoryResponse)
+async def generic_contract_history(
+    query: GenericHistoryRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> GenericHistoryResponse:
+    return await trading_service.get_generic_history(query)
+
+@router.post('/contracts/pnl', response_model=GenericContractPnLResponse)
+async def generic_contract_pnl(query: GenericContractPnLRequest,
+                               trading_service: TradingService = Depends(get_trading_service),
+                               _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericContractPnLResponse:
+    return await trading_service.get_generic_contract_pnl(query)
+
+
+@router.get('/contracts/capabilities', response_model=ContractCapabilitiesResponse)
+async def generic_contract_capabilities(_: object = Depends(require_http_scopes(READ_SCOPE))) -> ContractCapabilitiesResponse:
+    return contract_capabilities()
+
+
+@router.get("/contracts/portfolio", response_model=GenericPortfolioResponse)
+async def generic_portfolio(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
+                            _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericPortfolioResponse:
+    return await trading_service.get_generic_portfolio(account)
+
+
+@router.get("/contracts/open-orders", response_model=GenericOpenOrdersResponse)
+async def generic_open_orders(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
+                              _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericOpenOrdersResponse:
+    return await trading_service.get_generic_open_orders(account)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
