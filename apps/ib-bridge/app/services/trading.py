@@ -2667,14 +2667,20 @@ class TradingService:
                 else None
             )
 
-            if estimated_notional > profile.max_trade_notional:
+            if not account_risk.base_currency or account_risk.base_currency != quote_currency:
+                blockers.append("Cannot compare trade notional: account and quote currencies are not verified as equal")
+            elif estimated_notional > profile.max_trade_notional:
                 blockers.append(
                     f"Estimated trade notional {estimated_notional:.2f} exceeds {profile.name} max_trade_notional={profile.max_trade_notional:.2f}"
                 )
             else:
                 checks.append("Estimated trade notional is within policy limit")
 
-            if estimated_resulting_position_notional > profile.max_position_notional:
+            if exposure.open_orders_without_known_price:
+                blockers.append("Cannot compare position notional: visible order prices are unavailable")
+            elif not account_risk.base_currency or account_risk.base_currency != quote_currency:
+                blockers.append("Cannot compare position notional: account and quote currencies are not verified as equal")
+            elif estimated_resulting_position_notional > profile.max_position_notional:
                 blockers.append(
                     "Estimated resulting position notional "
                     f"{estimated_resulting_position_notional:.2f} exceeds {profile.name} max_position_notional={profile.max_position_notional:.2f}"

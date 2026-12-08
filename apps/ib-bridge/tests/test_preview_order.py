@@ -417,7 +417,8 @@ async def test_unpriced_pending_orders_block_guardrails(monkeypatch):
     assert any('type-specific price' in blocker for blocker in result.blockers)
     assert any('other contracts' in blocker for blocker in result.blockers)
     assert any('do not bound execution prices' in warning for warning in result.warnings)
-    assert not any('concentration is within' in check or 'gross exposure is within' in check for check in result.checks)
+    assert not any('concentration is within' in check or 'gross exposure is within' in check
+                   or 'position notional is within' in check for check in result.checks)
 
 
 @pytest.mark.asyncio
@@ -437,3 +438,16 @@ async def test_unmodeled_positions_and_missing_account_values_block_guardrails(m
     assert any('Cannot calculate gross exposure' in blocker for blocker in result.blockers)
     assert any('Cannot calculate concentration' in blocker for blocker in result.blockers)
     assert not any('concentration is within' in check for check in result.checks)
+
+
+@pytest.mark.asyncio
+async def test_currency_mismatch_does_not_claim_notional_checks_pass(monkeypatch):
+    service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
+    original_risk = service.get_account_risk_snapshot
+    async def risk():
+        return (await original_risk()).model_copy(update={'base_currency': 'EUR'})
+    monkeypatch.setattr(service, 'get_account_risk_snapshot', risk)
+    result = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                         order_type='LMT', limit_price=100))
+    assert any('currencies are not verified as equal' in blocker for blocker in result.blockers)
+    assert not any('notional is within' in check for check in result.checks)
