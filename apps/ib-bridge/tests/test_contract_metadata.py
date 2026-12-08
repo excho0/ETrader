@@ -41,7 +41,7 @@ async def test_delta_neutral_and_contract_identity_are_forwarded_to_broker():
         seen.append(contract)
         return []
     client.ensure_connected = connected
-    client._ib = SimpleNamespace(reqContractDetailsAsync=details)
+    client._ib = SimpleNamespace(reqContractDetailsAsync=details, isConnected=lambda: True)
     await client.discover_contracts(ContractDiscoveryRequest(
         sec_type="BAG", exchange="SMART", description="spread", issuer_id="issuer-x",
         combo_legs=[ContractComboLeg(con_id=123, ratio=1, action="BUY", exchange="SMART")],
