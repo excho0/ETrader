@@ -505,3 +505,19 @@ async def test_leg_initialization_failure_rolls_back_mandate_and_intent(db):
     assert SubmissionIntent.select().count() == 0
     assert database.execute_sql('SELECT COUNT(*) FROM oca_leg_journal').fetchone()[0] == 0
     assert AuditEventRecord.select().where(AuditEventRecord.event_type == 'oca_pair_approval_mandate_consumed').count() == 0
+
+
+async def test_unresolved_observation_reports_local_legs_without_claiming_broker_outcome(db):
+    from app.services import execution_guard, oca_leg_journal, submission_journal
+    svc, created = await approved_intent_service()
+    with execution_guard.hold('test_oca_legs'):
+        await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+        oca_leg_journal.mark_attempted(order(), account='DU123', leg=0)
+        observation = submission_journal.unresolved()
+        legs = observation.intents[0].oca_legs
+        assert [(leg.leg_index, leg.state) for leg in legs] == [(0, 'attempted'), (1, 'planned')]
+        assert all(leg.broker_reference.endswith(f'-{leg.leg_index}') for leg in legs)
+        assert 'not broker acknowledgements' in observation.notice
+        assert 'not proof of safety' in observation.notice
+        database.execute_sql('DELETE FROM oca_leg_journal WHERE leg_index = 1')
+        assert len(submission_journal.unresolved().intents[0].oca_legs) == 1

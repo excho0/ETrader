@@ -1216,6 +1216,13 @@ class OrderReplaceRequest(BaseModel):
     time_in_force: str | None = Field(default=None, pattern="^(DAY|GTC)$")
 
 
+class OcaLegJournalObservation(BaseModel):
+    leg_index: Literal[0, 1]
+    broker_reference: str
+    state: Literal["planned", "attempted"]
+    updated_at: str
+
+
 class UnresolvedSubmissionIntent(BaseModel):
     request_id: str
     operation: str
@@ -1223,11 +1230,13 @@ class UnresolvedSubmissionIntent(BaseModel):
     broker_reference: str | None = None
     created_at: str
     request: dict[str, object]
+    oca_legs: list[OcaLegJournalObservation] | None = None
 
 
 class UnresolvedSubmissionIntentsResponse(BaseModel):
     intents: list[UnresolvedSubmissionIntent]
-    notice: str = "An unresolved attempt is not proof an order was or was not accepted; verify it with the broker."
+    notice: str = ("Local journal states are not broker acknowledgements, fills, or proof of non-submission. "
+                   "Missing leg records are not proof of safety; verify independently with the broker.")
 
 
 class ExecutionGuardStatus(BaseModel):

@@ -8,7 +8,8 @@ from pydantic import BaseModel
 
 from app.core.errors import TradingValidationError
 from app.db import IdempotencyRecord, SubmissionIntent, database
-from app.models.trading import OrderSubmissionResponse, UnresolvedSubmissionIntent, UnresolvedSubmissionIntentsResponse
+from app.models.trading import (OcaLegJournalObservation, OrderSubmissionResponse, UnresolvedSubmissionIntent,
+                                UnresolvedSubmissionIntentsResponse)
 
 
 def _identity(operation: str, request: BaseModel) -> tuple[str, str]:
@@ -95,10 +96,25 @@ def record_pre_send_quote_rejection(operation: str, request: BaseModel, *, accou
 
 
 def unresolved() -> UnresolvedSubmissionIntentsResponse:
-    rows = SubmissionIntent.select().where(SubmissionIntent.state.not_in(("completed", "not_sent"))).order_by(SubmissionIntent.created_at).limit(100)
-    return UnresolvedSubmissionIntentsResponse(intents=[UnresolvedSubmissionIntent(
-        request_id=row.request_id, operation=row.operation, account=row.account, created_at=row.created_at.isoformat(),
-        request=json.loads(row.request_json), broker_reference=row.broker_reference) for row in rows])
+    # Keep the parent intents and their local leg markers in one SQLite snapshot.
+    with database.atomic():
+        rows = list(SubmissionIntent.select().where(SubmissionIntent.state.not_in(("completed", "not_sent")))
+                    .order_by(SubmissionIntent.created_at).limit(100))
+        intents = []
+        for row in rows:
+            legs = None
+            if row.operation == "oca":
+                leg_rows = database.execute_sql(
+                    "SELECT leg_index, broker_reference, state, updated_at FROM oca_leg_journal "
+                    "WHERE request_id = ? ORDER BY leg_index", (row.request_id,)).fetchall()
+                legs = [OcaLegJournalObservation(leg_index=leg, broker_reference=reference,
+                                                state=state, updated_at=updated_at)
+                        for leg, reference, state, updated_at in leg_rows]
+            intents.append(UnresolvedSubmissionIntent(
+                request_id=row.request_id, operation=row.operation, account=row.account,
+                created_at=row.created_at.isoformat(), request=json.loads(row.request_json),
+                broker_reference=row.broker_reference, oca_legs=legs))
+        return UnresolvedSubmissionIntentsResponse(intents=intents)
 
 
 def pending_intent(request_id: str) -> SubmissionIntent:
