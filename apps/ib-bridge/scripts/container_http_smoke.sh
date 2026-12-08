@@ -12,6 +12,7 @@ set -eu
 [ "${AUTO_CONNECT_ON_STARTUP:-}" = false ]
 [ "${ALLOW_PAPER_ORDERS:-}" = false ]
 [ "${ALLOW_LIVE_ORDERS:-}" = false ]
+[ "${ENABLE_PAPER_MARGIN_PREVIEW:-}" = false ]
 [ "${MCP_HTTP_LOCALHOST_AUTH_BYPASS:-}" = false ]
 [ "${MCP_STDIO_AUTH_BYPASS:-}" = false ]
 uvicorn app.main:app --host 0.0.0.0 --port 8040 &
