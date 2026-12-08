@@ -519,8 +519,10 @@ of executable prices. Missing, stale, future or mismatched timestamps fail
 closed. These checks do not establish LIVE readiness.
 
 The market-order bid and ask receipt times are checked again after contract
-qualification, immediately before the broker submission call. If either side
-has expired during order preparation, submission fails closed. Receipt time
+qualification and after persisting the execution guard, before the broker
+submission call. The connection and Paper account binding are also checked again
+after persistence. If either quote side has expired during preparation,
+submission fails closed. Receipt time
 still does not guarantee exchange freshness or bound the execution price.
 
 Bridge market-data requests are serialized and detach stale cached ticker objects
@@ -531,9 +533,11 @@ price; other clients and subscriptions remain outside this protection.
 
 If the final quote-age guard rejects a single market order before entering the
 broker call, the matching durable intent is recorded as `not_sent`. That request
-ID remains consumed, while a new request ID may be evaluated normally. If the
-journal update fails, or the broker call was entered, the intent remains
-unresolved and continues to block new submissions pending reconciliation.
+ID remains consumed. If rejection occurs after the guard was marked
+`effect_possible`, the guard remains held even though the call was not entered;
+it blocks new submissions pending operator investigation. If the journal update
+fails, or the broker call was entered, the intent remains unresolved and also
+blocks new submissions pending reconciliation.
 
 The position-limit estimate considers each visible buy and sell order as
 independently fillable, including the proposed order. It can therefore block a
