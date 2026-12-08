@@ -282,3 +282,10 @@ async def test_bracket_with_oca_label_is_blocked_before_any_leg(monkeypatch, ada
             stop_loss_price=.5, time_in_force='DAY', expected_binding=(1, 'DU123'), expected_con_id=1,
             broker_reference='ETtest', account_observed_at=datetime.now(UTC))
     assert client._ib.sent == []
+
+
+@pytest.fixture(autouse=True)
+def isolate_other_controls_from_temporary_account_gate(monkeypatch):
+    """Exercise existing controls independently; the real gate has dedicated tests."""
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)

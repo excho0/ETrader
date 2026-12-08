@@ -1066,7 +1066,7 @@ class PolicyProfileResponse(BaseModel):
     live_order_submission_enabled: bool
     paper_order_submission_configured: bool = False
     live_order_submission_configured: bool = False
-    submission_status_notice: str = "Paper status reflects current account-binding prerequisites, not per-order approval; LIVE is blocked."
+    submission_status_notice: str = "Paper submission is blocked pending account-value and FX verification; LIVE is blocked."
 
 
 class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):

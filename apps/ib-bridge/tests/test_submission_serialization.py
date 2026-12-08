@@ -98,3 +98,10 @@ async def test_oca_and_close_share_submission_lock():
     runtime.execution_lock.release()
     await asyncio.gather(*tasks)
     assert set(seen) == {"oca", "close"}
+
+
+@pytest.fixture(autouse=True)
+def isolate_other_controls_from_temporary_account_gate(monkeypatch):
+    """Exercise existing controls independently; the real gate has dedicated tests."""
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)

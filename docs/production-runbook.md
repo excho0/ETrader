@@ -34,6 +34,11 @@ verified. Configuration flags in isolation are not a live-readiness test.
   backups must be consistent, including any WAL data; use SQLite's backup API or
   stop the writer before copying. Keep backups encrypted and access-controlled.
 
+All new Paper submissions are temporarily blocked until broker account-value freshness
+and account-wide FX exposure are independently verified. The local receipt time
+of an account summary is not proof that its underlying values are current. Existing
+orders are not canceled by this block; manage them in the broker UI.
+
 New OCA exits are blocked until pair-aware risk, approval and recovery controls
 are implemented and verified. Manage existing broker orders in TWS or Gateway;
 the block does not cancel or alter them. See [issue #319](https://github.com/excho0/ETrader/issues/319).

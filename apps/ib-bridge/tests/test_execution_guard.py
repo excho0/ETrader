@@ -172,3 +172,10 @@ def test_successful_return_after_possible_effect_keeps_guard_if_intent_unresolve
             pass
     with pytest.raises(TradingValidationError, match='cannot be proven safe'):
         execution_guard.recover_pre_effect(status['guard_id'], 'operator')
+
+
+@pytest.fixture(autouse=True)
+def isolate_other_controls_from_temporary_account_gate(monkeypatch):
+    """Exercise existing controls independently; the real gate has dedicated tests."""
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)

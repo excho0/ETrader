@@ -511,3 +511,10 @@ async def test_expiry_after_guard_write_keeps_guard_even_when_no_order_sent(jour
         await service.submit_order(request())
     assert sent == [] and journal.unresolved().intents == []
     assert execution_guard.status()['phase'] == 'effect_possible'
+
+
+@pytest.fixture(autouse=True)
+def isolate_other_controls_from_temporary_account_gate(monkeypatch):
+    """Exercise existing controls independently; the real gate has dedicated tests."""
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)
