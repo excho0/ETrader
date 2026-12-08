@@ -75,3 +75,20 @@ async def test_generic_pnl_rejects_identity_or_session_mismatch(failure):
         client.symbol_pnl_single = pnl
     with pytest.raises(TradingValidationError):
         await service.get_generic_contract_pnl(query)
+
+
+@pytest.mark.asyncio
+async def test_generic_pnl_rejects_mutated_managed_accounts_before_subscribing():
+    service = TradingService(Settings(env='test'))
+    service._client = client = client_for('OPT', observe=(None, None))
+    accounts = ['DU123']
+    calls = 0
+    async def managed():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            accounts.append('DU456')
+        return accounts
+    client.managed_accounts = managed
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await service.get_generic_contract_pnl(GenericContractPnLRequest(con_id=123, exchange='SMART'))

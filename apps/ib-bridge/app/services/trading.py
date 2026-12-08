@@ -938,7 +938,9 @@ class TradingService:
 
     async def get_generic_contract_pnl(self, query: GenericContractPnLRequest) -> GenericContractPnLResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             account = query.account or (accounts[0] if len(accounts) == 1 else None)
             if not account or account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
@@ -950,16 +952,10 @@ class TradingService:
             if len(matches) != 1 or not matches[0].secType or matches[0].secType in {'BAG', 'CONTFUT'}:
                 raise TradingValidationError("P&L requires one unique non-combination position contract")
             contract = matches[0]
-            accounts_after = await self._client.managed_accounts()
-            if (not self._client.is_connected() or self._client._session_generation != generation
-                    or accounts_after != accounts):
-                raise TradingValidationError("Broker session changed before contract P&L observation")
+            await self._verify_risk_session(generation, accounts, "Broker session changed before contract P&L observation")
             pnl, observed_at = await self._client.symbol_pnl_single(account=account, model_code=query.model_code,
                                                                     con_id=query.con_id)
-            accounts_after = await self._client.managed_accounts()
-            if (not self._client.is_connected() or self._client._session_generation != generation
-                    or accounts_after != accounts):
-                raise TradingValidationError("Broker session changed during contract P&L observation")
+            await self._verify_risk_session(generation, accounts, "Broker session changed during contract P&L observation")
             if (pnl is None) != (observed_at is None):
                 raise TradingValidationError("Broker P&L observation is incomplete")
             if pnl is not None and (pnl.account != account or pnl.modelCode != query.model_code
