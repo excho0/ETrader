@@ -64,3 +64,20 @@ def test_docker_errors_never_include_raw_output(monkeypatch):
     with pytest.raises(RuntimeError) as result:
         _inspect("bridge")
     assert AGENT_SECRET not in str(result.value) and EXEC_SECRET not in str(result.value)
+
+
+@pytest.mark.parametrize("target", ["bridge", "broker"])
+def test_shared_container_network_is_not_mistaken_for_unpublished_ports(target):
+    bridge, broker = container(), container()
+    shared = bridge if target == "bridge" else broker
+    shared["HostConfig"]["NetworkMode"] = "container:another-container"
+    shared["NetworkSettings"]["Ports"] = {}
+    result = assess(bridge, broker)
+    assert f"{target}_shared_network" in {item["code"] for item in result["findings"]}
+    assert "another-container" not in json.dumps(result)
+
+
+def test_invalid_network_mode_is_unknown():
+    bridge = container()
+    bridge["HostConfig"]["NetworkMode"] = 1
+    assert "bridge_network_unknown" in {item["code"] for item in assess(bridge, container())["findings"]}
