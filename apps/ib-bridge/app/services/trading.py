@@ -2514,6 +2514,7 @@ class TradingService:
         current_position = 0.0
         unmodeled_position_count = 0
         costs = []
+        seen_nonzero_position_ids: set[int] = set()
         for position in positions:
             position_account = getattr(position, 'account', None)
             if not isinstance(position_account, str) or not position_account.strip():
@@ -2528,6 +2529,10 @@ class TradingService:
             quantity = None if isinstance(raw_quantity, bool) else self._normalize_optional_float(raw_quantity)
             if quantity is None:
                 raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
+            if quantity:
+                if position_id in seen_nonzero_position_ids:
+                    raise TradingValidationError("Cannot assess exposure: duplicate position contract IDs are ambiguous")
+                seen_nonzero_position_ids.add(position_id)
             sec_type = str(getattr(position_contract, 'secType', '') or '').upper()
             multiplier = str(getattr(position_contract, 'multiplier', '') or '')
             if quantity and (sec_type != 'STK' or multiplier not in {'', '1'}):
@@ -2537,7 +2542,8 @@ class TradingService:
             current_position += quantity
             if not math.isfinite(current_position):
                 raise TradingValidationError("Cannot assess exposure: aggregate position is invalid")
-            costs.append(self._normalize_optional_float(getattr(position, 'avgCost', None)))
+            raw_cost = getattr(position, 'avgCost', None)
+            costs.append(None if isinstance(raw_cost, bool) else self._normalize_optional_float(raw_cost))
 
         buy = sell = 0.0
         order_count = 0

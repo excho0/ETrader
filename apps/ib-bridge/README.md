@@ -194,7 +194,7 @@ reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDe
 
 Pending-order risk estimates use only type-appropriate limit and stop fields for LMT, STP, and STP LMT orders. Unsupported or incomplete orders and unmodeled positions block dependent risk checks; other-currency orders remain unvalued without independently verified conversion. Estimates are indicative, not bounds on execution price or proof of complete order visibility.
 
-Symbol exposure observations require one stable managed account and match a qualified contract ID. Orders with unknown account or contract identity and invalid quantities are rejected; offsetting visible orders remain visible. Local caches may omit external orders and do not establish complete or current exposure.
+Symbol exposure observations require one stable managed account and match a qualified contract ID. Orders with unknown account or contract identity and invalid quantities are rejected; offsetting visible orders remain visible. Multiple nonzero position rows with the same contract ID in that account are rejected as ambiguous rather than summed. Local caches may omit external orders and do not establish complete or current exposure.
 
 The stock and FX qualification paths require one broker result with a valid
 contract ID and matching product type, symbol and currency. Comparison ignores
