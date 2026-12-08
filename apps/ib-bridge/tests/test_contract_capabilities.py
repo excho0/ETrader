@@ -12,7 +12,7 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['OPT'].option_greeks == 'conditional'
     assert rows['BAG'].explicit_combo_quote == 'conditional'
     assert rows['BAG'].generic_quote == rows['BAG'].generic_history == rows['BAG'].generic_position_pnl == 'unsupported'
-    assert rows['BAG'].explicit_combo_history == 'unsupported'
+    assert rows['BAG'].explicit_combo_history == 'conditional'
     assert rows['CONTFUT'].generic_quote == rows['CONTFUT'].generic_position_pnl == 'unsupported'
     assert 'not verified broker' in response.notice and 'running deployment may differ' in response.notice
 

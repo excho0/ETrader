@@ -70,6 +70,8 @@ from app.models.trading import (
     GenericContractQuoteResponse,
     ComboQuoteRequest,
     ComboQuoteResponse,
+    ComboHistoryRequest,
+    ComboHistoryResponse,
     OptionGreeks,
     OptionModelSensitivity,
     GenericOpenOrderItem,
@@ -254,6 +256,9 @@ class _NullIBGatewayClient:
         raise TradingConnectionError("Trading service is not available")
 
     async def option_chains(self, query: OptionChainRequest):
+        raise TradingConnectionError("IB client is not available in test mode")
+
+    async def combo_contract_history(self, query: ComboHistoryRequest):
         raise TradingConnectionError("IB client is not available in test mode")
 
     async def discover_contracts(self, query: ContractDiscoveryRequest):
@@ -499,6 +504,25 @@ class TradingService:
         return StockSymbolSearchResponse(
             pattern=query.pattern, matches=matches, broker_returned_count=len(descriptions),
             truncated_by_limit=len(descriptions) > len(matches), broker_may_have_more=True,
+        )
+
+    async def get_combo_history(self, query: ComboHistoryRequest) -> ComboHistoryResponse:
+        try:
+            async with self._request_lock:
+                contract, bars = await self._client.combo_contract_history(query)
+        except ValueError:
+            failed = True
+        else:
+            failed = False
+        if failed:
+            raise TradingValidationError("Combination history request failed")
+        selected = bars[-query.max_bars:]
+        return ComboHistoryResponse(
+            symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+            legs=[leg.model_copy(update={"exchange": leg.exchange.upper()}) for leg in query.legs],
+            timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show.upper(),
+            use_rth=query.use_rth, total_bars=len(bars), truncated=len(bars) > len(selected),
+            bars=[self._normalize_historical_bar(bar) for bar in selected],
         )
 
     async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
