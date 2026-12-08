@@ -40,7 +40,7 @@ class InstrumentContractSpec(InstrumentTypeAwareModel):
 
 class ContractComboLeg(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    con_id: int = Field(gt=0)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
     ratio: int = Field(gt=0)
     action: str = Field(pattern=r"^(BUY|SELL)$")
     exchange: str = Field(min_length=1, max_length=64)
@@ -52,7 +52,7 @@ class ContractComboLeg(BaseModel):
 
 class DeltaNeutralFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    con_id: int = Field(gt=0)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
     delta: float = Field(allow_inf_nan=False)
     price: float = Field(allow_inf_nan=False)
 
@@ -86,7 +86,7 @@ class ContractDiscoveryRequest(BaseModel):
     """Broker contract lookup; discovery does not grant trading support."""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     sec_type: str = Field(default="", max_length=24, pattern=r"^[A-Za-z+]*$")
-    con_id: int = Field(default=0, ge=0)
+    con_id: int = Field(default=0, strict=True, ge=0, lt=2147483647)
     symbol: str = Field(default="", max_length=64)
     exchange: str = Field(default="", max_length=64)
     currency: str = Field(default="", max_length=12)
@@ -283,7 +283,7 @@ class StockSymbolSearchResponse(BaseModel):
 
 class GenericContractQuoteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    con_id: int = Field(gt=0)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
     exchange: str = Field(min_length=1, max_length=64)
 
 
@@ -373,7 +373,7 @@ class GenericContractQuoteResponse(BaseModel):
 
 class OptionChainRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    underlying_con_id: int = Field(gt=0)
+    underlying_con_id: int = Field(strict=True, gt=0, lt=2147483647)
     underlying_exchange: str = Field(min_length=1, max_length=64)
     futures_options_exchange: str = Field(default="", max_length=64)
     max_chains: int = Field(default=25, ge=1, le=100)
@@ -491,7 +491,7 @@ class ContractCapability(BaseModel):
 class PaperMarginPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     account: str = Field(min_length=3, max_length=64)
-    con_id: int = Field(gt=0, strict=True)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
     exchange: str = Field(min_length=1, max_length=64)
     action: Literal["BUY", "SELL"]
     quantity: float = Field(gt=0, strict=True, allow_inf_nan=False)
@@ -593,7 +593,7 @@ class SymbolPnLResponse(InstrumentTypeAwareModel):
 
 class GenericContractPnLRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
-    con_id: int = Field(gt=0)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
     exchange: str = Field(min_length=1, max_length=64)
     account: str | None = Field(default=None, min_length=1, max_length=128)
     model_code: str = Field(default='', max_length=128)
@@ -633,7 +633,7 @@ class CancelPnLSubscriptionRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     account: str = Field(min_length=1, max_length=128)
     model_code: str = Field(default='', max_length=128)
-    con_id: int | None = Field(default=None, gt=0)
+    con_id: int | None = Field(default=None, strict=True, gt=0, lt=2147483647)
 
 
 class CancelPnLSubscriptionResponse(BaseModel):
@@ -1138,7 +1138,7 @@ class ApprovalMandateRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     target_mode: str = Field(default="paper", pattern="^(paper|live|auto)$")
     symbols: list[str] = Field(default_factory=list)
-    contract_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(min_length=1, max_length=100)
+    contract_ids: list[Annotated[int, Field(strict=True, gt=0, lt=2147483647)]] = Field(min_length=1, max_length=100)
     actions: list[str] = Field(default_factory=list)
     max_order_notional: float = Field(gt=0, allow_inf_nan=False)
     max_uses: int = Field(default=1, ge=1)
@@ -1164,7 +1164,7 @@ class OcaPairApprovalScope(InstrumentTypeAwareModel):
     target_mode: Literal["paper"] = "paper"
     account: str = Field(min_length=3, max_length=64)
     base_currency: str = Field(pattern=r"^[A-Z]{3}$")
-    con_id: int = Field(strict=True, gt=0)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
     instrument_type: InstrumentType
     symbol: str = Field(min_length=1, max_length=64)
     exchange: str = Field(min_length=1, max_length=64)

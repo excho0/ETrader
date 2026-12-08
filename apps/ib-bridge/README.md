@@ -295,7 +295,11 @@ send an identifying contract description to IBKR's contract-details API. They
 return broker identifiers and product metadata, including derivative expiry,
 strike, multiplier, trading hours and combo legs when provided by IBKR. Use
 specific identifiers to avoid large ambiguous searches. IOPT warrants and
-structured products require a `con_id` or `local_symbol`. Results depend on the
+structured products require a `con_id` or `local_symbol`. Contract IDs supplied
+in JSON/MCP must be integers between 1 and 2147483646; strings, booleans and
+floating-point values are rejected. Discovery reserves zero for a query identified
+by other fields. Update clients that previously sent IDs as strings before deploying.
+Results depend on the
 broker, account and entitlements; truncation limits the response, not the amount
 of data requested from IBKR. Discovery is read-only and does **not** indicate
 that a contract is supported by ETrader's quote, history, risk or execution
