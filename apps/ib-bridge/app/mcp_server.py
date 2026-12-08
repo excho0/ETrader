@@ -495,9 +495,8 @@ async def account_summary() -> AccountSummaryResponse:
     name="trading_account_pnl",
     title="Account P&L",
     description=(
-        "Return the current live Interactive Brokers account-level P&L from an IB P&L "
-        "subscription. Includes daily, unrealized, and realized P&L. If account is not "
-        "provided, the bridge uses the first managed account visible in account summary."
+        "Observe a new account-level P&L callback from an IB subscription. Returns nullable "
+        "values if none arrives; an account is required unless exactly one is managed."
     ),
     annotations=READ_ONLY,
     structured_output=True,
@@ -513,9 +512,9 @@ async def account_pnl(account: str | None = None, model_code: str = "") -> Accou
     name="trading_symbol_pnl",
     title="Symbol P&L",
     description=(
-        "Return the current live Interactive Brokers P&L for one qualified instrument. "
+        "Observe a new Interactive Brokers P&L callback for one qualified instrument. "
         "The tool resolves the contract, opens or reuses an IB single-position P&L "
-        "subscription, and returns daily, unrealized, realized, position, and value fields."
+        "subscription, and returns nullable fields if no callback arrives. Receipt time is local."
     ),
     annotations=READ_ONLY,
     structured_output=True,

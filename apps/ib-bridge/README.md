@@ -170,6 +170,12 @@ Operational rule:
 - Do not enable `ALLOW_LIVE_ORDERS` until the production blockers are resolved and verified,
   including broker-backed paper tests and the live runbook review.
 
+Account and instrument P&L observations require a fresh callback from the
+selected managed broker account. If no callback arrives before the configured
+market-data timeout, values including position are `null`. `observed_at` is
+the local callback receipt time, not a broker timestamp or a guarantee that the
+data remains current. Requests open or reuse broker P&L subscriptions.
+
 ## Authentication
 
 Before a production rollout, inspect the running Docker settings without printing
