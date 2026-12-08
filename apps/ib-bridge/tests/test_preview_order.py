@@ -904,6 +904,18 @@ async def test_unpriced_pending_order_blocks_even_below_policy_limits():
     assert any('pending exposure' in blocker and 'no usable' in blocker for blocker in guard.blockers)
 
 
+async def test_unmodeled_existing_position_blocks_new_order():
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    original = service.get_symbol_exposure
+    async def exposure(**kwargs):
+        return (await original(**kwargs)).model_copy(update={'unmodeled_position_count': 1})
+    service.get_symbol_exposure = exposure
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                        order_type='LMT', limit_price=100))
+    assert guard.policy_decision == 'blocked'
+    assert any('existing positions' in blocker and 'exposure model' in blocker for blocker in guard.blockers)
+
+
 async def test_pending_limit_uses_account_base_exchange_rate():
     service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False,
                                           risk_max_position_notional=50000, risk_max_daily_new_exposure=50000))

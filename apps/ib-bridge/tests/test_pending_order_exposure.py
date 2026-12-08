@@ -43,6 +43,23 @@ async def test_invalid_position_quantity_fails_closed():
         await exposure_for(positions=[bad])
 
 
+async def test_invalid_quantity_in_other_contract_fails_closed():
+    bad = Position(account='DU123', contract=Contract(conId=999, secType='STK'), position=float('nan'), avgCost=1)
+    with pytest.raises(TradingValidationError, match='position quantity is invalid'):
+        await exposure_for(positions=[bad])
+
+
+@pytest.mark.parametrize(('sec_type', 'multiplier', 'quantity', 'expected'), [
+    ('STK', '', 2, 0), ('CASH', '1', 2, 0), ('FUT', '50', 2, 1),
+    ('OPT', '100', -1, 1), ('', '', 2, 1), ('STK', '100', 2, 1), ('FUT', '50', 0, 0),
+])
+async def test_unmodeled_positions_are_reported(sec_type, multiplier, quantity, expected):
+    position = Position(account='DU123', contract=Contract(conId=999, secType=sec_type, multiplier=multiplier),
+                        position=quantity, avgCost=1)
+    result = await exposure_for(positions=[position])
+    assert result.unmodeled_position_count == expected
+
+
 @pytest.mark.parametrize('con_id', [123, 999])
 @pytest.mark.parametrize('account', ['', ' '])
 async def test_position_without_account_fails_closed(con_id, account):
