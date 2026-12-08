@@ -13,3 +13,8 @@ updates:
     schedule:
       interval: weekly
     labels: ['dependencies']
+  - package-ecosystem: docker
+    directory: /apps/ib-bridge
+    schedule:
+      interval: weekly
+    labels: ['area:security', 'dependencies']

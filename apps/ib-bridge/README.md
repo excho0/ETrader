@@ -571,3 +571,12 @@ Bridge-managed console and file handlers suppress routine Peewee SQL debug
 records and redact Peewee diagnostic messages and tracebacks. This does not
 sanitize historical logs, the SQLite database itself, separately configured
 handlers, or logs from other containers; protect and retain those separately.
+
+### Container base maintenance
+
+The Python base image uses a pinned multi-platform digest and the installer
+version is pinned to match CI. Dependabot checks the Dockerfile weekly and can
+propose base updates; review and rebuild those PRs promptly for security fixes.
+Operating-system packages are still resolved from the configured distribution
+repositories at build time, so this does not make the build bit-for-bit
+reproducible or replace image scanning and release provenance.
