@@ -13,7 +13,8 @@ async def test_generic_quote_falls_back_to_delayed_and_preserves_product():
     contract = Contract(secType="OPT", conId=123, symbol="SPY", currency="USD", exchange="SMART")
     requested = []
     async def discover(query): return [ContractDetails(contract=contract)]
-    async def data(contract, *, market_data_type):
+    async def data(contract, *, market_data_type, signed_quotes):
+        assert signed_quotes
         requested.append(market_data_type)
         ticker = Ticker()
         ticker.marketDataType = market_data_type
@@ -51,7 +52,8 @@ async def test_generic_quote_reports_broker_entitlement_error():
     client = IBGatewayClient(Settings(env="test"))
     contract = Contract(secType="STK", conId=123, symbol="INTC", exchange="SMART", currency="USD")
     async def discover(query): return [ContractDetails(contract=contract)]
-    async def data(contract, *, market_data_type):
+    async def data(contract, *, market_data_type, signed_quotes):
+        assert signed_quotes
         ticker = Ticker()
         ticker._etrader_market_data_errors = [(10089, "Market data subscription required")]
         return ticker
@@ -62,6 +64,59 @@ async def test_generic_quote_reports_broker_entitlement_error():
     result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange="SMART"))
     assert not result.quote_available and result.data_mode == "unavailable"
     assert "10089" in result.availability_note and "subscription" in result.availability_note
+
+
+@pytest.mark.asyncio
+async def test_signed_and_zero_quotes_require_size_and_survive_response():
+    client = IBGatewayClient(Settings(env='test'))
+    contract = Contract(secType='FUT', conId=123, symbol='CL', exchange='NYMEX', currency='USD')
+    async def discover(_): return [ContractDetails(contract=contract)]
+    calls = []
+    async def data(_, *, market_data_type, signed_quotes):
+        calls.append((market_data_type, signed_quotes))
+        ticker = Ticker(marketDataType=market_data_type)
+        ticker.bid, ticker.bidSize, ticker.ask, ticker.askSize = -1, 3, 0, 2
+        ticker.last, ticker.lastSize, ticker.close = -2, 0, -1
+        return ticker
+    client.discover_contracts = discover
+    client.request_market_data = data
+    service = TradingService(Settings(env='test'))
+    service._client = client
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='NYMEX'))
+    assert calls == [(1, True)] and result.quote_available
+    assert (result.bid, result.bid_size, result.ask, result.ask_size) == (-1, 3, 0, 2)
+    assert result.last is None and result.last_size is None and result.close is None
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_nonpositive_values_do_not_suppress_delayed_fallback():
+    client = IBGatewayClient(Settings(env='test'))
+    contract = Contract(secType='FUT', conId=123, symbol='CL', exchange='NYMEX', currency='USD')
+    async def discover(_): return [ContractDetails(contract=contract)]
+    calls = []
+    async def data(_, *, market_data_type, signed_quotes):
+        calls.append(market_data_type)
+        ticker = Ticker(marketDataType=market_data_type)
+        if market_data_type == 1:
+            ticker.bid, ticker.bidSize, ticker.ask, ticker.askSize, ticker.close = -1, 0, 0, 0, -1
+        else:
+            ticker.bid, ticker.bidSize = -5, 4
+        return ticker
+    client.discover_contracts = discover
+    client.request_market_data = data
+    service = TradingService(Settings(env='test'))
+    service._client = client
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='NYMEX'))
+    assert calls == [1, 3] and result.data_mode == 'delayed'
+    assert result.bid == -5 and result.bid_size == 4 and result.ask is None
+
+
+def test_generic_quote_values_reject_nonfinite_and_ambiguous_values():
+    from app.services.products.quote_values import generic_quote_values
+    from types import SimpleNamespace
+    values = generic_quote_values(SimpleNamespace(bid=float('nan'), bidSize=10, ask=-1, askSize=0,
+                                                   last=0, lastSize=float('inf'), close=0))
+    assert all(value is None for value in values.values())
 
 
 @pytest.mark.parametrize(('sec_type', 'multiplier', 'delta', 'mode', 'expected'), [

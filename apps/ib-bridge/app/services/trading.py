@@ -131,6 +131,7 @@ from app.services.news.registry import get_news_adapter
 from app.services import execution_guard, submission_journal
 from app.services.paper_ack import PaperAcknowledgements
 from app.services.products.registry import list_supported_instrument_types
+from app.services.products.quote_values import generic_quote_values
 if TYPE_CHECKING:
     from ib_async import AccountValue as BrokerAccountValue
     from ib_async import ContractDetails
@@ -437,9 +438,6 @@ class TradingService:
                     con_id=query.con_id, exchange=query.exchange)
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
-        def price(value: object) -> float | None:
-            number = self._normalize_optional_float(value)
-            return None if number == -1 else number
         def greeks(value: object) -> OptionGreeks | None:
             if value is None:
                 return None
@@ -452,7 +450,8 @@ class TradingService:
                 option_price=field("optPrice", -1), underlying_price=field("undPrice", -1),
                 present_value_dividends=field("pvDividend", -1),
             )
-        bid, ask, last, close = (price(getattr(ticker, field, None)) for field in ("bid", "ask", "last", "close"))
+        values = generic_quote_values(ticker)
+        bid, ask, last, close = (values[field] for field in ("bid", "ask", "last", "close"))
         quote_time = getattr(ticker, "time", None)
         model_greeks = greeks(getattr(ticker, "modelGreeks", None))
         sensitivity = None
@@ -472,6 +471,7 @@ class TradingService:
             con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
             currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
             bid=bid, ask=ask, last=last, close=close,
+            bid_size=values['bid_size'], ask_size=values['ask_size'], last_size=values['last_size'],
             quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
             model_greeks=model_greeks, model_sensitivity=sensitivity,
             bid_greeks=greeks(getattr(ticker, "bidGreeks", None)),

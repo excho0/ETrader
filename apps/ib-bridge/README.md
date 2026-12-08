@@ -176,6 +176,12 @@ market-data timeout, values including position are `null`. `observed_at` is
 the local callback receipt time, not a broker timestamp or a guarantee that the
 data remains current. Requests open or reuse broker P&L subscriptions.
 
+Generic contract quotes include bid, ask and last sizes when supplied. Zero or
+negative bid, ask and last prices are returned only with a positive matching
+size, which helps distinguish valid signed prices from IB's missing-data
+sentinels. A close of zero or -1 remains ambiguous and is returned as `null`.
+These are observations, not execution or risk approval.
+
 ## Authentication
 
 Before a production rollout, inspect the running Docker settings without printing

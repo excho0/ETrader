@@ -12,6 +12,7 @@ from app.core.errors import PreSendQuoteRejected, TradingConnectionError, Tradin
 from app.core.instrument_types import InstrumentType
 from app.models.trading import BrokerMarginPreviewRequest, ComboHistoryRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.registry import get_product_adapter
+from app.services.products.quote_values import generic_quote_values
 from app.services import execution_guard
 from ib_async import ComboLeg
 
@@ -623,13 +624,13 @@ class IBGatewayClient:
         contract.exchange = exchange.upper()
 
         def has_quote(ticker: Ticker) -> bool:
-            return any(isinstance(v, (int, float)) and math.isfinite(float(v)) and v != -1
-                       for v in (ticker.bid, ticker.ask, ticker.last, ticker.close))
+            values = generic_quote_values(ticker)
+            return any(values[name] is not None for name in ("bid", "ask", "last", "close"))
 
-        ticker = await self.request_market_data(contract, market_data_type=1)
+        ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True)
         errors = list(getattr(ticker, "_etrader_market_data_errors", []))
         if not has_quote(ticker):
-            ticker = await self.request_market_data(contract, market_data_type=3)
+            ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True)
             errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
         if has_quote(ticker):
             return contract, ticker, self.ticker_data_mode(ticker), None
