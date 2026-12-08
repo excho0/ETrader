@@ -139,7 +139,7 @@ async def test_portfolio_discrepancies_do_not_report_complete_valuation():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('security_type', ['OPT', 'FUT', 'FOP', 'BOND', 'CRYPTO', 'EVENT', 'BAG', 'UNKNOWN'])
+@pytest.mark.parametrize('security_type', ['OPT', 'FUT', 'FOP', 'BOND', 'CRYPTO', 'EVENT', 'BAG', 'CASH', 'FOREX', 'UNKNOWN'])
 async def test_risk_snapshot_represents_other_products_without_claiming_exposure(security_type):
     contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType=security_type, multiplier='100')
     position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=10)
@@ -154,8 +154,56 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
     result = await service.get_portfolio_risk_snapshot()
     assert len(result.items) == 1
     item = result.items[0]
-    assert item.instrument_type is None and item.sec_type == security_type and item.con_id == 42
+    if security_type in {'CASH', 'FOREX'}:
+        assert item.instrument_type.value == 'forex'
+    else:
+        assert item.instrument_type is None
+    assert item.sec_type == security_type and item.con_id == 42
     assert item.multiplier == '100' and item.estimated_notional is None and item.notional_base_currency is None
     assert item.broker_market_value == (None if security_type == 'BAG' else 22)
     assert not result.valuation_complete and result.total_gross_notional is None
     assert any('not established' in warning for warning in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_risk_snapshot_rejects_conflicting_fx_wrong_currency_and_missing_equity():
+    contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+    position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
+    broker_contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+    item = SimpleNamespace(account='DU1', contract=broker_contract, position=4, marketPrice=11, marketValue=44)
+    summary = [value('NetLiquidation', 1000, 'ILS'), value('ExchangeRate', 3, 'USD', 'All'),
+               value('ExchangeRate', 4, 'USD', 'All')]
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [item]
+        async def account_summary(self): return summary
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    duplicate = await service.get_portfolio_risk_snapshot()
+    assert not duplicate.valuation_complete and duplicate.total_gross_notional is None
+    summary.pop()
+    broker_contract.currency = 'EUR'
+    wrong_currency = await service.get_portfolio_risk_snapshot()
+    assert not wrong_currency.valuation_complete and wrong_currency.items[0].broker_market_value is None
+    broker_contract.currency = 'USD'
+    summary[:] = [value('RealCurrency', 'ILS', 'BASE'), value('ExchangeRate', 3, 'USD', 'All')]
+    missing_equity = await service.get_portfolio_risk_snapshot()
+    assert not missing_equity.valuation_complete and missing_equity.total_gross_notional is None
+    assert any('net liquidation' in warning for warning in missing_equity.warnings)
+
+
+@pytest.mark.asyncio
+async def test_overflowing_concentration_is_never_reported_as_complete():
+    contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+    position = SimpleNamespace(account='DU1', contract=contract, position=1, avgCost=1)
+    item = SimpleNamespace(account='DU1', contract=contract, position=1, marketPrice=1, marketValue=1e90)
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [item]
+        async def account_summary(self): return [value('NetLiquidation', 1e-300, 'USD')]
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+    assert not result.valuation_complete and result.total_gross_notional is None
+    assert result.items[0].concentration_percent is None
+    assert any('finite' in warning for warning in result.warnings)
