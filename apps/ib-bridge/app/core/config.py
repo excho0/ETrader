@@ -99,7 +99,7 @@ class Settings(BaseSettings):
     ib_client_id: int = 11
     ib_read_only: bool = True
     ib_connect_timeout_seconds: float = 10.0
-    ib_request_timeout_seconds: float = 30.0
+    ib_request_timeout_seconds: float = Field(default=30.0, gt=0, le=300, allow_inf_nan=False)
     ib_market_data_timeout_seconds: float = Field(default=4.0, gt=0, allow_inf_nan=False)
     ib_auto_reconnect: bool = True
     ib_reconnect_interval_seconds: float = Field(default=10.0, gt=0)
