@@ -17,7 +17,8 @@ logger = logging.getLogger("uvicorn.app.lifecycle")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    settings = settings or get_settings()
+    # Copies and mutation may bypass model validation; fail before side effects.
+    settings = Settings.model_validate((settings or get_settings()).model_dump())
     configure_logging(
         settings.log_level,
         log_path=settings.resolved_log_path(),
