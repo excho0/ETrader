@@ -371,19 +371,46 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.fills())
 
-    async def account_pnl(self, *, account: str, model_code: str = "") -> PnL:
+    async def _observe_pnl(self, *, account: str, model_code: str, con_id: int | None):
         await self.ensure_connected()
-        existing = self._ib.pnl(account, model_code)
-        pnl = existing[0] if existing else self._ib.reqPnL(account, model_code)
-        await asyncio.sleep(0.25)
-        return pnl
+        generation = self._session_generation
+        event = self._ib.pnlEvent if con_id is None else self._ib.pnlSingleEvent
+        changed = asyncio.Event()
+        target = None
+        observed = None
+        observed_at = None
 
-    async def symbol_pnl_single(self, *, account: str, model_code: str, con_id: int) -> PnLSingle:
-        await self.ensure_connected()
-        existing = self._ib.pnlSingle(account, model_code, con_id)
-        pnl = existing[0] if existing else self._ib.reqPnLSingle(account, model_code, con_id)
-        await asyncio.sleep(0.25)
-        return pnl
+        def on_update(value):
+            nonlocal observed, observed_at
+            if value is target:
+                observed = copy.copy(value)
+                observed_at = datetime.now(UTC)
+                changed.set()
+
+        event.connect(on_update)
+        try:
+            existing = (self._ib.pnl(account, model_code) if con_id is None
+                        else self._ib.pnlSingle(account, model_code, con_id))
+            if len(existing) > 1:
+                raise TradingValidationError("Ambiguous broker P&L subscription")
+            target = existing[0] if existing else (
+                self._ib.reqPnL(account, model_code) if con_id is None
+                else self._ib.reqPnLSingle(account, model_code, con_id))
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=self._settings.ib_market_data_timeout_seconds)
+            except asyncio.TimeoutError:
+                pass
+            if not self.is_connected() or self._session_generation != generation:
+                raise TradingValidationError("Broker session changed during P&L observation")
+            return observed, observed_at
+        finally:
+            event.disconnect(on_update)
+
+    async def account_pnl(self, *, account: str, model_code: str = "") -> tuple[PnL | None, datetime | None]:
+        return await self._observe_pnl(account=account, model_code=model_code, con_id=None)
+
+    async def symbol_pnl_single(self, *, account: str, model_code: str, con_id: int) -> tuple[PnLSingle | None, datetime | None]:
+        return await self._observe_pnl(account=account, model_code=model_code, con_id=con_id)
 
     async def pnl_subscriptions(self) -> tuple[list[PnL], list[PnLSingle]]:
         await self.ensure_connected()
