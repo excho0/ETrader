@@ -38,7 +38,8 @@ class HistoricalBarsBrokerError(ValueError):
 
 
 class IBGatewayClient:
-    _NONFATAL_MARKET_DATA_ERROR_CODES = frozenset({200, 300, 354, 10089, 10167})
+    # 10167 announces a delayed-data fallback; ticks can still arrive afterward.
+    _NONFATAL_MARKET_DATA_ERROR_CODES = frozenset({200, 300, 354, 10089})
     _HISTORICAL_IP_CONFLICT_FRAGMENT = "Trading TWS session is connected from a different IP address"
 
     def __init__(self, settings: Settings) -> None:
@@ -53,6 +54,7 @@ class IBGatewayClient:
         self._session_generation = 0
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
+        self._market_data_lock = asyncio.Lock()
         self._symbol_search_lock = asyncio.Lock()
         self._last_symbol_search_at: float | None = None
 
@@ -963,6 +965,10 @@ class IBGatewayClient:
         raise ValueError(f"Unable to find open order_id={order_id}")
 
     async def request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False) -> Ticker:
+        async with self._market_data_lock:
+            return await self._request_market_data(contract, market_data_type=market_data_type, signed_quotes=signed_quotes)
+
+    async def _request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False) -> Ticker:
         await self.ensure_connected()
         symbol = getattr(contract, "symbol", None) or "?"
         exchange = getattr(contract, "exchange", None) or "?"
@@ -974,6 +980,15 @@ class IBGatewayClient:
             primary_exchange,
             market_data_type,
         )
+        # ib_async caches tickers by contract even after cancellation. Detach the
+        # old object before subscribing so late ticks and stale prices/Greeks from
+        # an earlier request cannot be mistaken for this observation.
+        wrapper = self._ib.wrapper
+        cached = wrapper.tickers.get(hash(contract))
+        if cached is not None:
+            if any(cached in active for active in wrapper.ticker2ReqId.values()):
+                raise TradingValidationError("Market data subscription already active for this contract")
+            wrapper.tickers.pop(hash(contract), None)
         self._ib.reqMarketDataType(market_data_type)
         try:
             ticker = self._ib.reqMktData(contract, "", False, False)
@@ -986,6 +1001,7 @@ class IBGatewayClient:
                 market_data_type,
             )
             raise
+        ticker.marketDataType = market_data_type
         req_id = self._ib.wrapper.ticker2ReqId.get("mktData", {}).get(ticker)
         captured_errors: list[tuple[int, str]] = []
         # A Ticker may be reused by ib_async. Only ticks observed on this
@@ -996,6 +1012,8 @@ class IBGatewayClient:
         ticker._etrader_ask_received_price = None
 
         def on_tick(updated):
+            if any(tick.tickType in {66, 67, 68, 75} for tick in updated.ticks):
+                updated.marketDataType = 3
             if self.ticker_data_mode(updated) != "live":
                 updated._etrader_bid_received_at = None
                 updated._etrader_ask_received_at = None
@@ -1047,7 +1065,7 @@ class IBGatewayClient:
                         ticker.last,
                         ticker.close,
                     )
-                    return ticker
+                    return copy.copy(ticker)
 
                 if captured_errors:
                     setattr(ticker, "_etrader_market_data_errors", list(captured_errors))
@@ -1061,7 +1079,7 @@ class IBGatewayClient:
                             market_data_type,
                             captured_errors,
                         )
-                        return ticker
+                        return copy.copy(ticker)
 
                 if asyncio.get_running_loop().time() >= deadline:
                     if captured_errors:
@@ -1079,7 +1097,7 @@ class IBGatewayClient:
                         ticker.last,
                         ticker.close,
                     )
-                    return ticker
+                    return copy.copy(ticker)
 
                 await asyncio.sleep(0.2)
         finally:
