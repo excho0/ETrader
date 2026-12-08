@@ -7,6 +7,9 @@ ENV PATH="/app/.venv/bin:${PATH}"
 
 WORKDIR /app
 
+ARG SOURCE_REVISION=unknown
+LABEL org.opencontainers.image.revision=$SOURCE_REVISION
+
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl libstdc++6 && \
     rm -rf /var/lib/apt/lists/*

@@ -43,9 +43,13 @@ Do not use this procedure to enable real-money orders.
 2. Apply the reviewed change during the maintenance window. Recreating the TWS
    container can interrupt the broker session and require interactive sign-in;
    coordinate it separately and never assume broker orders were cancelled.
-3. Run `uv run python scripts/deployment_preflight.py --bridge etrader-ib-bridge
-   --broker etrader-ib-tws` from `apps/ib-bridge` on the host. Use the actual
-   broker container name if different. Resolve every reported blocker; this
+3. Run `uv run python scripts/deployment_preflight.py --expected-revision
+   "$APPROVED_BRIDGE_REVISION" --bridge etrader-ib-bridge --broker etrader-ib-tws`
+   from `apps/ib-bridge` on the host, using the full source commit SHA recorded
+   for the approved image. Preflight compares its OCI source-revision label and
+   blocks if the image is unlabelled or differs. The label is self-reported and
+   only detects accidental drift; deploy the CI-published digest as well. Use
+   the actual broker container name if different. Resolve every reported blocker; this
    inspection does not prove firewall reachability, token strength or account
    identity.
 4. Verify from the relevant host and client networks that unauthorized REST and

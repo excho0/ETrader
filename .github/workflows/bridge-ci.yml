@@ -44,7 +44,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Build container
-        run: docker build -t etrader-bridge-ci .
+        run: docker build --build-arg "SOURCE_REVISION=$GITHUB_SHA" -t etrader-bridge-ci .
       - name: Test isolated non-root container
         run: |
           args=(--rm --network none

@@ -258,10 +258,15 @@ Before a production rollout, inspect the running Docker settings without printin
 tokens or account data:
 
 ```sh
-uv run python scripts/deployment_preflight.py --bridge etrader-ib-bridge --broker etrader-ib-tws
+uv run python scripts/deployment_preflight.py --expected-revision "$APPROVED_BRIDGE_REVISION" --bridge etrader-ib-bridge --broker etrader-ib-tws
 ```
 
-Use the gateway container name if applicable. An external broker cannot be
+Use the full source commit SHA approved for deployment as
+`APPROVED_BRIDGE_REVISION`. The bridge image must carry the matching
+`org.opencontainers.image.revision` label; missing or mismatched provenance is a
+blocker. The label detects accidental drift but is self-reported metadata, not a
+cryptographic attestation; deploy the exact CI-published digest as well. Use the
+gateway container name if applicable. An external broker cannot be
 inspected by this command and must be verified separately. Missing explicit
 security settings are reported as blockers, because image defaults can differ.
 This conservative check requires explicit `IB_READ_ONLY=true` and
