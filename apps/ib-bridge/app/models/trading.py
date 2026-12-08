@@ -762,8 +762,14 @@ class ExecutionQualityResponse(BaseModel):
     notes: list[str] = []
 
 
-class ExecutionReportResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+class ExecutionReportResponse(BaseModel):
+    instrument_type: InstrumentType | None = None
+    sec_type: str
+    contract_id: int
+    account: str
+    execution_id: str | None = None
+    client_id: int | None = None
+    order_reference: str | None = None
     symbol: str
     side: str
     shares: float
@@ -771,6 +777,8 @@ class ExecutionReportResponse(InstrumentTypeAwareModel):
     time: str
     order_id: str | None = None
     perm_id: str | None = None
+    notice: str = ("Cached execution observation only; a fill may be partial, corrected or incomplete. "
+                   "This does not establish final order status or broker history completeness.")
 
 
 class OrderPreviewRequest(InstrumentTypeAwareModel):

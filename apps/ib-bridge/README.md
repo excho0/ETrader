@@ -357,6 +357,15 @@ identities are rejected. The cache may be incomplete and this summary is not
 broker reconciliation. Existing consumers must handle the changed semantics and
 nullable instrument type. See [IBKR execution corrections](https://interactivebrokers.github.io/tws-api/executions_commissions.html).
 
+Recent execution reads are account-scoped, limited to the last 25 cached fills,
+and do not mutate order history. A fill may be partial or later corrected; even
+an empty response does not prove the broker has no other executions. In a
+multi-account session specify the account. Previous bridge versions may have
+written `broker_fill` lifecycle events labeled `Filled` for partial fills;
+verify those historical entries against broker order status and executions.
+Order-status lookup now reports a cached fill as `UNKNOWN` when no open trade is
+visible, because the fill alone does not establish final order status.
+
 Portfolio risk valuation cross-checks known position and portfolio rows by
 account, contract and quantity. `valuation_complete` only describes those
 observed rows; both collections come from broker caches and matching or empty
