@@ -46,6 +46,8 @@ from app.models.trading import (
     ComboQuoteRequest,
     ComboQuoteResponse,
     GenericOpenOrdersResponse,
+    GenericContractPnLRequest,
+    GenericContractPnLResponse,
     GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -203,6 +205,16 @@ async def generic_open_orders(account: str | None = None) -> GenericOpenOrdersRe
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_generic_open_orders(account)
+
+
+@mcp.tool(name='trading_contract_pnl', title='Contract Position P&L',
+          description='Observe P&L for one uniquely resolved broker position contract and managed account; data may be unavailable.',
+          annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False), structured_output=True,
+          meta={'category': 'portfolio', 'risk_tier': 'safe', 'side_effects': 'opens_or_reuses_pnl_subscription'})
+async def contract_pnl(query: GenericContractPnLRequest) -> GenericContractPnLResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_contract_pnl(query)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
