@@ -428,3 +428,26 @@ async def test_pair_scope_exposes_and_binds_request_metadata_for_review(db):
         ApprovalMandateStore.mandate_id == created.mandate_id).execute()
     with pytest.raises(TradingValidationError, match='data is invalid'):
         await svc.get_approval_mandate(created.mandate_id)
+
+
+async def test_pair_scope_rehash_without_matching_order_identity_is_rejected(db):
+    from app.models.trading import OcaPairApprovalScope
+    from app.services.oca_approval_scope import fingerprint
+    svc, created = await approved_intent_service()
+    row = ApprovalMandateStore.get_by_id(created.mandate_id)
+    context = json.loads(row.request_context_json)
+    context['oca_scope']['quantity'] = 4
+    altered = OcaPairApprovalScope.model_validate(context['oca_scope'])
+    context['oca_scope']['fingerprint'] = fingerprint(altered)
+    ApprovalMandateStore.update(request_context_json=json.dumps(context)).where(
+        ApprovalMandateStore.mandate_id == created.mandate_id).execute()
+    with pytest.raises(TradingValidationError, match='data is invalid'):
+        await svc.get_approval_mandate(created.mandate_id)
+
+
+async def test_pair_scope_rejects_requester_column_inconsistency(db):
+    svc = service()
+    created = await svc.create_oca_pair_approval_mandate(OcaPairApprovalRequest(order=order(requester='operator')))
+    ApprovalMandateStore.update(requester='other').where(ApprovalMandateStore.mandate_id == created.mandate_id).execute()
+    with pytest.raises(TradingValidationError, match='data is invalid'):
+        await svc.get_approval_mandate(created.mandate_id)

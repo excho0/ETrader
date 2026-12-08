@@ -4543,8 +4543,9 @@ class TradingService:
                     or scope.account != context.get("risk_account") or scope.base_currency != context.get("risk_currency")
                     or context.get("contract_ids") != [scope.con_id] or symbols != [scope.symbol.upper()]
                     or actions != ["SELL"] or limit != scope.estimated_combined_notional_base
-                    or (scope.scope_version == 2 and any(getattr(scope, key) != context.get(key)
-                        for key in ("requester", "request_source", "agent_id", "run_id", "strategy_id")))):
+                    or (scope.scope_version == 2 and (row.requester != scope.requester
+                        or any(getattr(scope, key) != context.get(key)
+                            for key in ("requester", "request_source", "agent_id", "run_id", "strategy_id"))))):
                 raise ValueError("Inconsistent OCA approval scope")
         return ApprovalMandate(
             mandate_id=row.mandate_id, status=row.status, created_at=row.created_at, expires_at=row.expires_at,
