@@ -23,7 +23,9 @@ async def test_position_response_preserves_broker_contract_identity():
     contract = Contract(conId=123, secType='STK', symbol='ABC', exchange='SMART',
                         primaryExchange='NASDAQ', currency='USD')
     async def positions(): return [Position(account='DU123', contract=contract, position=1, avgCost=10)]
-    service._client = SimpleNamespace(positions=positions)
+    async def connected(): pass
+    service._client = SimpleNamespace(positions=positions, ensure_connected=connected,
+                                      is_connected=lambda: True, _session_generation=1)
     service._record_position_snapshot = lambda *args, **kwargs: None
     result = await service.get_positions()
     assert result[0].con_id == 123 and result[0].primary_exchange == 'NASDAQ'
@@ -80,7 +82,7 @@ async def test_flatten_audit_failure_warns_close_orders_may_have_been_submitted(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['missing', 'duplicate', 'foreign', 'nonfinite'])
+@pytest.mark.parametrize('case', ['missing', 'duplicate', 'foreign', 'nonfinite', 'blank_account'])
 async def test_flatten_rejects_invalid_batch_before_any_submission(case):
     service = TradingService(Settings(env='test'))
     first, second = position('ABC'), position('XYZ')
@@ -92,6 +94,8 @@ async def test_flatten_rejects_invalid_batch_before_any_submission(case):
         second.account = 'DU999'
     if case == 'nonfinite':
         second.position = float('nan')
+    if case == 'blank_account':
+        second.account = '   '
     async def positions(): return [first, second]
     sent = []
     async def close(*args, **kwargs): sent.append(True)

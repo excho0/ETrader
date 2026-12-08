@@ -3603,7 +3603,7 @@ class TradingService:
                 raise TradingValidationError("Cannot flatten: position quantity is invalid")
             if quantity == 0:
                 continue
-            if not position.account or not position.con_id or position.con_id <= 0:
+            if not position.account or not position.account.strip() or not position.con_id or position.con_id <= 0:
                 raise TradingValidationError("Cannot flatten: position account or contract ID is missing")
             identity = (position.account, position.con_id)
             if identity in identities:
