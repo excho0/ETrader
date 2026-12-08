@@ -174,6 +174,9 @@ counts are account-scoped and become `null` when identity is unavailable. These
 checks do not prove that cached broker collections form a complete snapshot.
 Account-summary, position and open-order caches are tied to the active broker
 connection generation; a disconnect or reconnect invalidates the observation.
+Quote and market-snapshot caches also require an active unchanged connection,
+including when serving a cache hit; this does not guarantee quote freshness or
+broker entitlements.
 
 
 Historical bars with missing, nonfinite or inconsistent OHLC values are rejected

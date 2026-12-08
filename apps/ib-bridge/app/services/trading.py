@@ -1938,13 +1938,39 @@ class TradingService:
         )
         return f"{venue} is currently closed per IB trading hours"
 
+    @property
+    def quote_request_timeout_seconds(self) -> float:
+        # Qualification plus one live and up to three delayed observations,
+        # including the delayed retry backoff, all share one bounded deadline.
+        return (max(0.0, self._settings.ib_connect_timeout_seconds)
+                + max(0.0, self._settings.ib_request_timeout_seconds)
+                + 4 * self._settings.ib_market_data_timeout_seconds + 3.0)
+
+    @property
+    def quote_total_timeout_seconds(self) -> float:
+        # Include the optional venue lookup and a small response margin.
+        return self.quote_request_timeout_seconds + self._settings.ib_market_data_timeout_seconds + 3.0
+
+    async def _quote_session_generation(self) -> int:
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            if not self._client.is_connected():
+                raise TradingValidationError("Broker session unavailable for market quote")
+            return self._client._session_generation
+
+    def _assert_quote_session(self, generation: int) -> None:
+        if not self._client.is_connected() or self._client._session_generation != generation:
+            raise TradingValidationError("Broker session changed during market quote observation")
+
     async def get_market_quote(
         self,
         spec: InstrumentContractSpec,
     ) -> MarketQuoteResponse:
-        cache_key = self._instrument_cache_key("market_quote", spec) + f":session={getattr(self._client, '_session_generation', None)}"
+        generation = await self._quote_session_generation()
+        cache_key = self._instrument_cache_key("market_quote", spec) + f":session={generation}"
         async def factory() -> MarketQuoteResponse:
             async with self._request_lock:
+                self._assert_quote_session(generation)
                 self._logger.info(
                     "Starting market quote symbol=%s exchange=%s primary_exchange=%s cache_key=%s",
                     spec.symbol,
@@ -1952,15 +1978,21 @@ class TradingService:
                     spec.primary_exchange,
                     cache_key,
                 )
-                closed_note = await asyncio.wait_for(
-                    self._instrument_closed_note(spec),
-                    timeout=self._settings.ib_market_data_timeout_seconds + 1.0,
-                )
+                try:
+                    closed_note = await asyncio.wait_for(
+                        self._instrument_closed_note(spec),
+                        timeout=self._settings.ib_market_data_timeout_seconds + 1.0,
+                    )
+                except asyncio.TimeoutError:
+                    closed_note = None
+                    self._logger.warning("Venue-hours lookup timed out for symbol=%s", spec.symbol)
+                self._assert_quote_session(generation)
                 try:
                     quote = await asyncio.wait_for(
                         self._client.market_quote(spec),
-                        timeout=self._settings.ib_market_data_timeout_seconds + 1.0,
+                        timeout=self.quote_request_timeout_seconds,
                     )
+                    self._assert_quote_session(generation)
                 except asyncio.TimeoutError:
                     self._logger.warning(
                         "Market quote wrapper timed out symbol=%s exchange=%s primary_exchange=%s",
@@ -2027,7 +2059,9 @@ class TradingService:
                     close=self._normalize_positive_price(quote["ticker"].close),
                 )
 
-        return cast(MarketQuoteResponse, await self._cached_read(cache_key, 3.0, factory))
+        result = cast(MarketQuoteResponse, await self._cached_read(cache_key, 3.0, factory))
+        self._assert_quote_session(generation)
+        return result
 
     @staticmethod
     def _ticker_side_received_at(ticker: object, side: str) -> datetime | None:
@@ -2069,9 +2103,11 @@ class TradingService:
         self,
         spec: InstrumentContractSpec,
     ) -> MarketSnapshotResponse:
-        cache_key = self._instrument_cache_key("market_snapshot", spec) + f":session={getattr(self._client, '_session_generation', None)}"
+        generation = await self._quote_session_generation()
+        cache_key = self._instrument_cache_key("market_snapshot", spec) + f":session={generation}"
         async def factory() -> MarketSnapshotResponse:
             quote = await self.get_market_quote(spec)
+            self._assert_quote_session(generation)
             bid = quote.bid
             ask = quote.ask
             last = quote.last
@@ -2113,7 +2149,9 @@ class TradingService:
                 ),
             )
 
-        return cast(MarketSnapshotResponse, await self._cached_read(cache_key, 3.0, factory))
+        result = cast(MarketSnapshotResponse, await self._cached_read(cache_key, 3.0, factory))
+        self._assert_quote_session(generation)
+        return result
 
     async def get_historical_bars(
         self,
