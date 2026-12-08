@@ -541,6 +541,8 @@ class IBGatewayClient:
         return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
 
     async def combo_contract_quote(self, query: ComboQuoteRequest) -> tuple[Contract, Ticker, str, str | None]:
+        await self.ensure_connected()
+        generation = self._session_generation
         # A BAG conId alone does not identify its legs. Preserve the explicit
         # ordered leg definition instead of qualifying by a shared combo ID.
         contract = Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
@@ -551,13 +553,17 @@ class IBGatewayClient:
             for leg in query.legs])
         errors = []
         ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during combination quote")
         errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
         if not self.combo_ticker_has_value(ticker):
             ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True)
+            if not self.is_connected() or self._session_generation != generation:
+                raise TradingValidationError("Broker session changed during combination quote")
             errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
         if self.combo_ticker_has_value(ticker):
             return contract, ticker, self.ticker_data_mode(ticker), None
-        note = (f"IB market data error {errors[-1][0]}: {errors[-1][1]}" if errors
+        note = (f"IB market data error code {errors[-1][0]}" if errors
                 else "IB did not return a sized combination bid or ask before timeout")
         return contract, ticker, "unavailable", note
 
