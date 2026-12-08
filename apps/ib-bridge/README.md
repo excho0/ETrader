@@ -273,6 +273,14 @@ Examples:
 - `POST /api/v1/trading/orders/approval-mandate`
 - `POST /api/v1/trading/orders/approval-mandate/{mandate_id}/approve`
 
+The MCP smoke script is strictly read-only. Set `AUTH_AGENT_TOKEN` and an
+independently confirmed `IB_PAPER_ACCOUNT`, then run `python scripts/mcp_smoke.py`
+against a loopback MCP URL. It rejects unauthenticated access and mismatched
+Paper identity, uses an allowlist of read tools and prints counts only. It never
+submits, cancels, replaces or flattens orders. `--no-execution` is retained as a
+no-op for compatibility; there is no execution mode. Passing does not establish
+broker reconciliation or LIVE readiness.
+
 The unauthenticated health endpoint returns only status and connection state and
 does not initiate a broker connection. Detailed account IDs, broker endpoint,
 client ID and policy diagnostics moved to the authenticated details endpoint;
