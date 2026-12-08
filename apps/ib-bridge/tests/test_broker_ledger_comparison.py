@@ -85,3 +85,12 @@ def test_comparison_rejects_snapshot_with_unknown_or_different_mode(ledger):
     for mode in ('live', None):
         with pytest.raises(LedgerError, match='broker mode'):
             compare_stock_observations(ledger, snapshot(execution('x.01'), broker_mode=mode), account='DU1')
+
+
+def test_comparison_rejects_future_execution_without_modifying_ledger(ledger):
+    ingest_stock_observations(ledger, snapshot(execution('stored.01')), account='DU1')
+    before = ledger.snapshot('DU1', NOW)
+    future = execution('future.01', executed_at='2026-12-09T00:00:00+00:00')
+    with pytest.raises(LedgerError, match='later than its observation'):
+        compare_stock_observations(ledger, snapshot(execution('stored.01'), future), account='DU1')
+    assert ledger.snapshot('DU1', NOW) == before

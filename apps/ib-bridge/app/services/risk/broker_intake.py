@@ -52,8 +52,12 @@ def _prepare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExe
             timestamp = datetime.fromisoformat(execution.executed_at or '')
             if timestamp.tzinfo is None or timestamp.utcoffset() is None:
                 raise ValueError("timezone required")
-        except (ValueError, TypeError) as exc:
+            execution_utc = timestamp.astimezone(UTC)
+            observation_utc = snapshot.observed_at.astimezone(UTC)
+        except (ValueError, TypeError, OverflowError) as exc:
             raise LedgerError("Execution timestamp must include a timezone") from exc
+        if execution_utc > observation_utc:
+            raise LedgerError("Execution timestamp is later than its observation")
         # Round upwards to whole millionths so conversion never understates the
         # supplied stock notional. Do not infer fees, FX, future corrections or
         # whether the broker supplied all executions.
