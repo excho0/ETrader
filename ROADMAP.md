@@ -30,12 +30,16 @@ as `4127274048fbbf4c51bf9791ed56f6a10b4eced1`; CI published the bridge image
 digest `sha256:fe6fce199ed96aedae8aaf887e5dddefbbb6f5bbb0dbedd4eaade2bffe4a2cd3`,
 and the image's OCI source-revision label was checked against the merge SHA. The
 label is self-reported metadata; the digest identifies the immutable artifact.
-A read-only preflight using the current `dev` checker reports 12 blockers for
-the running bridge, including an exposed port, unsafe or missing authentication
-and execution settings, missing image revision metadata and an uninspected
-external broker. No service was changed or restarted. These checks do not
-establish firewall reachability, account identity, broker-side read-only
-enforcement, complete reconciliation or LIVE readiness.
+A read-only preflight using the current `dev` checker and inspecting both the
+bridge and broker containers reports 14 blockers: the bridge, TWS desktop and
+API ports are published beyond loopback; the bridge image lacks valid source
+revision metadata; authentication, bypass, broker read-only and order settings
+are unsafe or unavailable; credentials fail the conservative validation; and
+`ENV` is not explicitly `prod`. The earlier 12-blocker run did not inspect the
+broker container, so its result had a narrower scope. No service was changed or
+restarted. These checks do not establish firewall reachability, account
+identity, broker-side read-only enforcement, complete reconciliation or LIVE
+readiness.
 
 Automatic deletion of merged source branches is **disabled**: an observed GitHub
 retargeting behavior and the race between a dependency check and deletion can
@@ -128,6 +132,7 @@ that it is running in production.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The running
   bridge is still on Paper with runtime/schema drift from `dev`; the latest
-  preflight against the current `dev` checker reports 12 blockers. A coordinated
-  deployment, credential migration, protected off-host backup, account
+  preflight against the current `dev` checker reports 14 blockers after
+  inspecting the broker container as well. A coordinated deployment, credential
+  migration, protected off-host backup, account
   verification, and operational rehearsal remain before any LIVE order path.
