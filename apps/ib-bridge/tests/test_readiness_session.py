@@ -7,7 +7,7 @@ from app.services.trading import TradingService
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('state', ['stable', 'disconnect', 'reconnect', 'account_error', 'empty', 'unknown_mode', 'wrong_mode'])
+@pytest.mark.parametrize('state', ['stable', 'disconnect', 'reconnect', 'account_error', 'empty', 'duplicate', 'blank', 'unknown_mode', 'wrong_mode'])
 async def test_readiness_does_not_combine_sessions_or_claim_trading_readiness(state):
     service = TradingService(Settings(env='test'))
     client = SimpleNamespace(_session_generation=1, connected=True, connected_mode='paper',
@@ -25,7 +25,13 @@ async def test_readiness_does_not_combine_sessions_or_claim_trading_readiness(st
             client._session_generation += 1
         if state == 'account_error':
             raise RuntimeError('synthetic error')
-        return [] if state == 'empty' else ['DU_TEST']
+        if state == 'empty':
+            return []
+        if state == 'duplicate':
+            return ['DU_TEST', 'DU_TEST']
+        if state == 'blank':
+            return ['DU_TEST', ' ']
+        return ['DU_TEST']
     client.managed_accounts = managed
     service._client = client
     service._approval_queue_count = lambda: 0
