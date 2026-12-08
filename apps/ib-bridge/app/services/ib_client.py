@@ -58,6 +58,9 @@ class IBGatewayClient:
         self._depth_venues_poisoned_generation: int | None = None
         self._market_data_lock = asyncio.Lock()
         self._symbol_search_lock = asyncio.Lock()
+        self._symbol_search_broker = None
+        self._symbol_search_wrapper = None
+        self._symbol_search_original = None
         self._last_symbol_search_at: float | None = None
         self._symbol_search_generation: int | None = None
         self._symbol_search_pending: dict[int, tuple[object, object]] = {}
@@ -70,6 +73,7 @@ class IBGatewayClient:
         self._execution_snapshot_last_request: float | None = None
         self._pnl_lock = asyncio.Lock()
         self._generic_pnl_poisoned_generation: int | None = None
+        self._depth_venues_broker = None
         self._account_summary_observer = None
         self._account_multi_observer = None
         self._market_rule_observer = None
@@ -699,13 +703,18 @@ class IBGatewayClient:
         async with self._depth_venues_lock:
             await self.ensure_connected()
             generation = self._session_generation
+            broker = self._ib
+            if self._depth_venues_broker is None:
+                self._depth_venues_broker = broker
+            elif self._depth_venues_broker is not broker:
+                raise TradingValidationError("Market-depth client changed; create a new client")
             if self._depth_venues_poisoned_generation == generation:
                 raise TradingValidationError("Market-depth venue request unavailable until reconnect")
             key = "mktDepthExchanges"
-            if key in self._ib.wrapper._futures or key in self._ib.wrapper._results:
+            if key in broker.wrapper._futures or key in broker.wrapper._results:
                 raise TradingValidationError("Market-depth venue request already in progress")
             try:
-                rows = await asyncio.wait_for(self._ib.reqMktDepthExchangesAsync(),
+                rows = await asyncio.wait_for(broker.reqMktDepthExchangesAsync(),
                                               timeout=timeout)
                 if rows is None:
                     raise ValueError("Broker returned no venue response")
@@ -715,10 +724,20 @@ class IBGatewayClient:
             except Exception:
                 self._depth_venues_poisoned_generation = generation
             else:
-                if not self.is_connected() or self._session_generation != generation:
+                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
                     raise TradingValidationError("Broker session changed during market-depth venue request")
                 return list(rows)
             raise TradingValidationError("Market-depth venue request failed; reconnect before retrying")
+
+    def _on_symbol_samples(self, req_id, descriptions):
+        if req_id not in self._symbol_search_used_ids:
+            self._symbol_search_original(req_id, descriptions)
+            return
+        pending = self._symbol_search_pending.get(req_id)
+        if pending is not None and self._symbol_search_wrapper._futures.get(req_id) is pending[0]:
+            self._symbol_search_original(req_id, descriptions)
+        # Owned IDs without our matching pending future are tombstones. In
+        # particular, a late symbol reply must not finish a foreign future.
 
     async def search_stock_symbols(self, pattern: str):
         timeout = self._settings.ib_request_timeout_seconds
@@ -728,26 +747,41 @@ class IBGatewayClient:
         async with self._symbol_search_lock:
             await self.ensure_connected()
             generation = self._session_generation
-            wrapper = self._ib.wrapper
+            broker = self._ib
+            if self._symbol_search_broker is None:
+                self._symbol_search_broker = broker
+                self._symbol_search_wrapper = broker.wrapper
+                self._symbol_search_original = broker.wrapper.symbolSamples
+                broker.wrapper.symbolSamples = self._on_symbol_samples
+            elif (self._symbol_search_broker is not broker or self._symbol_search_wrapper is not broker.wrapper
+                    or broker.wrapper.symbolSamples != self._on_symbol_samples):
+                raise TradingValidationError("Symbol search client changed; create a new client")
+            wrapper = broker.wrapper
             if self._symbol_search_generation != generation:
                 self._symbol_search_generation = generation
+                for old_id, (old_future, old_result) in self._symbol_search_pending.items():
+                    if wrapper._futures.get(old_id) is old_future:
+                        wrapper._endReq(old_id)
+                    elif old_id not in wrapper._futures and wrapper._results.get(old_id) is old_result:
+                        wrapper._results.pop(old_id, None)
                 self._symbol_search_pending.clear()
-                self._symbol_search_used_ids.clear()
+                # Late replies can survive reconnect; never reuse an ID for this client object.
             for old_id, (old_future, old_result) in list(self._symbol_search_pending.items()):
                 if wrapper._futures.get(old_id) is not old_future:
                     if old_id not in wrapper._futures and wrapper._results.get(old_id) is old_result:
                         wrapper._results.pop(old_id, None)
                     self._symbol_search_pending.pop(old_id, None)
             if len(self._symbol_search_pending) >= 64 or len(self._symbol_search_used_ids) >= 4096:
-                raise TradingConnectionError("Symbol search pending limit reached; reconnect before retrying")
+                raise TradingConnectionError("Symbol search pending limit or lifetime limit reached; create a new client")
             loop = asyncio.get_running_loop()
             if self._last_symbol_search_at is not None:
                 delay = 1.05 - (loop.time() - self._last_symbol_search_at)
                 if delay > 0:
                     await asyncio.sleep(delay)
-            if not self.is_connected() or self._session_generation != generation:
+            if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
+                    or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples):
                 raise TradingValidationError("Broker session changed during symbol search")
-            req_id = self._ib.client.getReqId()
+            req_id = broker.client.getReqId()
             if (not isinstance(req_id, int) or isinstance(req_id, bool) or req_id <= 0
                     or req_id in wrapper._futures or req_id in wrapper._results or req_id in self._symbol_search_used_ids):
                 raise TradingConnectionError("Invalid broker symbol search request identity")
@@ -759,7 +793,7 @@ class IBGatewayClient:
             failed = False
             timed_out = False
             try:
-                self._ib.client.reqMatchingSymbols(req_id, pattern)
+                broker.client.reqMatchingSymbols(req_id, pattern)
                 result = await asyncio.wait_for(future, timeout=timeout)
             except asyncio.CancelledError:
                 raise
@@ -776,7 +810,8 @@ class IBGatewayClient:
                 raise TradingConnectionError("Broker symbol search timed out")
             if failed:
                 raise TradingConnectionError("Broker symbol search failed")
-            if not self.is_connected() or self._session_generation != generation:
+            if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
+                    or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples):
                 raise TradingValidationError("Broker session changed during symbol search")
             if result is None:
                 raise TradingConnectionError("Broker symbol search returned no response")
