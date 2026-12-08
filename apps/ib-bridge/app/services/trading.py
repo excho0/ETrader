@@ -2143,13 +2143,14 @@ class TradingService:
         concentration_after_trade_percent: float | None = None
         approval_required = False
 
+        if exposure.open_orders_without_known_price:
+            blockers.append("Cannot assess pending exposure: visible open orders have no usable limit or stop price")
+
         if reference_price is None:
             blockers.append("Unable to estimate notional because no reliable reference price is available")
         else:
             estimated_notional = abs(request.quantity) * reference_price
             position_reference_price = max(reference_price, exposure.highest_known_open_order_price or 0)
-            if exposure.open_orders_without_known_price:
-                warnings.append("Some visible open orders have no usable limit or stop price; pending exposure may be understated")
             # Each side can fill independently; opposite orders must not cancel
             # each other out when bounding potential position size.
             potential_long = exposure.current_position + exposure.open_buy_quantity + (request.quantity if request.action == "BUY" else 0)
