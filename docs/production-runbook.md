@@ -33,6 +33,13 @@ verified. Configuration flags in isolation are not a live-readiness test.
   validate backups and restore of the paper and live databases separately. SQLite
   backups must be consistent, including any WAL data; use SQLite's backup API or
   stop the writer before copying. Keep backups encrypted and access-controlled.
+- Compose can build a local development image by default. For a coordinated
+  deployment, set `IB_BRIDGE_IMAGE` to the approved CI-published digest and
+  `IB_BRIDGE_ENV_FILE` to the protected runtime file, then use
+  `docker compose --profile mcp pull ib-bridge` and
+  `docker compose --profile mcp up -d --no-build ib-bridge` from the approved
+  source checkout. This recreates only the bridge service; preflight and the
+  broker/client checks remain mandatory.
 
 All new Paper submissions are temporarily blocked until broker account-value freshness
 and account-wide FX exposure are independently verified. The local receipt time

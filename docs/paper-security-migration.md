@@ -10,7 +10,9 @@ Do not use this procedure to enable real-money orders.
 1. Review and merge the security and deployment changes, record the exact image
    digest and configuration to be deployed, and plan for clients to lose access
    when ports are restricted and authentication is enabled. Confirm an operator
-   can use the broker UI directly throughout the window.
+   can use the broker UI directly throughout the window. Use a checkout of the
+   approved `dev` commit and confirm `git rev-parse HEAD` equals the approved
+   source revision; do not deploy from an unrelated or stale checkout.
 2. Stop automated order generation. In the Paper broker UI independently inspect
    the account, open orders and positions; decide how outstanding orders will be
    managed during the window. Disconnecting the bridge does not cancel orders.
@@ -40,9 +42,21 @@ Do not use this procedure to enable real-money orders.
    bindings. For Compose-managed TWS, verify the bridge targets `ib-tws:7499`
    inside the private Compose network; for an external broker, verify its
    actual host, port and firewall separately.
-2. Apply the reviewed change during the maintenance window. Recreating the TWS
-   container can interrupt the broker session and require interactive sign-in;
-   coordinate it separately and never assume broker orders were cancelled.
+2. Set `IB_BRIDGE_IMAGE` to the immutable CI-published image reference
+   `ghcr.io/excho0/etrader/ib-bridge@sha256:<approved-digest>` and
+   `IB_BRIDGE_ENV_FILE` to the protected runtime environment file. From the
+   approved repository checkout, pull and recreate only the bridge:
+
+   ```sh
+   docker compose --profile mcp pull ib-bridge
+   docker compose --profile mcp up -d --no-build ib-bridge
+   ```
+
+   Apply this during the maintenance window. The bridge disconnects from the
+   broker during recreation; existing orders are not cancelled. Keep TWS or
+   Gateway running and manage any orders in its UI. If the broker container also
+   requires a configuration change, coordinate that separately because it can
+   interrupt the broker session and require interactive sign-in.
 3. Run `uv run python scripts/deployment_preflight.py --expected-revision
    "$APPROVED_BRIDGE_REVISION" --bridge etrader-ib-bridge --broker etrader-ib-tws`
    from `apps/ib-bridge` on the host, using the full source commit SHA recorded

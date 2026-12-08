@@ -55,6 +55,7 @@ services:
 
   ib-bridge:
     profiles: ["mcp"]
+    image: ${IB_BRIDGE_IMAGE:-etrader-ib-bridge:local}
     build:
       context: ./apps/ib-bridge
       dockerfile: Dockerfile
