@@ -53,6 +53,8 @@ class IBGatewayClient:
         self._session_generation = 0
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
+        self._depth_venues_lock = asyncio.Lock()
+        self._depth_venues_poisoned_generation: int | None = None
         self._market_data_lock = asyncio.Lock()
         self._pnl_lock = asyncio.Lock()
 
@@ -545,6 +547,29 @@ class IBGatewayClient:
         if not self.is_connected() or self._session_generation != generation:
             raise TradingValidationError("Broker session changed while reading market rule")
         return increments
+
+    async def market_depth_venues(self):
+        # IBKR does not attach a request ID to this response. A late response
+        # after timeout/cancellation must never satisfy a later request.
+        async with self._depth_venues_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            if self._depth_venues_poisoned_generation == generation:
+                raise TradingValidationError("Market-depth venue request unavailable until reconnect")
+            try:
+                rows = await asyncio.wait_for(self._ib.reqMktDepthExchangesAsync(),
+                                              timeout=self._settings.ib_request_timeout_seconds)
+                if rows is None:
+                    raise ValueError("Broker returned no venue response")
+            except asyncio.CancelledError:
+                self._depth_venues_poisoned_generation = generation
+                raise
+            except Exception as exc:
+                self._depth_venues_poisoned_generation = generation
+                raise TradingValidationError("Market-depth venue request failed; reconnect before retrying") from exc
+            if not self.is_connected() or self._session_generation != generation:
+                raise TradingValidationError("Broker session changed during market-depth venue request")
+            return list(rows)
 
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
         await self.ensure_connected()
