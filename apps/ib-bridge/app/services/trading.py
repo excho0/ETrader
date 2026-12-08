@@ -3413,6 +3413,9 @@ class TradingService:
             if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
                 raise TradingValidationError("OCA preview requires exactly one managed account")
             generation = self._client._session_generation
+            mode = self._client.connected_mode
+            if mode not in {"paper", "live"}:
+                raise TradingValidationError("Broker mode is unavailable for OCA preview")
             await self._verify_risk_session(generation, accounts, "Broker session changed during OCA preview")
         exposure = await self.get_symbol_exposure(instrument_type=request.instrument_type, symbol=request.symbol,
             exchange=request.exchange, currency=request.currency, primary_exchange=request.primary_exchange)
@@ -3441,6 +3444,8 @@ class TradingService:
         fields = ("con_id", "current_position", "open_sell_quantity", "open_buy_quantity", "open_order_count")
         if any(getattr(exposure, field) != getattr(final_exposure, field) for field in fields):
             raise TradingValidationError("OCA preview exposure changed during observation")
+        if self._client.connected_mode != mode:
+            raise TradingValidationError("Broker mode changed during OCA preview")
         if any(leg.account != accounts[0] or leg.con_id != exposure.con_id or leg.action != "SELL"
                or leg.quantity != request.quantity or leg.order_type != expected_type
                for leg, expected_type in ((take_profit, "LMT"), (stop_loss, "STP"))):
@@ -3458,7 +3463,12 @@ class TradingService:
             raise TradingValidationError("OCA preview scenario exceeds supported range") from exc
         if not math.isfinite(projected) or not math.isfinite(short):
             raise TradingValidationError("OCA preview scenario exceeds supported range")
+        from app.services.oca_pair_policy import estimate_pair_policy
+        pair = estimate_pair_policy(take_profit=take_profit, stop_loss=stop_loss,
+            open_order_count=exposure.open_order_count, position_if_both=both, profile=self._policy_profile())
         return OcaPairRiskPreviewResponse(account=accounts[0], con_id=exposure.con_id,
+            combined_estimated_notional_base=pair.combined_notional, estimate_base_currency=pair.base_currency,
+            pair_approval_may_be_required=pair.approval_may_be_required, partial_pair_policy_blockers=pair.blockers,
             observed_position=position, observed_open_sell_quantity=open_sells, quantity_per_leg=request.quantity,
             both_legs_and_observed_sells_position=projected, potential_short_quantity=short,
             take_profit_guardrails=take_profit, stop_loss_guardrails=stop_loss, observed_at=datetime.now(UTC))
