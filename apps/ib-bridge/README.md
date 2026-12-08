@@ -188,6 +188,8 @@ managed-account list during collection. They do not select an account from a
 partial summary when multiple accounts are managed. Account position and order
 counts are account-scoped and become `null` when identity is unavailable. These
 checks do not prove that cached broker collections form a complete snapshot.
+Account-summary, position and open-order caches are tied to the active broker
+connection generation; a disconnect or reconnect invalidates the observation.
 
 Fixed-cash sizing is an offline calculation in the quote currency. Percentage
 sizing requires one managed account and a stable session and converts from its

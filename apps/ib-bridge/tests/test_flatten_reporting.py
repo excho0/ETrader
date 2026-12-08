@@ -23,7 +23,9 @@ async def test_position_response_preserves_broker_contract_identity():
     contract = Contract(conId=123, secType='STK', symbol='ABC', exchange='SMART',
                         primaryExchange='NASDAQ', currency='USD')
     async def positions(): return [Position(account='DU123', contract=contract, position=1, avgCost=10)]
-    service._client = SimpleNamespace(positions=positions)
+    async def connected(): pass
+    service._client = SimpleNamespace(positions=positions, ensure_connected=connected,
+                                      is_connected=lambda: True, _session_generation=1)
     service._record_position_snapshot = lambda *args, **kwargs: None
     result = await service.get_positions()
     assert result[0].con_id == 123 and result[0].primary_exchange == 'NASDAQ'

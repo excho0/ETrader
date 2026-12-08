@@ -936,10 +936,24 @@ class TradingService:
                 self._read_inflight.pop(key, None)
         return value
 
+    async def _account_cache_generation(self) -> int:
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            if not self._client.is_connected():
+                raise TradingValidationError("Broker session unavailable for account observation")
+            return self._client._session_generation
+
+    def _assert_account_cache_generation(self, generation: int) -> None:
+        if not self._client.is_connected() or self._client._session_generation != generation:
+            raise TradingValidationError("Broker session changed during account observation")
+
     async def get_account_summary(self) -> AccountSummaryResponse:
+        generation = await self._account_cache_generation()
         async def factory() -> AccountSummaryResponse:
             async with self._request_lock:
+                self._assert_account_cache_generation(generation)
                 summary = await self._client.account_summary()
+                self._assert_account_cache_generation(generation)
                 return AccountSummaryResponse(
                     account_values=[
                         AccountValue(tag=item.tag, value=item.value, currency=item.currency, account=item.account)
@@ -947,7 +961,9 @@ class TradingService:
                     ]
                 )
 
-        return cast(AccountSummaryResponse, await self._cached_read("account_summary", 2.0, factory))
+        result = cast(AccountSummaryResponse, await self._cached_read(f"account_summary:session={generation}", 2.0, factory))
+        self._assert_account_cache_generation(generation)
+        return result
 
     async def get_account_pnl(self, *, account: str | None = None, model_code: str = "") -> AccountPnLResponse:
         async with self._request_lock:
@@ -1143,9 +1159,12 @@ class TradingService:
         )
 
     async def get_positions(self) -> list[PositionResponse]:
+        generation = await self._account_cache_generation()
         async def factory() -> list[PositionResponse]:
             async with self._request_lock:
+                self._assert_account_cache_generation(generation)
                 positions = await self._client.positions()
+                self._assert_account_cache_generation(generation)
                 responses = [
                     PositionResponse(
                         instrument_type=self._instrument_type_from_contract(item.contract),
@@ -1164,15 +1183,22 @@ class TradingService:
                     self._record_position_snapshot(response, source="broker_positions")
                 return responses
 
-        return cast(list[PositionResponse], await self._cached_read("positions", 2.0, factory))
+        result = cast(list[PositionResponse], await self._cached_read(f"positions:session={generation}", 2.0, factory))
+        self._assert_account_cache_generation(generation)
+        return result
 
     async def get_open_orders(self) -> list[OpenOrderResponse]:
+        generation = await self._account_cache_generation()
         async def factory() -> list[OpenOrderResponse]:
             async with self._request_lock:
+                self._assert_account_cache_generation(generation)
                 trades = await self._client.open_trades()
+                self._assert_account_cache_generation(generation)
                 return [self._open_order_response(trade) for trade in trades]
 
-        return cast(list[OpenOrderResponse], await self._cached_read("open_orders", 2.0, factory))
+        result = cast(list[OpenOrderResponse], await self._cached_read(f"open_orders:session={generation}", 2.0, factory))
+        self._assert_account_cache_generation(generation)
+        return result
 
     async def get_recent_executions(self, requested_account: str | None = None) -> list[ExecutionReportResponse]:
         async with self._request_lock:
