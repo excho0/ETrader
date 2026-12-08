@@ -199,7 +199,9 @@ async def test_guardrails_block_read_only_submission() -> None:
 
 
 @pytest.mark.asyncio
-async def test_guardrails_require_approval_for_large_paper_order() -> None:
+async def test_guardrails_require_approval_for_large_paper_order(monkeypatch) -> None:
+    # Isolate the approval policy from the separate fail-closed execution gate.
+    monkeypatch.setattr("app.services.risk.account_value_execution_gate.require_verified_account_values", lambda: None)
     service = StubTradingService(
         Settings(
             env="test",
@@ -246,7 +248,8 @@ async def test_guardrails_block_attached_exits_on_plain_limit_order() -> None:
 
 
 @pytest.mark.asyncio
-async def test_position_exit_oca_requires_long_position() -> None:
+async def test_position_exit_oca_requires_long_position(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.risk.account_value_execution_gate.require_verified_account_values", lambda: None)
     service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
 
     with pytest.raises(TradingValidationError, match="existing long position"):
@@ -285,7 +288,8 @@ async def test_submit_order_blocks_live_when_live_orders_disabled() -> None:
 
 
 @pytest.mark.asyncio
-async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
+async def test_submit_order_consumes_approved_mandate(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("app.services.risk.account_value_execution_gate.require_verified_account_values", lambda: None)
     service = StubTradingService(
         Settings(
             env="test",
@@ -331,3 +335,68 @@ async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
         assert mandate_after.status == "approved"
     finally:
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_unverified_account_values_block_preview_and_submission() -> None:
+    from unittest.mock import AsyncMock
+
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    request = OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100)
+    guardrails = await service.get_execution_guardrails(request)
+    preview = await service.preview_order(request)
+    assert guardrails.policy_decision == "blocked"
+    assert any("account-wide FX exposure" in reason for reason in guardrails.blockers)
+    assert preview.eligible_for_submission is False
+    assert any("account-wide FX exposure" in warning for warning in preview.warnings)
+
+    service.get_execution_guardrails = AsyncMock(side_effect=AssertionError("must not reach guardrails"))
+    service._submit_normalized_order = AsyncMock()
+    with pytest.raises(TradingValidationError, match="account-wide FX exposure"):
+        await service.submit_order(request)
+    service._submit_normalized_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unverified_account_values_block_oca_before_broker_access() -> None:
+    from unittest.mock import AsyncMock
+
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    service.get_symbol_exposure = AsyncMock()
+    service._client.place_position_exit_oca = AsyncMock()
+    with pytest.raises(TradingValidationError, match="account-wide FX exposure"):
+        await service.submit_position_exit_oca(PositionExitOcaRequest(
+            symbol="AAPL", quantity=1, take_profit_price=102, stop_loss_price=99,
+        ))
+    service.get_symbol_exposure.assert_not_awaited()
+    service._client.place_position_exit_oca.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_policy_reports_effective_submission_separately_from_configuration() -> None:
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, allow_live_orders=True))
+    profile = await service.get_policy_profile()
+    assert profile.paper_order_submission_configured is True
+    assert profile.live_order_submission_configured is True
+    assert profile.paper_order_submission_enabled is False
+    assert profile.live_order_submission_enabled is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("oca", [False, True])
+async def test_existing_idempotent_response_is_available_during_block(oca) -> None:
+    from unittest.mock import Mock
+
+    service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
+    existing = object()
+    service._idempotent_replay = Mock(return_value=existing)
+    if oca:
+        result = await service.submit_position_exit_oca(PositionExitOcaRequest(
+            symbol="AAPL", quantity=1, take_profit_price=102, stop_loss_price=99, client_request_id="known",
+        ))
+    else:
+        result = await service.submit_order(OrderPreviewRequest(
+            symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100, client_request_id="known",
+        ))
+    assert result is existing
+    service._idempotent_replay.assert_called_once_with("known")

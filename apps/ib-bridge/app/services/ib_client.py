@@ -2,11 +2,12 @@ import asyncio
 import logging
 import math
 from typing import Literal, TypedDict
-from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
+from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
 
 from app.core.config import Settings
+from app.core.errors import TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import InstrumentContractSpec
+from app.models.trading import ContractDiscoveryRequest, InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
 
 
@@ -34,6 +35,7 @@ class IBGatewayClient:
         self._connected_mode: Literal["paper", "live"] | None = None
         self._connected_host: str | None = None
         self._connected_port: int | None = None
+        self._session_generation = 0
         self._connect_task: asyncio.Task[None] | None = None
 
     @property
@@ -155,6 +157,7 @@ class IBGatewayClient:
                 self._connected_host = candidate["host"]
                 self._connected_mode = candidate["mode"]
                 self._connected_port = candidate["port"]
+                self._session_generation += 1
                 self._logger.info(
                     "Connected to IB target backend=%s mode=%s host=%s port=%s",
                     candidate["backend"],
@@ -246,6 +249,10 @@ class IBGatewayClient:
     async def positions(self) -> list[Position]:
         await self.ensure_connected()
         return list(self._ib.positions())
+
+    async def portfolio(self) -> list[PortfolioItem]:
+        await self.ensure_connected()
+        return list(self._ib.portfolio())
 
     async def open_trades(self) -> list[Trade]:
         await self.ensure_connected()
@@ -368,6 +375,35 @@ class IBGatewayClient:
         if not details:
             return None
         return details[0]
+
+    async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
+        timeout = self._settings.ib_request_timeout_seconds
+        if not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise TradingValidationError("Contract discovery requires a finite timeout between 0 and 300 seconds")
+        await self.ensure_connected()
+        generation = self._session_generation
+        contract = Contract(
+            secType=query.sec_type.upper(), conId=query.con_id, symbol=query.symbol.upper(),
+            exchange=query.exchange.upper(), currency=query.currency.upper(),
+            primaryExchange=query.primary_exchange.upper(), localSymbol=query.local_symbol,
+            tradingClass=query.trading_class, lastTradeDateOrContractMonth=query.expiry,
+            strike=query.strike, right=query.right.upper(), multiplier=query.multiplier,
+            secIdType=query.sec_id_type.upper(), secId=query.sec_id, includeExpired=query.include_expired,
+            description=query.description, issuerId=query.issuer_id,
+            deltaNeutralContract=(DeltaNeutralContract(conId=query.delta_neutral.con_id, delta=query.delta_neutral.delta,
+                                  price=query.delta_neutral.price) if query.delta_neutral is not None else None),
+            comboLegs=[ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action,
+                                exchange=leg.exchange, openClose=leg.open_close,
+                                shortSaleSlot=leg.short_sale_slot, designatedLocation=leg.designated_location,
+                                exemptCode=leg.exempt_code) for leg in query.combo_legs],
+        )
+        try:
+            details = list(await asyncio.wait_for(self._ib.reqContractDetailsAsync(contract), timeout=timeout))
+        except Exception:
+            raise TradingConnectionError("Broker contract discovery failed or timed out") from None
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during contract discovery")
+        return details
 
     async def request_historical_bars(
         self,
@@ -605,21 +641,7 @@ class IBGatewayClient:
         stop_price: float | None,
         time_in_force: str | None,
     ) -> Trade:
-        await self.ensure_connected()
-        for trade in self._ib.openTrades():
-            if trade.order.orderId != order_id:
-                continue
-            order = trade.order
-            if quantity is not None:
-                order.totalQuantity = quantity
-            if limit_price is not None:
-                order.lmtPrice = limit_price
-            if stop_price is not None:
-                order.auxPrice = stop_price
-            if time_in_force is not None:
-                order.tif = time_in_force
-            return self._ib.placeOrder(trade.contract, order)
-        raise ValueError(f"Unable to find open order_id={order_id}")
+        raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
     async def request_market_data(self, contract: Contract, *, market_data_type: int) -> Ticker:
         await self.ensure_connected()
