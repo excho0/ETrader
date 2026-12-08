@@ -67,6 +67,63 @@ def _build_redacted_settings_error(error: ValidationError, field_names: frozense
     return ValidationError.from_exception_data("Settings", sanitized, hide_input=True)
 
 
+_SAFE_POLICY_ERRORS = frozenset({
+    "Production requires authentication",
+    "Production does not permit MCP authentication bypasses",
+    "Production requires separate agent and execute tokens of at least 24 characters",
+    "Production requires an explicit paper or live broker target",
+})
+_SAFE_NO_CONTEXT_TYPES = frozenset({
+    "missing", "string_type", "int_type", "int_parsing", "float_type", "float_parsing",
+    "bool_type", "bool_parsing", "finite_number", "none_required",
+})
+_SAFE_CONSTRAINT_MESSAGES = {
+    "greater_than": "Value is below the configured minimum",
+    "greater_than_equal": "Value is below the configured minimum",
+    "less_than": "Value exceeds the configured maximum",
+    "less_than_equal": "Value exceeds the configured maximum",
+    "multiple_of": "Value does not satisfy the configured constraint",
+    "too_short": "Value is shorter than permitted",
+    "too_long": "Value is longer than permitted",
+    "string_pattern_mismatch": "Value has an invalid format",
+}
+
+
+def _redact_settings_validation_error(error: ValidationError, field_names: frozenset[str]) -> ValidationError:
+    """Rebuild errors without input values or untrusted custom error context."""
+    try:
+        return _build_redacted_settings_error(error, field_names)
+    except Exception:
+        # A future validator may use an unrecognized or unrenderable schema.
+        return ValidationError.from_exception_data("Settings", [{"type": "value_error", "loc": (), "input": None,
+            "ctx": {"error": ValueError("Invalid configuration")}}], hide_input=True)
+
+
+def _build_redacted_settings_error(error: ValidationError, field_names: frozenset[str]) -> ValidationError:
+    sanitized = []
+    for detail in error.errors(include_url=False, include_input=False):
+        location = detail.get("loc", ())
+        field = location[0] if location and isinstance(location[0], str) and location[0] in field_names else None
+        error_type = detail["type"]
+        item = {"loc": (field,) if field else (), "input": None}
+        if error_type in _SAFE_NO_CONTEXT_TYPES:
+            item["type"] = error_type
+        elif error_type == "literal_error":
+            item.update(type="literal_error", ctx={"expected": "one of the configured values"})
+        elif error_type == "json_invalid":
+            item.update(type="json_invalid", ctx={"error": "Malformed JSON"})
+        else:
+            message = _SAFE_CONSTRAINT_MESSAGES.get(error_type, "Invalid configuration")
+            if error_type == "value_error":
+                candidate = (detail.get("ctx") or {}).get("error")
+                if (type(candidate) is ValueError and len(candidate.args) == 1
+                        and type(candidate.args[0]) is str and candidate.args[0] in _SAFE_POLICY_ERRORS):
+                    message = candidate.args[0]
+            item.update(type="value_error", ctx={"error": ValueError(message)})
+        sanitized.append(item)
+    return ValidationError.from_exception_data("Settings", sanitized, hide_input=True)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
