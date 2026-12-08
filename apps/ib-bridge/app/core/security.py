@@ -37,6 +37,11 @@ class AuthPrincipal:
 
 
 def build_token_map(settings: Settings) -> dict[str, AuthPrincipal]:
+    # Also defend against settings changed via model_copy(update=...) or mutation,
+    # both of which can bypass the model's production validation.
+    if (settings.auth_agent_token and settings.auth_execute_token
+            and settings.auth_agent_token == settings.auth_execute_token):
+        raise ValueError("Agent and execute tokens must be distinct")
     tokens: dict[str, AuthPrincipal] = {}
 
     def register(token: str | None, scopes: set[str]) -> None:
