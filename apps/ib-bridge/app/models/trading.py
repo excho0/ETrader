@@ -197,6 +197,40 @@ class MarketRuleResponse(BaseModel):
     notice: str = "Use the rule for the intended exchange; it does not validate an order or confer trading permission."
 
 
+class StockSymbolSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    pattern: str = Field(min_length=1, max_length=64)
+    limit: int = Field(default=16, ge=1, le=16)
+
+    @field_validator("pattern")
+    @classmethod
+    def printable_pattern(cls, value: str) -> str:
+        if not value.isprintable():
+            raise ValueError("Search pattern must contain printable characters")
+        return value
+
+
+class StockSymbolMatch(BaseModel):
+    con_id: int
+    symbol: str
+    sec_type: str
+    primary_exchange: str
+    currency: str
+    description: str
+    issuer_id: str
+    derivative_sec_types: list[str]
+
+
+class StockSymbolSearchResponse(BaseModel):
+    pattern: str
+    matches: list[StockSymbolMatch]
+    broker_returned_count: int
+    truncated_by_limit: bool
+    broker_may_have_more: bool
+    notice: str = ("IBKR matching-symbol search can return other security types, returns at most 16 results and derivative types are hints; "
+                   "qualify individual contracts before requesting data. This is not a complete securities catalog.")
+
+
 class GenericContractQuoteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     con_id: int = Field(gt=0)

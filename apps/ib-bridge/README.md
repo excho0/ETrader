@@ -309,6 +309,10 @@ an order without a broker-reported account is rejected as ambiguous.
 `trading_contract_capabilities` list implemented paths by security type.
 Conditional paths do not establish broker availability, permissions, complete
 data or readiness for execution. LIVE execution remains blocked.
+`POST /api/v1/trading/contracts/stock-symbol-search` and MCP
+`trading_search_stock_symbols` search broker symbol/name candidates. Results can
+include other security types, so inspect `sec_type` and qualify a contract before
+use. The broker caps matches at 16; pacing applies to this connection only.
 `POST /api/v1/trading/contracts/combo-history` and MCP
 `trading_combo_contract_history` request broker-derived historical bars for
 explicit combination legs. Availability depends on the broker and entitlements;
