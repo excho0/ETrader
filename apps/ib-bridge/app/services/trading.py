@@ -851,19 +851,28 @@ class TradingService:
 
     async def get_account_pnl(self, *, account: str | None = None, model_code: str = "") -> AccountPnLResponse:
         async with self._request_lock:
-            resolved_account = account
-            if not resolved_account:
-                summary = await self._client.account_summary()
-                resolved_account = self._preferred_account(summary)
-            if not resolved_account:
-                raise TradingValidationError("Unable to determine IB account for P&L subscription")
-            pnl = await self._client.account_pnl(account=resolved_account, model_code=model_code)
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            resolved_account = account or (accounts[0] if len(accounts) == 1 else None)
+            if not resolved_account or resolved_account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
+            pnl, observed_at = await self._client.account_pnl(account=resolved_account, model_code=model_code)
+            await self._verify_risk_session(generation, accounts, "Broker session changed during P&L observation")
+            if (pnl is None) != (observed_at is None):
+                raise TradingValidationError("Broker P&L observation is incomplete")
+            if pnl is not None and (pnl.account != resolved_account or pnl.modelCode != model_code):
+                raise TradingValidationError("Broker P&L identity does not match the requested account")
             return AccountPnLResponse(
                 account=str(getattr(pnl, "account", None) or resolved_account),
                 model_code=str(getattr(pnl, "modelCode", None) or model_code),
                 daily_pnl=self._normalize_optional_float(getattr(pnl, "dailyPnL", None)),
                 unrealized_pnl=self._normalize_optional_float(getattr(pnl, "unrealizedPnL", None)),
                 realized_pnl=self._normalize_optional_float(getattr(pnl, "realizedPnL", None)),
+                observed_at=observed_at.isoformat() if observed_at else None,
+                notice=("Timestamp is local receipt time, not broker data time; completeness and ongoing freshness are unverified."
+                        if observed_at else "No fresh broker P&L callback arrived before timeout; values are unavailable."),
             )
 
     async def get_symbol_pnl(
@@ -874,18 +883,28 @@ class TradingService:
         model_code: str = "",
     ) -> SymbolPnLResponse:
         async with self._request_lock:
-            resolved_account = account
-            if not resolved_account:
-                summary = await self._client.account_summary()
-                resolved_account = self._preferred_account(summary)
-            if not resolved_account:
-                raise TradingValidationError("Unable to determine IB account for symbol P&L subscription")
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            resolved_account = account or (accounts[0] if len(accounts) == 1 else None)
+            if not resolved_account or resolved_account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
             contract = await self._client.qualify_contract(spec)
-            pnl = await self._client.symbol_pnl_single(
+            await self._verify_risk_session(generation, accounts, "Broker session changed during P&L observation")
+            if not contract.conId or contract.conId <= 0:
+                raise TradingValidationError("P&L requires a qualified broker contract ID")
+            pnl, observed_at = await self._client.symbol_pnl_single(
                 account=resolved_account,
                 model_code=model_code,
                 con_id=int(contract.conId),
             )
+            await self._verify_risk_session(generation, accounts, "Broker session changed during P&L observation")
+            if (pnl is None) != (observed_at is None):
+                raise TradingValidationError("Broker P&L observation is incomplete")
+            if pnl is not None and (pnl.account != resolved_account or pnl.modelCode != model_code
+                                    or pnl.conId != contract.conId):
+                raise TradingValidationError("Broker P&L identity does not match the requested position")
             return SymbolPnLResponse(
                 instrument_type=spec.instrument_type,
                 account=str(getattr(pnl, "account", None) or resolved_account),
@@ -900,6 +919,9 @@ class TradingService:
                 realized_pnl=self._normalize_optional_float(getattr(pnl, "realizedPnL", None)),
                 position=self._normalize_optional_float(getattr(pnl, "position", None)),
                 value=self._normalize_optional_float(getattr(pnl, "value", None)),
+                observed_at=observed_at.isoformat() if observed_at else None,
+                notice=("Timestamp is local receipt time, not broker data time; completeness and ongoing freshness are unverified."
+                        if observed_at else "No fresh broker P&L callback arrived before timeout; values are unavailable."),
             )
 
     async def get_pnl_subscriptions(self) -> PnLSubscriptionsResponse:
