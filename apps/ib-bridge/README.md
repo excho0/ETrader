@@ -580,3 +580,13 @@ propose base updates; review and rebuild those PRs promptly for security fixes.
 Operating-system packages are still resolved from the configured distribution
 repositories at build time, so this does not make the build bit-for-bit
 reproducible or replace image scanning and release provenance.
+
+### Submission status fields
+
+The policy profile separates configured order flags from current Paper binding
+prerequisites. `paper_order_submission_enabled` is false unless the existing
+local broker binding passes its Paper, writable connection and account checks;
+a true value is not an order approval and can change immediately. The account
+risk snapshot uses the same Paper status. LIVE submission is hard-blocked and
+`live_order_submission_enabled` remains false even if its configuration flag is
+true. Clients relying on the earlier flag-only meaning must handle this change.

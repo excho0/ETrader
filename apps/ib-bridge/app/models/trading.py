@@ -872,6 +872,7 @@ class AccountRiskSnapshotResponse(BaseModel):
     connected_mode: str | None = None
     max_order_quantity: float
     paper_order_submission_enabled: bool
+    paper_order_submission_configured: bool = False
     policy_mode: str | None = None
     notice: str = "Broker collections are observations; completeness and continuous freshness are not established."
 
@@ -985,6 +986,9 @@ class PolicyProfileResponse(BaseModel):
     approval_trade_notional: float
     paper_order_submission_enabled: bool
     live_order_submission_enabled: bool
+    paper_order_submission_configured: bool = False
+    live_order_submission_configured: bool = False
+    submission_status_notice: str = "Paper status reflects current account-binding prerequisites, not per-order approval; LIVE is blocked."
 
 
 class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):

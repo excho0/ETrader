@@ -1190,6 +1190,18 @@ class TradingService:
 
         return cast(NewsArticleResponse, await self._cached_read(cache_key, 300.0, factory))
 
+    def _paper_submission_binding_ready(self) -> bool:
+        # Inspect the existing local binding without connecting or sending orders.
+        # Per-order risk, approvals and broker acceptance remain separate checks.
+        binding = getattr(self._client, "_paper_order_binding", None)
+        if not callable(binding):
+            return False
+        try:
+            binding()
+        except Exception:
+            return False
+        return True
+
     async def get_policy_profile(self) -> PolicyProfileResponse:
         profile = self._policy_profile()
         return PolicyProfileResponse(
@@ -1207,8 +1219,10 @@ class TradingService:
             wide_spread_bps=profile.wide_spread_bps,
             require_approval_for_all=profile.require_approval_for_all,
             approval_trade_notional=profile.approval_trade_notional,
-            paper_order_submission_enabled=self._settings.allow_paper_orders,
-            live_order_submission_enabled=self._settings.allow_live_orders,
+            paper_order_submission_enabled=self._paper_submission_binding_ready(),
+            live_order_submission_enabled=False,
+            paper_order_submission_configured=self._settings.allow_paper_orders,
+            live_order_submission_configured=self._settings.allow_live_orders,
         )
 
     async def get_positions(self) -> list[PositionResponse]:
@@ -2430,7 +2444,8 @@ class TradingService:
                               if account and all(isinstance(getattr(getattr(item, 'order', None), 'account', None), str) and item.order.account.strip() for item in trades) else None),
             connected_mode=self._client.connected_mode,
             max_order_quantity=self._settings.max_order_quantity,
-            paper_order_submission_enabled=self._settings.allow_paper_orders,
+            paper_order_submission_enabled=self._paper_submission_binding_ready(),
+            paper_order_submission_configured=self._settings.allow_paper_orders,
             policy_mode=profile.name,
         )
 
