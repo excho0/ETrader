@@ -28,6 +28,7 @@ def test_safe_explicit_configuration_and_no_credential_leak():
     serialized = json.dumps(result)
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
     assert "does not verify" in result["notice"]
+    assert "broker-side read-only enforcement" in result["notice"]
 
 
 def test_wildcard_ipv4_ipv6_and_auth_bypasses_are_blockers():
@@ -160,3 +161,30 @@ def test_whitespace_padded_booleans_are_not_mistaken_for_effective_values(key, v
     result = assess(container({key: value}), container())
     assert code in {item["code"] for item in result["findings"]}
     assert result["blocker_count"] > 0
+
+
+@pytest.mark.parametrize(('key', 'value', 'expected'), [
+    ('IB_READ_ONLY', 'false', 'broker_read_only_unsafe'),
+    ('IB_READ_ONLY', 'invalid', 'broker_read_only_unknown'),
+    ('IB_READ_ONLY', ' true ', 'broker_read_only_unknown'),
+    ('ALLOW_PAPER_ORDERS', 'true', 'paper_orders_unsafe'),
+    ('ALLOW_PAPER_ORDERS', 'invalid', 'paper_orders_unknown'),
+    ('ALLOW_PAPER_ORDERS', ' false ', 'paper_orders_unknown'),
+])
+def test_preflight_requires_explicit_safe_paper_settings(key, value, expected):
+    result = assess(container({key: value}), container())
+    assert expected in {finding['code'] for finding in result['findings'] if finding['severity'] == 'blocker'}
+    assert result['blocker_count'] > 0
+    assert AGENT_SECRET not in json.dumps(result) and EXEC_SECRET not in json.dumps(result)
+
+
+@pytest.mark.parametrize(('key', 'expected'), [
+    ('IB_READ_ONLY', 'broker_read_only_unknown'),
+    ('ALLOW_PAPER_ORDERS', 'paper_orders_unknown'),
+])
+def test_missing_paper_safety_setting_is_a_blocker(key, expected):
+    bridge = container()
+    bridge['Config']['Env'] = [item for item in bridge['Config']['Env'] if not item.startswith(key + '=')]
+    result = assess(bridge, container())
+    assert expected in {finding['code'] for finding in result['findings'] if finding['severity'] == 'blocker'}
+    assert result['blocker_count'] > 0
