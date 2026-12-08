@@ -2843,46 +2843,7 @@ class TradingService:
 
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
-        if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
-            raise TradingValidationError("Order replacement requires an explicit paper target until modification risk checks are implemented")
-        if not self._settings.allow_paper_orders or self._settings.ib_read_only:
-            raise TradingValidationError("Order replacement is blocked when paper submission is disabled or the broker is read-only")
-        try:
-            async with self._request_lock:
-                trade = await self._client.replace_order(
-                    order_id=int(request.order_id),
-                    quantity=request.quantity,
-                    limit_price=request.limit_price,
-                    stop_price=request.stop_price,
-                    time_in_force=request.time_in_force,
-                )
-        except ValueError as exc:
-            raise TradingValidationError(str(exc)) from exc
-        response = OrderSubmissionResponse(
-            instrument_type=self._instrument_type_from_contract(trade.contract),
-            order_id=str(trade.order.orderId),
-            status=str(trade.orderStatus.status),
-            symbol=trade.contract.symbol,
-            action=trade.order.action,
-            quantity=float(trade.order.totalQuantity),
-            order_type=trade.order.orderType,
-            limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
-            stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
-            time_in_force=str(getattr(trade.order, "tif", "DAY")),
-        )
-        self._audit_logger.info("order_replaced order_id=%s", request.order_id)
-        await self._write_audit_event(
-            "order_replaced",
-            {
-                "order_id": request.order_id,
-                "quantity": request.quantity,
-                "limit_price": request.limit_price,
-                "stop_price": request.stop_price,
-                "time_in_force": request.time_in_force,
-            },
-        )
-        self._record_order_lifecycle_from_submission(response, "order_replaced")
-        return response
+        raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
     async def _capture_paper_order_binding(self) -> tuple[int, str]:
         async with self._request_lock:
@@ -3013,9 +2974,9 @@ class TradingService:
         return self._settings.ib_preferred_mode
 
     def _assert_live_order_submission_allowed(self) -> None:
-        if self._execution_mode() == "live" and not self._settings.allow_live_orders:
+        if self._execution_mode() == "live":
             raise TradingValidationError(
-                "Live order submission is disabled by configuration. Set ALLOW_LIVE_ORDERS=true only after completing the live trading runbook."
+                "Live order submission is disabled until execution risk controls are verified."
             )
 
     def _approval_mandate_response(self, mandate: ApprovalMandate) -> ApprovalMandateResponse:
