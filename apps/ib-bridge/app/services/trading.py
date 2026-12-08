@@ -768,79 +768,97 @@ class TradingService:
             )
         return history
 
-    async def get_execution_quality(self, order_id: str) -> ExecutionQualityResponse:
-        lifecycle_query = cast(
-            ModelSelect,
-            OrderLifecycleRecord.select().where(OrderLifecycleRecord.order_id == order_id),
-        )
-        lifecycle_query = cast(ModelSelect, lifecycle_query.order_by(OrderLifecycleRecord.updated_at.desc()))
-        lifecycle = cast(OrderLifecycleRecord | None, lifecycle_query.first())
-        if lifecycle is None:
-            raise TradingValidationError(f"Unknown order_id={order_id}")
+    async def get_execution_quality(self, order_id: str, *, requested_account: str | None = None,
+                                    client_id: int | None = None) -> ExecutionQualityResponse:
+        if not re.fullmatch(r"[0-9]{1,10}", order_id):
+            raise TradingValidationError("Order ID must be a numeric broker order ID")
+        if client_id is not None and (isinstance(client_id, bool) or not isinstance(client_id, int) or client_id < 0):
+            raise TradingValidationError("Client ID must be a non-negative integer")
+        if requested_account is not None and not requested_account.strip():
+            raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
-            fills = await self._client.fills()
-        fill = next((item for item in reversed(fills) if str(item.execution.orderId) == order_id), None)
-        if fill is None:
-            raise TradingValidationError(f"No execution fill found for order_id={order_id}")
-        lifecycle_symbol = cast(str | None, lifecycle.symbol)
-        fill_instrument_type = self._instrument_type_from_contract(fill.contract)
-        reference_price = None
-        data_mode = None
-        try:
-            snapshot = await self.get_instrument_snapshot(
-                InstrumentContractSpec(
-                    instrument_type=fill_instrument_type,
-                    symbol=lifecycle_symbol or fill.contract.symbol,
-                    exchange=getattr(fill.contract, "exchange", None) or "SMART",
-                    currency=fill.contract.currency,
-                    primary_exchange=getattr(fill.contract, "primaryExchange", None),
-                )
-            )
-            reference_price = snapshot.mid_price or snapshot.last or snapshot.close
-            data_mode = snapshot.data_mode
-        except Exception:
-            pass
-        fill_price = float(fill.execution.price)
-        lifecycle_limit_price = cast(str | None, lifecycle.limit_price)
-        lifecycle_action = cast(str | None, lifecycle.action)
-        lifecycle_order_type = cast(str | None, lifecycle.order_type)
-        lifecycle_quantity = cast(str | None, lifecycle.quantity)
-        limit_price = self._deserialize_optional_float(lifecycle_limit_price)
-        quantity = self._deserialize_optional_float(lifecycle_quantity)
-        baseline = limit_price or reference_price
-        estimated_slippage = None
-        estimated_slippage_bps = None
-        notes: list[str] = []
-        if baseline and baseline > 0:
-            if (lifecycle_action or "").upper() == "BUY":
-                estimated_slippage = fill_price - baseline
+            accounts = await self._client.managed_accounts()
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1 and accounts[0]:
+                account = accounts[0]
             else:
-                estimated_slippage = baseline - fill_price
-            estimated_slippage_bps = (estimated_slippage / baseline) * 10000
-        else:
-            notes.append("No baseline price available for slippage estimate")
-        quality = "good"
-        if estimated_slippage_bps is not None and estimated_slippage_bps > 25:
-            quality = "poor"
-        elif estimated_slippage_bps is not None and estimated_slippage_bps > 5:
-            quality = "fair"
-        if data_mode == "delayed":
-            notes.append("Reference price used delayed market data")
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
+            fills = await self._client.fills()
+            accounts_after = await self._client.managed_accounts()
+            if not self._client.is_connected() or self._client._session_generation != generation or accounts_after != accounts:
+                raise TradingValidationError("Broker session changed while reading executions")
+        selected = []
+        for fill in fills:
+            execution = fill.execution
+            if str(getattr(execution, "orderId", "")) != order_id:
+                continue
+            fill_account = getattr(execution, "acctNumber", "")
+            if not fill_account:
+                raise TradingValidationError("Matching execution lacks account identity")
+            if fill_account != account:
+                continue
+            fill_client = getattr(execution, "clientId", None)
+            if isinstance(fill_client, bool) or not isinstance(fill_client, int) or fill_client < 0:
+                raise TradingValidationError("Matching execution lacks a valid client ID")
+            if client_id is None or fill_client == client_id:
+                selected.append(fill)
+        if not selected:
+            raise TradingValidationError("No matching cached execution is visible for this account and client")
+        clients = {fill.execution.clientId for fill in selected}
+        perm_ids = {getattr(fill.execution, "permId", None) for fill in selected}
+        contracts = {(getattr(fill.contract, "conId", 0), str(getattr(fill.contract, "secType", "") or "").upper()) for fill in selected}
+        if (len(clients) != 1 or len(perm_ids) != 1 or len(contracts) != 1
+                or any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in perm_ids)
+                or any(isinstance(con_id, bool) or not isinstance(con_id, int) or con_id <= 0 or not sec_type or sec_type == "BAG"
+                       for con_id, sec_type in contracts)):
+            raise TradingValidationError("Execution identity is ambiguous; verify account, client, permanent ID and contract")
+        seen_ids: set[str] = set()
+        correction_roots: set[str] = set()
+        values: list[tuple[float, float]] = []
+        sides: set[str] = set()
+        for fill in selected:
+            execution = fill.execution
+            execution_id = getattr(execution, "execId", "")
+            if not isinstance(execution_id, str) or not execution_id or execution_id in seen_ids:
+                raise TradingValidationError("Execution IDs are missing or duplicated")
+            seen_ids.add(execution_id)
+            root, separator, suffix = execution_id.rpartition(".")
+            if separator and suffix.isdigit():
+                if root in correction_roots:
+                    raise TradingValidationError("Execution corrections require broker reconciliation")
+                correction_roots.add(root)
+            if getattr(execution, "pendingPriceRevision", None) is not False:
+                raise TradingValidationError("Execution price revision state is pending or unavailable")
+            shares = self._normalize_optional_float(execution.shares)
+            price = self._normalize_optional_float(execution.price)
+            side = self._normalize_broker_side(execution.side)
+            if shares is None or shares <= 0 or price is None or side not in {"BUY", "SELL"}:
+                raise TradingValidationError("Execution quantity, price or side is invalid")
+            sides.add(side)
+            values.append((shares, price))
+        if len(sides) != 1:
+            raise TradingValidationError("Execution sides are inconsistent")
+        try:
+            total = math.fsum(quantity for quantity, _ in values)
+            weighted = math.fsum(quantity * price for quantity, price in values) / total
+        except (OverflowError, ZeroDivisionError):
+            raise TradingValidationError("Observed execution totals are invalid") from None
+        if not math.isfinite(total) or not math.isfinite(weighted):
+            raise TradingValidationError("Observed execution totals are invalid")
+        contract_id, sec_type = next(iter(contracts))
         return ExecutionQualityResponse(
-            instrument_type=fill_instrument_type,
-            order_id=order_id,
-            symbol=lifecycle_symbol or fill.contract.symbol,
-            action=lifecycle_action,
-            order_type=lifecycle_order_type,
-            quantity=quantity,
-            submitted_limit_price=limit_price,
-            fill_price=fill_price,
-            reference_price=reference_price,
-            estimated_slippage=estimated_slippage,
-            estimated_slippage_bps=estimated_slippage_bps,
-            data_mode=data_mode,
-            quality=quality,
-            notes=notes,
+            instrument_type=(InstrumentType.STOCK if sec_type == "STK" else
+                             InstrumentType.FOREX if sec_type in {"CASH", "FOREX"} else None),
+            account=account, client_id=next(iter(clients)), perm_id=next(iter(perm_ids)),
+            sec_type=sec_type, contract_id=contract_id, order_id=order_id, symbol=selected[0].contract.symbol,
+            action=next(iter(sides)), fill_price=weighted, quality="unknown",
+            observed_fill_count=len(values), observed_fill_quantity=total, execution_ids=sorted(seen_ids),
+            notes=["Fill price is a quantity-weighted average of visible cached executions only; history may be incomplete.",
+                   "No execution-time benchmark, order completion or commissions are established; quality and slippage are unavailable."],
         )
 
     async def get_recent_audit_events(self, limit: int = 50) -> list[AuditEventResponse]:

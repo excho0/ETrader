@@ -652,15 +652,15 @@ async def order_status(order_id: str) -> OrderStatusResponse:
 @mcp.tool(
     name="trading_execution_quality",
     title="Execution Quality",
-    description="Estimate execution quality for a filled order using persisted lifecycle data, fill price, and current market reference context.",
+    description="Summarize identified cached fills; execution quality and slippage remain unknown without a verified execution-time benchmark.",
     annotations=READ_ONLY,
     structured_output=True,
     meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
 )
-async def execution_quality(order_id: str) -> ExecutionQualityResponse:
+async def execution_quality(order_id: str, account: str | None = None, client_id: int | None = None) -> ExecutionQualityResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_execution_quality(order_id)
+        return await service.get_execution_quality(order_id, requested_account=account, client_id=client_id)
 
 
 @mcp.tool(
