@@ -27,7 +27,9 @@ def test_broker_errors_access_paths_and_tracebacks_do_not_leak(tmp_path, capsys)
         "192.0.2.25:1234", "GET", f"/account/{account}?token={token}", "1.1", 200)
     for handler in logging.getLogger("uvicorn").handlers:
         handler.flush()
-    text = log_path.read_text() + capsys.readouterr().err
+    file_text = log_path.read_text()
+    assert "IBKR error code 321" in file_text and "HTTP GET status=200" in file_text
+    text = file_text + capsys.readouterr().err
     assert account not in text and token not in text and "192.0.2.25" not in text
     assert "IBKR error code 321" in text
     assert "order_submitted; details withheld" in text
@@ -74,3 +76,35 @@ def test_database_sql_parameters_and_errors_are_not_logged_even_in_debug(tmp_pat
     finally:
         db.close()
         db_logger.setLevel(logging.WARNING)
+
+
+def test_forged_sanitized_markers_cannot_bypass_filters():
+    from app.core.logging import AccessPrivacyFilter, BrokerPrivacyFilter
+
+    record = logging.LogRecord('ib_async.wrapper', logging.ERROR, '', 0, 'secret %s', ('CANARY',), None)
+    record._etrader_privacy_sanitized = True
+    assert BrokerPrivacyFilter().filter(record)
+    assert 'CANARY' not in record.getMessage()
+    access = logging.LogRecord('uvicorn.access', logging.INFO, '', 0, 'secret path CANARY', (), None)
+    access._etrader_access_sanitized = True
+    assert AccessPrivacyFilter().filter(access)
+    assert 'CANARY' not in access.getMessage()
+
+
+def test_malformed_access_method_is_safely_redacted():
+    from app.core.logging import AccessPrivacyFilter
+    record = logging.LogRecord('uvicorn.access', logging.INFO, '', 0, 'ignored', ('client', [], 'CANARY', '1.1', 200), None)
+    assert AccessPrivacyFilter().filter(record)
+    assert 'CANARY' not in record.getMessage()
+    assert 'UNKNOWN' in record.getMessage()
+
+
+def test_framework_warnings_are_redacted(tmp_path):
+    path = tmp_path / 'framework.log'
+    configure_logging('DEBUG', log_path=str(path))
+    logger = logging.getLogger('uvicorn.error')
+    logger.warning('Broker warning PRIVATE_CANARY_987')
+    for handler in logger.handlers:
+        handler.flush()
+    assert 'PRIVATE_CANARY_987' not in path.read_text()
+    assert 'Sensitive diagnostic details withheld' in path.read_text()
