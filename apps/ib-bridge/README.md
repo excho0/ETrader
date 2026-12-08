@@ -114,10 +114,13 @@ MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 
 New Paper and LIVE orders, including reductions and OCA exits, are blocked until
 independent verification of broker account-value freshness and account-wide FX
-exposure is implemented and reviewed. Configuration flags alone cannot enable
-submission. Where the existing configuration permits retries, recorded
-idempotent responses remain available. Cancellation remains available; use the broker interface for position
-management while new submissions are blocked.
+exposure is implemented and reviewed. LIVE also remains blocked until cumulative
+daily exposure is enforced; the current gross-position estimate is not a daily
+limit, and `ALLOW_LIVE_ORDERS=true` cannot override this gate. LIVE order
+replacement remains blocked until modification risk checks are implemented.
+Where the existing configuration permits retries, recorded idempotent responses
+remain available. Cancellation remains available; use the broker interface for
+position management while new submissions are blocked.
 
 This repository change does not update a running deployment. Check the deployed
 version and settings before relying on any of these safeguards.
@@ -333,7 +336,8 @@ and define retention separately before production rollout.
 
 The [experimental daily exposure ledger](docs/daily-exposure-ledger.md) is an
 internal, unreconciled storage prototype; it is not connected to order
-submission and cannot authorize trades. LIVE execution remains blocked.
+submission and cannot authorize trades. LIVE execution remains blocked even
+when `ALLOW_LIVE_ORDERS=true` is configured.
 
 `POST /api/v1/trading/contracts/combo-history` and MCP
 `trading_combo_contract_history` request broker-derived history for explicit,
