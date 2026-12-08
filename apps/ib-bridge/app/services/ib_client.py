@@ -788,6 +788,7 @@ class IBGatewayClient:
             raise TradingValidationError("Contract discovery requires a finite timeout between 0 and 300 seconds")
         await self.ensure_connected()
         generation = self._session_generation
+        broker = self._ib
         contract = Contract(
             secType=query.sec_type.upper(), conId=query.con_id, symbol=query.symbol.upper(),
             exchange=query.exchange.upper(), currency=query.currency.upper(),
@@ -809,7 +810,7 @@ class IBGatewayClient:
             ))
         except Exception:
             raise TradingConnectionError("Broker contract discovery failed or timed out") from None
-        if not self.is_connected() or self._session_generation != generation:
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during contract discovery")
         return details
 
@@ -901,7 +902,10 @@ class IBGatewayClient:
     async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
         await self.ensure_connected()
         generation = self._session_generation
+        broker = self._ib
         details = await self.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during contract quote")
         contracts = [item.contract for item in details if item.contract is not None and item.contract.conId == con_id]
         if len(contracts) != 1:
             raise ValueError("Contract ID did not resolve to exactly one broker contract")
@@ -915,17 +919,18 @@ class IBGatewayClient:
             return any(values[name] is not None for name in ("bid", "ask", "last", "close"))
 
         ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True)
-        if not self.is_connected() or self._session_generation != generation:
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during contract quote")
         if not has_quote(ticker):
             ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True)
-        if not self.is_connected() or self._session_generation != generation:
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during contract quote")
         return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
 
     async def combo_contract_quote(self, query: ComboQuoteRequest) -> tuple[Contract, Ticker, str, str | None]:
         await self.ensure_connected()
         generation = self._session_generation
+        broker = self._ib
         # A BAG conId alone does not identify its legs. Preserve the explicit
         # ordered leg definition instead of qualifying by a shared combo ID.
         contract = Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
@@ -936,12 +941,12 @@ class IBGatewayClient:
             for leg in query.legs])
         errors = []
         ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True, require_sized_sides=True)
-        if not self.is_connected() or self._session_generation != generation:
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during combination quote")
         errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
         if not self.combo_ticker_has_value(ticker):
             ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True, require_sized_sides=True)
-            if not self.is_connected() or self._session_generation != generation:
+            if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
                 raise TradingValidationError("Broker session changed during combination quote")
             errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
         if self.combo_ticker_has_value(ticker):
@@ -969,8 +974,9 @@ class IBGatewayClient:
     async def generic_contract_history(self, query: GenericHistoryRequest):
         await self.ensure_connected()
         generation = self._session_generation
+        broker = self._ib
         details = await self.discover_contracts(query.contract)
-        if not self.is_connected() or self._session_generation != generation:
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during historical request")
         contracts = [item.contract for item in details if item.contract is not None]
         if len(contracts) != 1:
@@ -987,7 +993,7 @@ class IBGatewayClient:
             contract, symbol=contract.symbol, timeframe=query.timeframe, duration=query.duration,
             what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
         )
-        if not self.is_connected() or self._session_generation != generation:
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during historical request")
         return contract, bars
 
