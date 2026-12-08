@@ -666,8 +666,13 @@ class CancelAllOrdersResponse(BaseModel):
                    "check broker state, including after errors or disconnects.")
 
 
-class OrderStatusResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+class OrderStatusResponse(BaseModel):
+    instrument_type: InstrumentType | None = None
+    sec_type: str | None = None
+    contract_id: int | None = None
+    account: str
+    client_id: int | None = None
+    perm_id: int | None = None
     order_id: str
     status: str
     symbol: str | None = None
