@@ -82,6 +82,50 @@ async def test_selected_rows_preserve_duplicates_without_shared_cache_or_authori
     assert 123 not in client.ib.wrapper._futures and 123 not in client.ib.wrapper._results
 
 
+@pytest.mark.parametrize('malformed', ['missing_currency', 'invalid_request_id'])
+async def test_malformed_decoded_row_fails_even_with_end_marker(malformed, caplog):
+    client = Client()
+    observer = AccountMultiObserver(client)
+    decoder = client.ib.client.decoder
+    def request(req_id, account, model, ledger_only):
+        decoder.interpret(['73', '1', str(req_id), account, '', 'CashBalance', '1', 'USD'])
+        bad = ['73', '1', str(req_id), account, '', 'CashBalance', 'PRIVATE_VALUE']
+        if malformed == 'invalid_request_id':
+            bad[2] = 'PRIVATE_INVALID_ID'
+            bad.append('USD')
+        decoder.interpret(bad)
+        decoder.interpret(['74', '1', str(req_id)])
+    client.ib.client.reqAccountUpdatesMulti = request
+    with pytest.raises(TradingConnectionError, match='failed or was ambiguous'):
+        await observer.observe(account='DU123', ledger_only=True)
+    assert client.cancelled == [123]
+    assert 'PRIVATE_VALUE' not in caplog.text and 'PRIVATE_INVALID_ID' not in caplog.text
+
+
+async def test_foreign_decoded_rows_are_preserved_and_late_owned_rows_dropped():
+    client = Client()
+    observer = AccountMultiObserver(client)
+    decoder = client.ib.client.decoder
+    def request(req_id, account, model, ledger_only):
+        decoder.interpret(['73', '1', '999', 'DUOTHER', '', 'CashBalance', '2', 'USD'])
+        decoder.interpret(['73', '1', str(req_id), account, '', 'CashBalance', '1', 'USD'])
+        decoder.interpret(['74', '1', str(req_id)])
+    client.ib.client.reqAccountUpdatesMulti = request
+    result = await observer.observe(account='DU123', ledger_only=True)
+    assert len(result.rows) == 1 and result.rows[0].value == '1'
+    assert ('DUOTHER', 'CashBalance', 'USD', '') in client.ib.wrapper.accountValues
+    decoder.interpret(['73', '1', '123', 'DU123', '', 'CashBalance', 'LATE'])
+    assert ('DU123', 'CashBalance', 'USD', '') not in client.ib.wrapper.accountValues
+
+
+async def test_replaced_decoder_handler_is_rejected():
+    client = Client()
+    observer = AccountMultiObserver(client)
+    client.ib.client.decoder.handlers[73] = lambda fields: None
+    with pytest.raises(TradingConnectionError, match='callbacks changed'):
+        await observer.observe(account='DU123', ledger_only=True)
+
+
 @pytest.mark.parametrize(
     "scenario",
     [
