@@ -1,12 +1,23 @@
 """Exercise workflow scripts with a fake GitHub API, without side effects."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_external_actions_are_pinned_to_full_commit_shas() -> None:
+    for path in (ROOT / '.github' / 'workflows').glob('*.yml'):
+        workflow = yaml.safe_load(path.read_text())
+        for job in workflow.get('jobs', {}).values():
+            for step in job.get('steps', []):
+                action = step.get('uses')
+                if action and not action.startswith('./'):
+                    assert re.fullmatch(r'[^@]+@[0-9a-f]{40}', action), f'{path.name}: {action}'
 
 
 def run_script(workflow: str, harness: str) -> None:
