@@ -1,5 +1,8 @@
 # IB Bridge
 
+Python 3.11.5 or newer is required. Existing Python 3.11.0–3.11.4
+installations must be upgraded before installing this version.
+
 CI audits the locked production Python dependencies with `pip-audit` on its
 Linux/Python 3.12 runner. The check uses an external advisory service and fails
 if the service is unavailable or reports a vulnerability. It does not cover
@@ -107,23 +110,17 @@ MCP_HTTP_ISSUER_URL=http://localhost:8040
 MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 ```
 
-## Live Safety
+## Execution safety
 
-Live order creation is blocked by default even if the bridge is connected to a live broker session.
+New Paper and LIVE orders, including reductions and OCA exits, are blocked until
+independent verification of broker account-value freshness and account-wide FX
+exposure is implemented and reviewed. Configuration flags alone cannot enable
+submission. Where the existing configuration permits retries, recorded
+idempotent responses remain available. Cancellation remains available; use the broker interface for position
+management while new submissions are blocked.
 
-To permit new live orders, all of the following should be true:
-
-- `IB_TARGET_MODE=live` or the bridge actually resolves to `connected_mode=live`
-- `IB_READ_ONLY=false`
-- `ALLOW_LIVE_ORDERS=true`
-- the execute token is used
-- approval and preview flows pass
-- approval mandates, if used, are scoped narrowly and reviewed before approval
-
-Operational rule:
-
-- `cancel`, `flatten`, and `close-position` remain the preferred emergency actions
-- do not enable `ALLOW_LIVE_ORDERS` until you have completed a paper smoke pass and a live runbook review
+This repository change does not update a running deployment. Check the deployed
+version and settings before relying on any of these safeguards.
 
 ## Authentication
 
@@ -156,6 +153,45 @@ Approval tools do not bypass execute-scope protection. Creating or reading a man
 
 HTTP routes are versioned under `/api/v1`.
 
+`POST /api/v1/trading/contracts/discover` and MCP `trading_discover_contracts`
+send an identifying contract description to IBKR's contract-details API. They
+return broker identifiers and product metadata, including derivative expiry,
+strike, multiplier, trading hours and combo legs when provided by IBKR. Use
+specific identifiers to avoid large ambiguous searches. Results depend on the
+broker, account and entitlements; truncation limits the response, not the amount
+of data requested from IBKR. IOPT requests require a contract ID or local symbol
+to avoid large broker responses. Requests use a finite timeout, and results from
+a changed broker session are rejected. Discovery is read-only and does **not** indicate
+that a contract is supported by ETrader's quote, history, risk or execution
+paths. Those paths currently support stocks and forex only. In particular, the
+broker's shared combo contract ID is not a unique identity for a combination.
+Additional broker-supplied fields include security identifiers, underlying and
+expiration metadata, price magnifiers, optional delta-neutral components and
+bond details. Bond flags with the library's default false and a zero coupon are
+reported unknown because absence cannot be distinguished from an actual value.
+IBKR may omit fields or require entitlements; discovery does not validate order
+eligibility, pricing, contract risk or execution. See the [IBKR contract details
+reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
+
+`GET /api/v1/trading/contracts/portfolio` and MCP `trading_generic_portfolio`
+preserve broker security types, contract IDs, derivative fields and combination
+legs for an account-scoped cached portfolio observation. An explicit account is
+required when multiple accounts are visible. Cache completeness and freshness
+are unverified, so reconciliation is always reported incomplete. The legacy
+positions endpoint rejects unsupported security types instead of treating them
+as stocks; use the generic view for inspection. This is not product-specific
+risk or execution support.
+
+`GET /api/v1/trading/account/risk/portfolio` matches broker portfolio values
+by account, contract, type, currency and quantity, and converts stock market
+values to the account base currency using reported exchange rates. Missing or
+ambiguous inputs suppress aggregate totals. `valuation_complete` means only
+that these cached rows were arithmetically matched: `broker_snapshot_verified`
+remains false, and freshness and account-wide FX coverage are not established.
+For derivatives and FX positions, broker market values may be shown but gross
+exposure is not established; their presence makes aggregate valuation
+incomplete. Do not use these observations to authorize trades.
+
 Examples:
 
 - `GET /api/v1/`
@@ -180,7 +216,7 @@ not expose that configuration outside a trusted isolated environment.
 The trading app should own the broker session.
 
 - One shared IB client session is used by both REST and MCP.
-- Order placement, status, cancel, replace, and exit management should go through the app.
+- Order placement, status, cancellation, and exit management should go through the app. Order replacement is blocked until broker acknowledgement and risk checks are verified.
 - Separate external IB clients are acceptable only for manual debugging, not for normal automation.
 
 This keeps order visibility, approvals, audit logging, and lifecycle management consistent.
