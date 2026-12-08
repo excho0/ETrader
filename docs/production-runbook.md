@@ -59,14 +59,16 @@ The following is for observing the account, not enabling real orders:
    Docker port mapping. Do not run the paper and live broker backends together
    unless their routing is deliberately isolated and verified.
 3. Restart only after coordinating the connection change. Check readiness reports
+   the authenticated diagnostics endpoint `/api/v1/health/details` reports
    `connected=true` and `connected_mode=live`, then independently verify the
    account identifier in the IBKR UI. Check account currency, balances, positions
    and open orders against the broker. Do not treat a configured port alone as
    proof of the account identity or mode.
 4. Resolve any mismatch, missing valuation or unclear quote freshness before
    proceeding. Live submission remains disabled until the risk-control and
-   operational reviews above are complete and a separate deliberate enablement is
-   made by the operator.
+   operational reviews above are complete and a separately reviewed implementation
+   exists. Current code hard-blocks live orders even if `ALLOW_LIVE_ORDERS` is true;
+   changing this flag alone cannot enable them.
 
 ## Incident response
 
