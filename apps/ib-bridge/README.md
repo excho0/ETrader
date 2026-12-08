@@ -481,7 +481,13 @@ multi-account session specify the account. Previous bridge versions may have
 written `broker_fill` lifecycle events labeled `Filled` for partial fills;
 verify those historical entries against broker order status and executions.
 Order-status lookup now reports a cached fill as `UNKNOWN` when no open trade is
-visible, because the fill alone does not establish final order status.
+visible, because the fill alone does not establish final order status. Lookup
+requires a numeric broker order ID and one selected account; provide the
+optional `account` and `client_id` when needed. Conflicting clients, permanent
+IDs, contract IDs or missing identity cause an error instead of selecting an
+arbitrary order. Shared BAG IDs are not used to correlate separate combo
+records. The response is still a cached session observation and cannot prove
+that no other orders or fills exist; composite bracket IDs are not accepted.
 
 Portfolio risk valuation cross-checks known position and portfolio rows by
 account, contract and quantity. `valuation_complete` only describes those
