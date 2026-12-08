@@ -183,6 +183,12 @@ optional contract ID to release one. Cancellation requests do not cancel orders
 and do not prove broker acknowledgement. Other clients and connections are not
 covered by this local limit.
 
+Account and portfolio risk observations reject a changed broker session or
+managed-account list during collection. They do not select an account from a
+partial summary when multiple accounts are managed. Account position and order
+counts are account-scoped and become `null` when identity is unavailable. These
+checks do not prove that cached broker collections form a complete snapshot.
+
 Generic contract quotes include bid, ask and last sizes when supplied. Zero or
 negative bid, ask and last prices are returned only with a positive matching
 size, which helps distinguish valid signed prices from IB's missing-data

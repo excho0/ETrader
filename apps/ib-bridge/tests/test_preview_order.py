@@ -271,6 +271,10 @@ async def test_account_risk_uses_currency_from_broker_net_liquidation() -> None:
     service._client.account_summary = summary
     service._client.positions = empty
     service._client.open_trades = empty
+    async def accounts(): return ['DU123']
+    service._client.managed_accounts = accounts
+    service._client.is_connected = lambda: True
+    service._client._session_generation = 1
     snapshot = await service.get_account_risk_snapshot()
     assert snapshot.base_currency == "ILS"
     assert snapshot.net_liquidation == pytest.approx(3379233.53)
