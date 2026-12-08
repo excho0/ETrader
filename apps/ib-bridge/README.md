@@ -1,5 +1,8 @@
 # IB Bridge
 
+Python 3.11.5 or newer is required. Existing Python 3.11.0–3.11.4
+installations must be upgraded before installing this version.
+
 CI audits the locked production Python dependencies with `pip-audit` on its
 Linux/Python 3.12 runner. The check uses an external advisory service and fails
 if the service is unavailable or reports a vulnerability. It does not cover
