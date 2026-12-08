@@ -293,6 +293,9 @@ class IBGatewayClient:
     def _place_bound_paper_order(self, contract: Contract, order: Order, binding: tuple[int, str],
                                  order_reference: str | None = None, *,
                                  market_quote_times: tuple[datetime | None, datetime | None] | None = None) -> Trade:
+        if getattr(order, "ocaGroup", ""):
+            from app.services.oca_safety import require_verified_oca_controls
+            require_verified_oca_controls()
         if self._paper_order_binding() != binding:
             raise TradingValidationError("Broker session changed during order preparation")
         if order.account and order.account != binding[1]:
@@ -1077,6 +1080,8 @@ class IBGatewayClient:
         expected_con_id: int,
         broker_reference: str,
     ) -> tuple[str, Trade, Trade]:
+        from app.services.oca_safety import require_verified_oca_controls
+        require_verified_oca_controls()
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
         return await get_product_adapter(instrument_type).place_position_exit_oca(

@@ -131,7 +131,7 @@ async def test_replace_rejects_different_account_without_mutating_cached_order()
     assert order.totalQuantity == 1 and client._ib.sent == []
 
 
-async def test_bracket_and_oca_bind_every_leg(monkeypatch):
+async def test_bracket_binds_every_leg_and_oca_is_blocked(monkeypatch):
     client = make_client()
     client._ib.bracketOrder = lambda **kwargs: [Order(), Order(), Order()]
     async def qualification(adapter, bound_client, spec):
@@ -140,12 +140,13 @@ async def test_bracket_and_oca_bind_every_leg(monkeypatch):
     await client.place_bracket_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
         exchange="SMART", currency="USD", primary_exchange=None, entry_limit_price=1, take_profit_price=2,
         stop_loss_price=0.5, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
-    await client.place_position_exit_oca(instrument_type=InstrumentType.STOCK, symbol="AAPL", quantity=1,
-        exchange="SMART", currency="USD", primary_exchange=None, take_profit_price=2, stop_loss_price=0.5,
-        time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
-    assert len(client._ib.sent) == 5
+    with pytest.raises(TradingValidationError, match="OCA submission is blocked"):
+        await client.place_position_exit_oca(instrument_type=InstrumentType.STOCK, symbol="AAPL", quantity=1,
+            exchange="SMART", currency="USD", primary_exchange=None, take_profit_price=2, stop_loss_price=0.5,
+            time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
+    assert len(client._ib.sent) == 3
     assert all(order.account == "DU123" for _, order in client._ib.sent)
-    assert [order.orderRef for _, order in client._ib.sent] == ["ETtest-0", "ETtest-1", "ETtest-2", "ETtest-0", "ETtest-1"]
+    assert [order.orderRef for _, order in client._ib.sent] == ["ETtest-0", "ETtest-1", "ETtest-2"]
 
 
 async def test_replacement_is_blocked_even_for_matching_paper_account():
@@ -173,7 +174,7 @@ async def test_reconnect_during_risk_check_blocks_ordinary_order():
     assert client._ib.sent == []
 
 
-async def test_reconnect_during_position_check_blocks_oca():
+async def test_oca_blocks_before_position_check():
     client = make_client()
     service = TradingService(Settings(env="test", ib_target_mode="paper", allow_paper_orders=True, ib_read_only=False))
     service._client = client
@@ -181,7 +182,7 @@ async def test_reconnect_during_position_check_blocks_oca():
         client._session_generation += 1
         return SimpleNamespace(current_position=1, open_sell_quantity=0, con_id=1)
     service.get_symbol_exposure = exposure
-    with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
+    with pytest.raises(TradingValidationError, match="OCA submission is blocked"):
         await service.submit_position_exit_oca(PositionExitOcaRequest(symbol="AAPL", quantity=1,
                                                                       take_profit_price=2, stop_loss_price=1, client_request_id="oca-identity"))
     assert client._ib.sent == []
@@ -244,3 +245,39 @@ def isolated_guard_boundary(monkeypatch):
     from app.services import execution_guard
     monkeypatch.setattr(execution_guard, "assert_owned", lambda: None)
     monkeypatch.setattr(execution_guard, "mark_effect_possible", lambda: None)
+
+
+@pytest.mark.parametrize('adapter,instrument', [(StockProductAdapter, InstrumentType.STOCK),
+                                                (ForexProductAdapter, InstrumentType.FOREX)])
+async def test_direct_oca_adapter_is_blocked_before_contract_qualification(adapter, instrument):
+    from app.models.trading import InstrumentContractSpec
+    client = make_client()
+    spec = InstrumentContractSpec(instrument_type=instrument, symbol='AAPL', exchange='SMART', currency='USD')
+    with pytest.raises(TradingValidationError, match='OCA submission is blocked'):
+        await adapter().place_position_exit_oca(client, spec, quantity=1, take_profit_price=2,
+            stop_loss_price=1, time_in_force='DAY', binding=(1, 'DU123'), expected_con_id=1, broker_reference='ETtest')
+    assert client._ib.sent == []
+
+
+def test_raw_oca_leg_is_blocked_at_broker_boundary():
+    client = make_client()
+    order = Order(action='SELL', totalQuantity=1, orderType='LMT', ocaGroup='unsafe')
+    with pytest.raises(TradingValidationError, match='OCA submission is blocked'):
+        client._place_bound_paper_order(Contract(conId=1), order, (1, 'DU123'), 'ETtest')
+    assert client._ib.sent == []
+
+
+@pytest.mark.parametrize('adapter,instrument', [(StockProductAdapter, InstrumentType.STOCK),
+                                                (ForexProductAdapter, InstrumentType.FOREX)])
+async def test_bracket_with_oca_label_is_blocked_before_any_leg(monkeypatch, adapter, instrument):
+    client = make_client()
+    client._ib.bracketOrder = lambda **kwargs: [Order(), Order(ocaGroup='unsafe'), Order()]
+    async def qualification(adapter, bound_client, spec):
+        return Contract(conId=1, secType='STK', symbol='AAPL')
+    monkeypatch.setattr(adapter, 'qualify_contract', qualification)
+    with pytest.raises(TradingValidationError, match='OCA submission is blocked'):
+        await client.place_bracket_order(instrument_type=instrument, symbol='AAPL', action='BUY', quantity=1,
+            exchange='SMART', currency='USD', primary_exchange=None, entry_limit_price=1, take_profit_price=2,
+            stop_loss_price=.5, time_in_force='DAY', expected_binding=(1, 'DU123'), expected_con_id=1,
+            broker_reference='ETtest')
+    assert client._ib.sent == []

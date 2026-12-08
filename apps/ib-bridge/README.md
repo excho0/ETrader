@@ -125,11 +125,14 @@ an account and base-currency scope cannot be used and must be recreated.
 
 Paper order creation requires an explicit `IB_PAPER_ACCOUNT` that
 matches the sole managed account in the connected paper-target session. The
-bridge captures that session before order risk evaluation or OCA position checks,
+bridge captures that session before order risk evaluation,
 binds each order to that account, and rejects a changed session before submission.
 This checks configured target and session identity; a port alone does not prove
 the account is simulated, so verify the account in IBKR too. This does not make
 distributed risk decisions atomic or make partial multi-leg submissions recoverable.
+New OCA exits are blocked pending pair-aware risk, approval and recovery controls.
+Use TWS or Gateway to inspect and manage existing broker orders; completed
+idempotent responses can still be replayed without submitting new orders.
 Order replacement is blocked in all modes until modification acknowledgement and
 risk checks are implemented and verified.
 For paper submissions the resolved contract ID must agree across the position,
