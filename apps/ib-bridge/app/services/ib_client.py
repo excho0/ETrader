@@ -344,7 +344,7 @@ class IBGatewayClient:
         return await self._ib.accountSummaryAsync()
 
     async def observe_account_multi(self, *, account: str, ledger_only: bool):
-        """Return request-scoped Paper callbacks; never authorization or proof of completeness."""
+        """Return Paper callbacks; no authorization or proof of freshness or completeness."""
         if self._account_multi_observer is None:
             from app.services.account_multi_observer import AccountMultiObserver
             self._account_multi_observer = AccountMultiObserver(self)

@@ -5,6 +5,8 @@ Owned request IDs are retained for this client object's lifetime to discard
 late callbacks, including after reconnect. No values are logged here.
 """
 import asyncio
+import math
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -77,20 +79,51 @@ class AccountMultiObserver:
         state = self.owned[req_id]
         if state is None or state['ended'] or self.client._session_generation != state['generation']:
             return
+        if self.ib.wrapper._futures.get(req_id) is not state['future']:
+            state['invalid'] = True
+            self.poisoned_generation = state['generation']
+            return
         state['ended'] = True
         self.original_end(req_id)
+
+    def _request_timeout(self):
+        timeout = self.client._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or timeout <= 0 or timeout > 300 or not math.isfinite(timeout)):
+            raise TradingConnectionError('Invalid account observation timeout')
+        return float(timeout)
+
+    @asynccontextmanager
+    async def _hold_lock(self):
+        try:
+            await asyncio.wait_for(self.lock.acquire(), timeout=self._request_timeout())
+        except TimeoutError:
+            raise TradingConnectionError('Account observation queue timed out') from None
+        try:
+            yield
+        finally:
+            self.lock.release()
+
+    async def _bounded_call(self, operation, *, timeout_message, failure_message):
+        try:
+            return await asyncio.wait_for(operation(), timeout=self._request_timeout())
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            message = timeout_message
+        except Exception:
+            message = failure_message
+        raise TradingConnectionError(message)
 
     async def observe(self, *, account: str, ledger_only: bool) -> AccountMultiObservation:
         if (not isinstance(account, str) or not account.startswith('DU') or account != account.strip()
                 or type(ledger_only) is not bool
                 or (self.client._settings.ib_paper_account and self.client._settings.ib_paper_account != account)):
             raise TradingValidationError('A selected Paper account and explicit account-update mode are required')
-        async with self.lock:
-            try:
-                await asyncio.wait_for(self.client.ensure_connected(),
-                                       timeout=self.client._settings.ib_request_timeout_seconds)
-            except TimeoutError:
-                raise TradingConnectionError('Account observation connection timed out') from None
+        async with self._hold_lock():
+            await self._bounded_call(self.client.ensure_connected,
+                timeout_message='Account observation connection timed out',
+                failure_message='Account observation connection failed')
             generation = self.client._session_generation
             if not isinstance(generation, int) or isinstance(generation, bool) or generation <= 0:
                 raise TradingConnectionError('A valid Paper session generation is required')
@@ -98,11 +131,11 @@ class AccountMultiObserver:
                 raise TradingConnectionError('Account observation requires a broker reconnect')
             if not self._hooks_intact():
                 raise TradingConnectionError('Account observation callbacks changed')
-            try:
-                accounts = list(await asyncio.wait_for(self.client.managed_accounts(),
-                                                       timeout=self.client._settings.ib_request_timeout_seconds))
-            except TimeoutError:
-                raise TradingConnectionError('Account observation selection timed out') from None
+            accounts = list(await self._bounded_call(self.client.managed_accounts,
+                timeout_message='Account observation selection timed out',
+                failure_message='Account observation selection failed'))
+            if not self._hooks_intact():
+                raise TradingConnectionError('Account observation callbacks changed')
             if (accounts != [account] or not self.client.is_connected() or self.client.connected_mode != 'paper'
                     or self.client._session_generation != generation):
                 raise TradingValidationError('A sole stable Paper account is required')
@@ -113,7 +146,7 @@ class AccountMultiObserver:
                     or req_id in self.ib.wrapper._futures or req_id in self.ib.wrapper._results):
                 raise TradingConnectionError('Invalid, reused, or conflicting account observation request identity')
             state = {'account': account, 'generation': generation, 'rows': [], 'ended': False,
-                     'invalid': False, 'ready_seen': False}
+                     'invalid': False, 'ready_seen': False, 'future': None}
             self.owned[req_id] = state
             errors = []
             def on_error(callback_id, _code, _message, _contract):
@@ -124,13 +157,15 @@ class AccountMultiObserver:
             future = None
             try:
                 future = self.ib.wrapper.startReq(req_id)
+                state['future'] = future
                 sent = True
                 self.ib.client.reqAccountUpdatesMulti(req_id, account, '', ledger_only)
-                await asyncio.wait_for(future, timeout=self.client._settings.ib_request_timeout_seconds)
+                await asyncio.wait_for(future, timeout=self._request_timeout())
                 if errors or state['invalid'] or not self._hooks_intact():
                     raise TradingConnectionError('Account observation failed or was ambiguous')
-                accounts_after = list(await asyncio.wait_for(self.client.managed_accounts(),
-                                                            timeout=self.client._settings.ib_request_timeout_seconds))
+                accounts_after = list(await self._bounded_call(self.client.managed_accounts,
+                    timeout_message='Account observation revalidation timed out',
+                    failure_message='Account observation revalidation failed'))
                 if (not self.client.is_connected() or self.client.connected_mode != 'paper'
                         or self.client._session_generation != generation or accounts_after != accounts
                         or not self._hooks_intact() or errors or state['invalid']):
