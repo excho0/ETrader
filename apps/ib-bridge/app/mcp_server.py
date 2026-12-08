@@ -1211,15 +1211,15 @@ async def level_map(
 @mcp.tool(
     name="trading_market_session_status",
     title="Market Session Status",
-    description="Return current US equities session state for the stock desk, including whether market or limit orders are sensible at the moment.",
+    description="Inspect an indicative broker schedule for a specific contract ID and exchange; without both, session state is unknown. Does not authorize orders.",
     annotations=READ_ONLY,
     structured_output=True,
     meta={"category": "market_data", "risk_tier": "safe", "side_effects": "none"},
 )
-async def market_session_status() -> MarketSessionStatusResponse:
+async def market_session_status(con_id: int | None = None, exchange: str | None = None) -> MarketSessionStatusResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_market_session_status()
+        return await service.get_market_session_status(con_id=con_id, exchange=exchange)
 
 
 @mcp.tool(
