@@ -379,6 +379,14 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.fills())
 
+    @property
+    def execution_price_revision_supported(self) -> bool:
+        try:
+            version = self._ib.client.serverVersion()
+            return self.is_connected() and isinstance(version, int) and not isinstance(version, bool) and version >= 178
+        except Exception:
+            return False
+
     async def request_execution_snapshot(self, *, account: str) -> tuple[list[Fill], bool]:
         """Request executions, correlating errors and isolating late replies after timeout."""
         async with self._execution_snapshot_lock:
@@ -406,7 +414,7 @@ class IBGatewayClient:
                     raise TradingConnectionError("Broker session changed during execution snapshot")
                 # ib_async defaults this field to False even when older broker
                 # protocols do not send it; only trust it from version 178.
-                return copy.deepcopy(list(result)), self._ib.client.serverVersion() >= 178
+                return copy.deepcopy(list(result)), self.execution_price_revision_supported
             except (asyncio.CancelledError, asyncio.TimeoutError, TradingConnectionError):
                 # IB has no cancellation for this request. Keep the wrapper
                 # request registered until execDetailsEnd or disconnect so late

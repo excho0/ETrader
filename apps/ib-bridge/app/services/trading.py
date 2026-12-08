@@ -1458,6 +1458,8 @@ class TradingService:
             generation = self._client._session_generation
             fills = await self._client.fills()
             await self._verify_risk_session(generation, accounts, "Broker session changed while reading executions")
+            if getattr(self._client, "execution_price_revision_supported", False) is not True:
+                raise TradingValidationError("Execution price revision state is unavailable for this broker protocol")
         selected = []
         for fill in fills:
             execution = fill.execution
