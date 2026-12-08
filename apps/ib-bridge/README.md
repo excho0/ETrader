@@ -304,8 +304,14 @@ change order validation or enable any product for execution.
 Venue-to-market-rule mappings are reported only when broker lists can be paired safely; missing or ambiguous mappings carry a warning. This does not validate an order.
 `GET /api/v1/trading/contracts/market-rules/{id}` and MCP `trading_market_rule`
 read broker price-band increments for a rule ID. Select the rule for the
-intended venue from contract discovery. Availability depends on the broker;
-these observations do not validate an order or establish trading permission.
+intended venue from contract discovery. The result includes the local observation
+time and whether it was reused from this client session. Because IBKR callbacks
+identify a rule rather than a unique request, a rule is requested at most once
+per client object; a failed request or reconnect requires a new client object
+before requesting that rule again. A client object also has a bounded number of
+unique rule observations; after the limit, create a new client object. Availability depends on the broker and a
+cached rule may change. These observations do not validate an order or establish
+trading permission. See [IBKR minimum increments](https://interactivebrokers.github.io/tws-api/minimum_increment.html).
 
 
 `POST /api/v1/trading/contracts/quote` and MCP `trading_generic_contract_quote`

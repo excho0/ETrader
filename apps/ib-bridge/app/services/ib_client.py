@@ -67,6 +67,7 @@ class IBGatewayClient:
         self._pnl_lock = asyncio.Lock()
         self._account_summary_observer = None
         self._account_multi_observer = None
+        self._market_rule_observer = None
 
     @property
     def ib(self) -> IB:
@@ -623,13 +624,11 @@ class IBGatewayClient:
         return details[0]
 
     async def market_rule(self, market_rule_id: int):
-        await self.ensure_connected()
-        generation = self._session_generation
-        increments = await asyncio.wait_for(self._ib.reqMarketRuleAsync(market_rule_id),
-                                            timeout=self._settings.ib_request_timeout_seconds)
-        if not self.is_connected() or self._session_generation != generation:
-            raise TradingValidationError("Broker session changed while reading market rule")
-        return increments
+        """Observe a rule once per client; cached metadata never authorizes orders."""
+        if self._market_rule_observer is None:
+            from app.services.market_rule_observer import MarketRuleObserver
+            self._market_rule_observer = MarketRuleObserver(self)
+        return await self._market_rule_observer.observe(market_rule_id)
 
     async def market_depth_venues(self):
         # IBKR does not attach a request ID to this response. A late response

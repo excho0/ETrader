@@ -194,7 +194,10 @@ class MarketRuleResponse(BaseModel):
     market_rule_id: int
     available: bool
     increments: list[PriceIncrementItem]
-    notice: str = "Use the rule for the intended exchange; it does not validate an order or confer trading permission."
+    observed_at: datetime
+    from_cache: bool
+    notice: str = ("A rule can be cached for this client session and may change. Use the intended exchange; "
+                   "this observation does not validate an order or confer trading permission.")
 
 
 class StockSymbolSearchRequest(BaseModel):

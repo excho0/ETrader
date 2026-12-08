@@ -315,7 +315,8 @@ class TradingService:
         if isinstance(market_rule_id, bool) or not 0 < market_rule_id < 2147483647:
             raise TradingValidationError("Market rule ID must be a positive broker ID")
         async with self._request_lock:
-            increments = await self._client.market_rule(market_rule_id)
+            observation = await self._client.market_rule(market_rule_id)
+        increments = observation.increments
         values = []
         edges = set()
         for item in increments or []:
@@ -326,7 +327,8 @@ class TradingService:
             edges.add(edge)
             values.append(PriceIncrementItem(low_edge=edge, increment=increment))
         return MarketRuleResponse(market_rule_id=market_rule_id, available=bool(values),
-                                  increments=sorted(values, key=lambda item: item.low_edge))
+                                  increments=sorted(values, key=lambda item: item.low_edge),
+                                  observed_at=observation.observed_at, from_cache=observation.from_cache)
 
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
         async with self._request_lock:
