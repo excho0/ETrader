@@ -5,6 +5,7 @@ from ib_async import Contract, ContractDetails
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.core.errors import TradingValidationError
 from app.models.trading import ContractComboLeg, ContractDiscoveryRequest
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
@@ -34,7 +35,7 @@ async def test_client_forwards_contract_identity_to_broker():
         seen.append(contract)
         return []
     client.ensure_connected = connected
-    client._ib = SimpleNamespace(reqContractDetailsAsync=request)
+    client._ib = SimpleNamespace(reqContractDetailsAsync=request, isConnected=lambda: True)
     await client.discover_contracts(ContractDiscoveryRequest(sec_type="OPT", symbol="SPY", expiry="20271217",
                                                               right="C", strike=500, exchange="SMART"))
     assert seen[0].secType == "OPT" and seen[0].lastTradeDateOrContractMonth == "20271217"
@@ -44,6 +45,18 @@ async def test_client_forwards_contract_identity_to_broker():
         ContractComboLeg(con_id=102, ratio=2, action="SELL", exchange="SMART"),
     ]))
     assert [(leg.conId, leg.ratio, leg.action) for leg in seen[1].comboLegs] == [(101, 1, "BUY"), (102, 2, "SELL")]
+
+
+async def test_discovery_rejects_results_after_reconnect():
+    client = IBGatewayClient(Settings(env="test"))
+    async def connected(): pass
+    async def request(contract):
+        client._session_generation += 1
+        return []
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(reqContractDetailsAsync=request, isConnected=lambda: True)
+    with pytest.raises(TradingValidationError, match="session changed"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
 
 
 def test_discovery_rejects_unbounded_derivative_search():
