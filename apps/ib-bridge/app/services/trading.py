@@ -3416,8 +3416,8 @@ class TradingService:
             await self._verify_risk_session(generation, accounts, "Broker session changed during OCA preview")
         exposure = await self.get_symbol_exposure(instrument_type=request.instrument_type, symbol=request.symbol,
             exchange=request.exchange, currency=request.currency, primary_exchange=request.primary_exchange)
-        if not exposure.con_id:
-            raise TradingValidationError("OCA preview requires a qualified contract ID")
+        if exposure.con_id is None or exposure.con_id <= 0:
+            raise TradingValidationError("OCA preview requires a positive qualified contract ID")
         position, open_sells = exposure.current_position, exposure.open_sell_quantity
         if not math.isfinite(position) or not math.isfinite(open_sells) or open_sells < 0:
             raise TradingValidationError("OCA preview position or pending sell quantity is invalid")

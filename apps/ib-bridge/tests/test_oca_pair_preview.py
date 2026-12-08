@@ -25,7 +25,7 @@ def service_for(*, position=10, pending_sells=2, scenario='normal'):
     async def exposure(**kwargs):
         calls.append('exposure')
         changed = scenario == 'position_change' and calls.count('exposure') > 1
-        return SymbolExposureResponse(symbol='AAPL', con_id=123, exchange='SMART', currency='USD',
+        return SymbolExposureResponse(symbol='AAPL', con_id=-1 if scenario == 'invalid_contract' else 123, exchange='SMART', currency='USD',
             current_position=position + int(changed), average_cost=None, open_buy_quantity=0,
             open_sell_quantity=pending_sells, open_order_count=int(bool(pending_sells)),
             net_open_order_quantity=-pending_sells, has_position=True, has_open_orders=bool(pending_sells),
@@ -104,3 +104,9 @@ def test_http_preview_requires_preview_scope_and_cannot_authorize():
         assert response.status_code == 200
         assert response.json()['authorizes_execution'] is False
         assert response.json()['potential_short_quantity'] == 4
+
+
+async def test_preview_rejects_nonpositive_contract_id():
+    service, _ = service_for(scenario='invalid_contract')
+    with pytest.raises(TradingValidationError, match='positive qualified contract ID'):
+        await service.preview_position_exit_oca(request())
