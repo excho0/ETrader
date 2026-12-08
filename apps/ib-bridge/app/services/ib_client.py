@@ -4,7 +4,7 @@ import logging
 import math
 from datetime import UTC, datetime
 from typing import Literal, TypedDict
-from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
+from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
 
 from app.core.config import Settings
 from app.core.errors import PreSendQuoteRejected, TradingConnectionError, TradingValidationError
@@ -58,6 +58,9 @@ class IBGatewayClient:
         self._market_data_lock = asyncio.Lock()
         self._symbol_search_lock = asyncio.Lock()
         self._last_symbol_search_at: float | None = None
+        self._execution_snapshot_lock = asyncio.Lock()
+        self._execution_snapshot_poisoned_generation: int | None = None
+        self._execution_snapshot_last_request: float | None = None
         self._pnl_lock = asyncio.Lock()
 
     @property
@@ -375,6 +378,44 @@ class IBGatewayClient:
     async def fills(self) -> list[Fill]:
         await self.ensure_connected()
         return list(self._ib.fills())
+
+    async def request_execution_snapshot(self, *, account: str) -> list[Fill]:
+        """Request executions, correlating errors and isolating late replies after timeout."""
+        async with self._execution_snapshot_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            if self._execution_snapshot_poisoned_generation == generation:
+                raise TradingConnectionError("Execution snapshot is unavailable until broker reconnect")
+            now = asyncio.get_running_loop().time()
+            if self._execution_snapshot_last_request is not None and now - self._execution_snapshot_last_request < 15:
+                raise TradingValidationError("Execution snapshots are rate limited; retry later")
+            req_id = self._ib.client.getReqId()
+            future = self._ib.wrapper.startReq(req_id)
+            errors: list[int] = []
+            def on_error(event_req_id, code, _message, _contract):
+                if event_req_id == req_id:
+                    errors.append(code)
+            self._ib.errorEvent.connect(on_error)
+            self._execution_snapshot_last_request = now
+            try:
+                self._ib.client.reqExecutions(req_id, ExecutionFilter(acctCode=account))
+                result = await asyncio.wait_for(future, timeout=self._settings.ib_request_timeout_seconds)
+                if errors:
+                    raise TradingConnectionError("Broker rejected the execution snapshot request")
+                if not self.is_connected() or self._session_generation != generation:
+                    raise TradingConnectionError("Broker session changed during execution snapshot")
+                return copy.deepcopy(list(result))
+            except (asyncio.CancelledError, asyncio.TimeoutError, TradingConnectionError):
+                # IB has no cancellation for this request. Keep the wrapper
+                # request registered until execDetailsEnd or disconnect so late
+                # replies are not misclassified as live executions.
+                self._execution_snapshot_poisoned_generation = generation
+                raise
+            except Exception:
+                self._execution_snapshot_poisoned_generation = generation
+                raise TradingConnectionError("Broker execution snapshot failed; reconnect before retrying") from None
+            finally:
+                self._ib.errorEvent.disconnect(on_error)
 
     async def _observe_pnl(self, *, account: str, model_code: str, con_id: int | None):
         async with self._pnl_lock:

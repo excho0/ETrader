@@ -1,0 +1,153 @@
+import asyncio
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from eventkit import Event
+
+from app.core.config import Settings
+from app.core.errors import TradingConnectionError, TradingValidationError
+from app.services.ib_client import IBGatewayClient
+from app.services.trading import TradingService
+
+
+def fill(account='DU1', execution_id='e.01', price=-2.5):
+    return SimpleNamespace(contract=SimpleNamespace(secType='FUT', conId=123, symbol='ABC', currency='USD', multiplier='100'),
+        execution=SimpleNamespace(acctNumber=account, execId=execution_id, clientId=4, orderId=10, permId=12,
+                                  orderRef='ref', shares=2, price=price, side='BOT', time=datetime(2026, 12, 8, tzinfo=UTC)))
+
+
+def fake_service(rows, accounts=('DU1',)):
+    service = TradingService(Settings(env='test'))
+    async def managed(): return list(accounts)
+    async def snapshot(*, account): return rows
+    service._client = SimpleNamespace(managed_accounts=managed, request_execution_snapshot=snapshot,
+                                      _session_generation=1, is_connected=lambda: True)
+    return service
+
+
+async def test_preserves_corrected_executions_and_signed_prices():
+    service = fake_service([fill(execution_id='e.01'), fill(execution_id='e.02', price=0)])
+    result = await service.get_broker_execution_snapshot()
+    assert [item.execution_id for item in result.executions] == ['e.01', 'e.02']
+    assert [item.price for item in result.executions] == ['-2.5', '0']
+    assert result.executions[0].multiplier == '100' and result.observed_count == 2
+    assert not result.history_complete and not result.authorizes_trading and not result.truncated
+
+
+async def test_scope_validation_and_account_change_fail_closed():
+    service = fake_service([fill(account='DU2')])
+    with pytest.raises(TradingValidationError, match='mismatched account'):
+        await service.get_broker_execution_snapshot()
+    service = fake_service([], accounts=('DU1', 'DU2'))
+    with pytest.raises(TradingValidationError, match='Select'):
+        await service.get_broker_execution_snapshot()
+    calls = 0
+    async def changing():
+        nonlocal calls
+        calls += 1
+        return ['DU1'] if calls == 1 else ['DU1', 'DU2']
+    service = fake_service([])
+    service._client.managed_accounts = changing
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await service.get_broker_execution_snapshot()
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf')])
+async def test_invalid_price_and_duplicate_execution_id_rejected(bad):
+    with pytest.raises(TradingValidationError, match='invalid quantity or price'):
+        await fake_service([fill(price=bad)]).get_broker_execution_snapshot()
+    with pytest.raises(TradingValidationError, match='duplicate execution IDs'):
+        await fake_service([fill(), fill()]).get_broker_execution_snapshot()
+
+
+async def test_snapshot_limit_is_explicit():
+    result = await fake_service([fill(execution_id=f'e.{i}') for i in range(2001)]).get_broker_execution_snapshot()
+    assert len(result.executions) == 2000 and result.observed_count == 2001 and result.truncated
+
+
+class FakeWrapper:
+    def __init__(self): self.futures = {}
+    def startReq(self, key):
+        self.futures[key] = asyncio.get_running_loop().create_future()
+        return self.futures[key]
+
+
+class FakeWire:
+    def __init__(self, owner, mode): self.owner, self.mode, self.request = owner, mode, None
+    def getReqId(self): return 88
+    def reqExecutions(self, req_id, query):
+        self.request = (req_id, query)
+        if self.mode == 'error':
+            self.owner.wrapper.futures[req_id].set_result([])
+            self.owner.errorEvent.emit(req_id, 200, 'sensitive broker error', None)
+        elif self.mode == 'success':
+            self.owner.errorEvent.emit(999, 200, 'unrelated', None)
+            self.owner.wrapper.futures[req_id].set_result([fill()])
+
+
+def wire_client(mode):
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.01))
+    ib = SimpleNamespace(wrapper=FakeWrapper(), errorEvent=Event(), isConnected=lambda: True)
+    ib.client = FakeWire(ib, mode)
+    client._ib, client._session_generation = ib, 1
+    return client
+
+
+async def test_correlates_broker_errors_and_sends_account_filter():
+    client = wire_client('success')
+    rows = await client.request_execution_snapshot(account='DU1')
+    assert len(rows) == 1 and client._ib.client.request[1].acctCode == 'DU1'
+    client = wire_client('error')
+    with pytest.raises(TradingConnectionError, match='rejected') as exc:
+        await client.request_execution_snapshot(account='DU1')
+    assert 'sensitive broker error' not in str(exc.value)
+    with pytest.raises(TradingConnectionError, match='reconnect'):
+        await client.request_execution_snapshot(account='DU1')
+
+
+async def test_timeout_keeps_request_registered_and_blocks_retry():
+    client = wire_client('timeout')
+    with pytest.raises(asyncio.TimeoutError):
+        await client.request_execution_snapshot(account='DU1')
+    assert 88 in client._ib.wrapper.futures
+    with pytest.raises(TradingConnectionError, match='reconnect'):
+        await client.request_execution_snapshot(account='DU1')
+
+
+def test_http_snapshot_requires_scoped_token():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.deps import get_trading_service
+    from app.api.routes.trading import router
+    from app.core.config import get_settings
+
+    service = fake_service([])
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_trading_service] = lambda: service
+    app.dependency_overrides[get_settings] = lambda: Settings(env='test', auth_enabled=True,
+        auth_agent_token='agent-test-token', auth_execute_token='execution-test-token')
+    with TestClient(app) as client:
+        assert client.get('/trading/orders/executions/broker-snapshot').status_code == 401
+        assert client.get('/trading/orders/executions/broker-snapshot', headers={'Authorization': 'Bearer invalid'}).status_code == 401
+        response = client.get('/trading/orders/executions/broker-snapshot', headers={'Authorization': 'Bearer agent-test-token'})
+        assert response.status_code == 200
+        assert response.json()['history_complete'] is False and response.json()['authorizes_trading'] is False
+
+
+async def test_repeated_snapshot_is_rate_limited_on_same_client():
+    client = wire_client('success')
+    await client.request_execution_snapshot(account='DU1')
+    with pytest.raises(TradingValidationError, match='rate limited'):
+        await client.request_execution_snapshot(account='DU1')
+
+
+async def test_snapshot_rejects_reconnect_during_request():
+    service = fake_service([])
+    async def snapshot(*, account):
+        service._client._session_generation += 1
+        return []
+    service._client.request_execution_snapshot = snapshot
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await service.get_broker_execution_snapshot()

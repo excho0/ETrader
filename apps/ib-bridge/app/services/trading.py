@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -89,6 +90,8 @@ from app.models.trading import (
     OptionChainsResponse,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
+    BrokerExecutionObservation,
+    BrokerExecutionSnapshot,
     ExecutionQualityResponse,
     HistoricalBarResponse,
     HistoricalBarsResponse,
@@ -1277,6 +1280,58 @@ class TradingService:
         result = cast(list[OpenOrderResponse], await self._cached_read(f"open_orders:session={generation}", 2.0, factory))
         self._assert_account_cache_generation(generation)
         return result
+
+    async def get_broker_execution_snapshot(self, requested_account: str | None = None) -> BrokerExecutionSnapshot:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            account = requested_account or (accounts[0] if len(accounts) == 1 else None)
+            if not account or account not in accounts:
+                raise TradingValidationError("Select an available broker account")
+            generation = self._client._session_generation
+            try:
+                fills = await self._client.request_execution_snapshot(account=account)
+            except asyncio.TimeoutError as exc:
+                raise TradingConnectionError("Broker execution snapshot timed out; reconnect before retrying") from exc
+            await self._verify_risk_session(generation, accounts, "Broker session changed while reading execution snapshot")
+        rows = []
+        execution_ids: set[str] = set()
+        for fill in fills:
+            execution, contract = fill.execution, fill.contract
+            execution_id = getattr(execution, "execId", None)
+            if getattr(execution, "acctNumber", None) != account:
+                raise TradingValidationError("Execution snapshot contains a missing or mismatched account")
+            if not isinstance(execution_id, str) or not execution_id.strip() or execution_id in execution_ids:
+                raise TradingValidationError("Execution snapshot contains missing or duplicate execution IDs")
+            execution_ids.add(execution_id)
+            try:
+                quantity, price = Decimal(str(execution.shares)), Decimal(str(execution.price))
+                if not quantity.is_finite() or quantity <= 0 or not price.is_finite():
+                    raise ValueError("invalid quantity or price")
+            except (InvalidOperation, ValueError, TypeError) as exc:
+                raise TradingValidationError("Execution snapshot contains an invalid quantity or price") from exc
+            if len(rows) < 2000:
+                con_id = getattr(contract, "conId", None)
+                def identifier(name):
+                    value = getattr(execution, name, None)
+                    return value if isinstance(value, int) and not isinstance(value, bool) else None
+                timestamp = getattr(execution, "time", None)
+                rows.append(BrokerExecutionObservation(
+                    execution_id=execution_id, account=account, client_id=identifier("clientId"),
+                    order_id=identifier("orderId"), permanent_id=identifier("permId"),
+                    order_reference=getattr(execution, "orderRef", None) or None,
+                    contract_id=con_id if isinstance(con_id, int) and not isinstance(con_id, bool) and con_id > 0 else None,
+                    security_type=str(getattr(contract, "secType", "") or ""), symbol=str(getattr(contract, "symbol", "") or ""),
+                    local_symbol=str(getattr(contract, "localSymbol", "") or ""), trading_class=str(getattr(contract, "tradingClass", "") or ""),
+                    contract_exchange=str(getattr(contract, "exchange", "") or ""), execution_exchange=str(getattr(execution, "exchange", "") or ""),
+                    expiry=str(getattr(contract, "lastTradeDateOrContractMonth", "") or ""),
+                    pending_price_revision=getattr(execution, "pendingPriceRevision", None) if isinstance(getattr(execution, "pendingPriceRevision", None), bool) else None,
+                    currency=str(getattr(contract, "currency", "") or ""), multiplier=str(getattr(contract, "multiplier", "") or ""),
+                    side=str(getattr(execution, "side", "") or ""), quantity=str(quantity), price=str(price),
+                    executed_at=str(timestamp) if timestamp is not None else None))
+        return BrokerExecutionSnapshot(account=account, observed_at=datetime.now(UTC), observed_count=len(fills),
+                                       truncated=len(fills) > len(rows), executions=rows)
 
     async def get_recent_executions(self, requested_account: str | None = None) -> list[ExecutionReportResponse]:
         async with self._request_lock:
