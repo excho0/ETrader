@@ -277,6 +277,36 @@ class OptionChainsResponse(BaseModel):
     notice: str = "Expirations and strikes are broker-provided sets, not a guarantee that every combination exists or is tradable."
 
 
+class GenericPortfolioItem(BaseModel):
+    account: str
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    local_symbol: str
+    trading_class: str
+    expiry: str
+    strike: float
+    right: str
+    multiplier: str
+    combo_legs: list[ContractComboLeg] = Field(default_factory=list)
+    position: float
+    market_price: float | None
+    market_value: float | None
+    average_cost: float | None
+    unrealized_pnl: float | None
+    realized_pnl: float | None
+
+
+class GenericPortfolioResponse(BaseModel):
+    account: str
+    items: list[GenericPortfolioItem]
+    reconciliation_complete: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    notice: str = "Broker portfolio cache only; completeness, valuation freshness and product trading support are not established."
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType

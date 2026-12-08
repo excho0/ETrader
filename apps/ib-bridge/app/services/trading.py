@@ -53,6 +53,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    GenericPortfolioItem,
+    GenericPortfolioResponse,
     MarketRuleResponse,
     PriceIncrementItem,
     ContractComboLeg,
@@ -474,6 +476,68 @@ class TradingService:
         return OptionChainsResponse(underlying_con_id=underlying.conId, underlying_symbol=underlying.symbol,
             underlying_sec_type=underlying.secType, chains=items, total_chains=len(chains),
             truncated=len(chains) > query.max_chains or any(item.truncated for item in items))
+
+    async def get_generic_portfolio(self, requested_account: str | None = None) -> GenericPortfolioResponse:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
+            portfolio = await self._client.portfolio()
+            positions = await self._client.positions()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during portfolio observation")
+        warnings = ["Broker snapshot completeness and valuation freshness have not been established."]
+        for row in [*portfolio, *positions]:
+            if not isinstance(row.account, str) or not row.account.strip():
+                raise TradingValidationError("Broker portfolio or position lacks account identity")
+        selected_portfolio = [row for row in portfolio if row.account == account]
+        selected_positions = [row for row in positions if row.account == account]
+        items = []
+        for item in selected_portfolio:
+            contract = item.contract
+            quantity = self._normalize_optional_float(item.position)
+            if quantity is None:
+                raise TradingValidationError("Broker portfolio contains an invalid position quantity")
+            if not contract.conId or contract.secType == "BAG":
+                warnings.append("A portfolio item lacks a uniquely reconcilable contract ID (including BAG contracts).")
+            items.append(GenericPortfolioItem(
+                account=item.account, con_id=contract.conId, sec_type=contract.secType,
+                symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+                local_symbol=contract.localSymbol, trading_class=contract.tradingClass,
+                expiry=contract.lastTradeDateOrContractMonth, strike=contract.strike,
+                right=contract.right, multiplier=contract.multiplier,
+                combo_legs=[ContractComboLeg(con_id=leg.conId, ratio=leg.ratio, action=leg.action,
+                    exchange=leg.exchange, open_close=leg.openClose, short_sale_slot=leg.shortSaleSlot,
+                    designated_location=leg.designatedLocation, exempt_code=leg.exemptCode)
+                    for leg in contract.comboLegs],
+                position=quantity, market_price=self._normalize_optional_float(item.marketPrice),
+                market_value=self._normalize_optional_float(item.marketValue),
+                average_cost=self._normalize_optional_float(item.averageCost),
+                unrealized_pnl=self._normalize_optional_float(item.unrealizedPNL),
+                realized_pnl=self._normalize_optional_float(item.realizedPNL),
+            ))
+        def identities(rows):
+            result = []
+            for row in rows:
+                quantity = self._normalize_optional_float(row.position)
+                if quantity is None:
+                    raise TradingValidationError("Broker position contains an invalid quantity")
+                if quantity:
+                    result.append((row.contract.conId, row.contract.secType, quantity))
+            return sorted(result)
+        if identities(selected_positions) != identities(selected_portfolio):
+            warnings.append("Portfolio cache does not match the broker positions snapshot.")
+        if any(not row.contract.conId or row.contract.secType == "BAG" for row in selected_positions):
+            warnings.append("At least one position cannot be uniquely reconciled by contract ID.")
+        return GenericPortfolioResponse(account=account, items=items, reconciliation_complete=False, warnings=warnings)
 
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()
