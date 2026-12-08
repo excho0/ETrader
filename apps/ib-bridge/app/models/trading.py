@@ -225,6 +225,23 @@ class GenericContractQuoteRequest(BaseModel):
     exchange: str = Field(min_length=1, max_length=64)
 
 
+class MarketDepthVenue(BaseModel):
+    exchange: str
+    sec_type: str
+    listing_exchange: str
+    service_data_type: str
+    aggregation_group: int
+
+
+class MarketDepthVenuesResponse(BaseModel):
+    venues: list[MarketDepthVenue]
+    total_returned_by_broker: int
+    truncated: bool
+    notice: str = ("Broker venue catalogue only; it does not establish market-data entitlement, "
+                   "contract support, order-book completeness or trading permission. "
+                   "The response limit does not limit the upstream broker response.")
+
+
 class ComboQuoteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     symbol: str = Field(min_length=1, max_length=128)

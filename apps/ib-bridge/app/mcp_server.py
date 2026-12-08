@@ -51,6 +51,7 @@ from app.models.trading import (
     BrokerMarginPreviewResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    MarketDepthVenuesResponse,
     GenericContractPnLRequest,
     GenericContractPnLResponse,
     OptionChainRequest,
@@ -197,6 +198,19 @@ async def search_stock_symbols(query: StockSymbolSearchRequest) -> StockSymbolSe
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.search_stock_symbols(query)
+
+
+@mcp.tool(
+    name="trading_market_depth_venues",
+    title="Discover market-depth venues",
+    description="List IBKR market-depth venues; this does not establish data entitlement, execution support or complete order books.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def market_depth_venues(limit: int = 100) -> MarketDepthVenuesResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_market_depth_venues(limit)
 
 
 @mcp.tool(

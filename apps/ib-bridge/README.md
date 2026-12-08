@@ -327,6 +327,11 @@ position value alone is not treated as a verified product exposure model.
 `trading_contract_capabilities` describe the implemented software paths and
 known limitations by IBKR security type. Conditional capability does not assert
 broker entitlement, market-data availability or permission to submit orders.
+`GET /api/v1/trading/contracts/market-depth-venues` and MCP
+`trading_market_depth_venues` list the broker's depth venue catalogue. This is
+not a depth subscription or proof of entitlement, contract coverage, complete
+books or execution support. IBKR's response has no request ID; after a timeout
+or cancellation the bridge requires a reconnect before retrying this request.
 `GET /api/v1/trading/contracts/market-rules/{id}` and MCP
 `trading_market_rule` retrieve price-band increments for a broker market-rule
 ID. Contract discovery provides `venue_market_rules`, preserving IBKR's

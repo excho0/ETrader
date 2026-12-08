@@ -40,6 +40,7 @@ from app.models.trading import (
     BrokerMarginPreviewResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    MarketDepthVenuesResponse,
     GenericContractPnLRequest,
     GenericContractPnLResponse,
     OptionChainRequest,
@@ -189,6 +190,15 @@ async def stock_symbol_search(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> StockSymbolSearchResponse:
     return await trading_service.search_stock_symbols(query)
+
+
+@router.get("/contracts/market-depth-venues", response_model=MarketDepthVenuesResponse)
+async def market_depth_venues(
+    limit: int = Query(default=100, ge=1, le=500),
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> MarketDepthVenuesResponse:
+    return await trading_service.get_market_depth_venues(limit)
 
 
 @router.post("/contracts/quote", response_model=GenericContractQuoteResponse)
