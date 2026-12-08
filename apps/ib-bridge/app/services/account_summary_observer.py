@@ -23,7 +23,6 @@ class AccountSummaryObserver:
         self.client = client
         self.ib = client.ib
         self.lock = asyncio.Lock()
-        self.generation = None
         self.owned = {}
         self.original = self.ib.wrapper.accountSummary
         self.original_end = self.ib.wrapper.accountSummaryEnd
@@ -37,30 +36,24 @@ class AccountSummaryObserver:
                 and self.ib.wrapper.accountSummaryEnd == self._on_end)
 
     def _on_summary(self, req_id, account, tag, value, currency):
-        # Request IDs may be reused after reconnect; tombstones belong only to
-        # the connection on which the original requests were made.
-        if self.generation != self.client._session_generation:
-            self.owned.clear()
-            self.generation = self.client._session_generation
+        # Keep owned IDs for this client lifetime so late callbacks cannot
+        # contaminate a later session or finish a foreign request.
         if req_id not in self.owned:
             self.original(req_id, account, tag, value, currency)
             return
         state = self.owned[req_id]
-        if state is not None and not state['ended']:
+        if state is not None and not state['ended'] and state['generation'] == self.client._session_generation:
             if len(state['rows']) >= MAX_ROWS:
                 state['overflow'] = True
             else:
                 state['rows'].append(AccountValue(account, tag, value, currency, ''))
 
     def _on_end(self, req_id):
-        if self.generation != self.client._session_generation:
-            self.owned.clear()
-            self.generation = self.client._session_generation
         if req_id not in self.owned:
             self.original_end(req_id)
             return
         state = self.owned[req_id]
-        if state is None or state['ended']:
+        if state is None or state['ended'] or state['generation'] != self.client._session_generation:
             return
         if self.ib.wrapper._futures.get(req_id) is not state['future']:
             state['invalid'] = True
@@ -108,9 +101,6 @@ class AccountSummaryObserver:
                 timeout_message='Account summary connection timed out',
                 failure_message='Account summary connection failed')
             generation = self.client._session_generation
-            if self.generation != generation:
-                self.owned.clear()
-                self.generation = generation
             if self.poisoned_generation == generation:
                 raise TradingConnectionError('Account summary observation requires a broker reconnect')
             if not self._hooks_intact():
@@ -124,12 +114,12 @@ class AccountSummaryObserver:
                     or self.client._session_generation != generation):
                 raise TradingValidationError('A sole stable broker account is required')
             if len(self.owned) >= MAX_OWNED_REQUESTS:
-                raise TradingConnectionError('Account summary observation limit reached; reconnect before retrying')
+                raise TradingConnectionError('Account summary observation limit reached; create a new client')
             req_id = self.ib.client.getReqId()
             if (not isinstance(req_id, int) or isinstance(req_id, bool) or req_id <= 0 or req_id in self.owned
                     or req_id in self.ib.wrapper._futures or req_id in self.ib.wrapper._results):
                 raise TradingConnectionError('Invalid broker request identity')
-            state = {'rows': [], 'overflow': False, 'ended': False, 'invalid': False, 'future': None}
+            state = {'rows': [], 'overflow': False, 'ended': False, 'invalid': False, 'future': None, 'generation': generation}
             self.owned[req_id] = state
             errors = []
             def on_error(callback_id, _code, _message, _contract):
@@ -162,13 +152,14 @@ class AccountSummaryObserver:
             except Exception:
                 raise TradingConnectionError('Broker account summary observation failed') from None
             finally:
-                # Keep the ID reserved for this session, so a late callback can
+                # Keep the ID reserved for this client, so a late callback can
                 # never leak into ib_async's shared account-summary cache.
                 self.owned[req_id] = None
                 if future is not None and self.ib.wrapper._futures.get(req_id) is future:
                     self.ib.wrapper._endReq(req_id)
                 try:
-                    if sent and self.client.is_connected():
+                    if (sent and self.client.is_connected() and self.client.ib is self.ib
+                            and self.client._session_generation == generation):
                         self.ib.client.cancelAccountSummary(req_id)
                 except Exception:
                     self.poisoned_generation = generation
