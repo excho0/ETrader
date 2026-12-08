@@ -430,29 +430,38 @@ class IBGatewayClient:
         async with self._execution_snapshot_lock:
             await self.ensure_connected()
             generation = self._session_generation
+            broker = self._ib
             if self._execution_snapshot_poisoned_generation == generation:
                 raise TradingConnectionError("Execution snapshot is unavailable until broker reconnect")
             now = asyncio.get_running_loop().time()
             if self._execution_snapshot_last_request is not None and now - self._execution_snapshot_last_request < 15:
                 raise TradingValidationError("Execution snapshots are rate limited; retry later")
-            req_id = self._ib.client.getReqId()
-            future = self._ib.wrapper.startReq(req_id)
+            req_id = broker.client.getReqId()
+            future = broker.wrapper.startReq(req_id)
             errors: list[int] = []
             def on_error(event_req_id, code, _message, _contract):
                 if event_req_id == req_id:
                     errors.append(code)
-            self._ib.errorEvent.connect(on_error)
+            broker.errorEvent.connect(on_error)
             self._execution_snapshot_last_request = now
             try:
-                self._ib.client.reqExecutions(req_id, ExecutionFilter(acctCode=account))
+                broker.client.reqExecutions(req_id, ExecutionFilter(acctCode=account))
                 result = await asyncio.wait_for(future, timeout=self._settings.ib_request_timeout_seconds)
                 if errors:
                     raise TradingConnectionError("Broker rejected the execution snapshot request")
-                if not self.is_connected() or self._session_generation != generation:
+                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
                     raise TradingConnectionError("Broker session changed during execution snapshot")
                 # ib_async defaults this field to False even when older broker
                 # protocols do not send it; only trust it from version 178.
-                return copy.deepcopy(list(result)), self.execution_price_revision_supported
+                try:
+                    version = broker.client.serverVersion()
+                    revision_supported = type(version) is int and version >= 178
+                except Exception:
+                    revision_supported = False
+                observed = copy.deepcopy(list(result))
+                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                    raise TradingConnectionError("Broker session changed during execution snapshot")
+                return observed, revision_supported
             except (asyncio.CancelledError, asyncio.TimeoutError, TradingConnectionError):
                 # IB has no cancellation for this request. Keep the wrapper
                 # request registered until execDetailsEnd or disconnect so late
@@ -463,7 +472,7 @@ class IBGatewayClient:
                 self._execution_snapshot_poisoned_generation = generation
                 raise TradingConnectionError("Broker execution snapshot failed; reconnect before retrying") from None
             finally:
-                self._ib.errorEvent.disconnect(on_error)
+                broker.errorEvent.disconnect(on_error)
 
     async def _observe_fresh_pnl(self, *, account: str, model_code: str, con_id: int | None):
         """Wait for a new callback and retire only a subscription created here."""
