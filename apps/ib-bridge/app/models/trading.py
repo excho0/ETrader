@@ -484,6 +484,8 @@ class ContractCapability(BaseModel):
     explicit_combo_history: str = "unsupported"
     option_greeks: str = "unsupported"
     paper_margin_preview: str = "unsupported"
+    risk_preview: str = "unsupported"
+    paper_execution: str = "blocked"
     guarded_paper_execution: str = "unsupported"
     live_execution: str = "blocked"
     notes: list[str] = Field(default_factory=list)
@@ -518,7 +520,8 @@ class PaperMarginPreviewResponse(BaseModel):
 class ContractCapabilitiesResponse(BaseModel):
     products: list[ContractCapability]
     notice: str = ("Conditional means a software path exists; broker availability, account entitlements, "
-                   "data completeness and execution permission are not established. Unlisted types are not guaranteed.")
+                   "data completeness and execution permission are not verified. Unlisted types are not guaranteed. "
+                   "The running deployment may differ from this build.")
 
 
 class SupportedInstrumentTypesResponse(BaseModel):
