@@ -1,7 +1,9 @@
 import asyncio
+import copy
 import logging
 import math
 from typing import Literal, TypedDict
+from datetime import UTC, datetime
 from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
 
 from app.core.config import Settings
@@ -9,6 +11,7 @@ from app.core.errors import TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import ContractDiscoveryRequest, InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
+from app.services.products.quote_values import generic_quote_values
 
 
 class QuoteResult(TypedDict):
@@ -24,13 +27,14 @@ class ConnectionTarget(TypedDict):
 
 
 class IBGatewayClient:
-    _NONFATAL_MARKET_DATA_ERROR_CODES = frozenset({200, 300, 354, 10089, 10167})
+    _NONFATAL_MARKET_DATA_ERROR_CODES = frozenset({200, 300, 354, 10089})
     _HISTORICAL_IP_CONFLICT_FRAGMENT = "Trading TWS session is connected from a different IP address"
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._ib = IB()
         self._lock = asyncio.Lock()
+        self._market_data_lock = asyncio.Lock()
         self._logger = logging.getLogger("uvicorn.app.ib")
         self._connected_mode: Literal["paper", "live"] | None = None
         self._connected_host: str | None = None
@@ -405,6 +409,31 @@ class IBGatewayClient:
             raise TradingValidationError("Broker session changed during contract discovery")
         return details
 
+    async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
+        await self.ensure_connected()
+        generation = self._session_generation
+        details = await self.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
+        contracts = [item.contract for item in details if item.contract is not None and item.contract.conId == con_id]
+        if len(contracts) != 1:
+            raise ValueError("Contract ID did not resolve to exactly one broker contract")
+        contract = contracts[0]
+        if contract.secType in {"BAG", "CONTFUT"}:
+            raise ValueError("Generic quotes do not support BAG or continuous futures by contract ID")
+        contract.exchange = exchange.upper()
+
+        def has_quote(ticker: Ticker) -> bool:
+            values = generic_quote_values(ticker)
+            return any(values[name] is not None for name in ("bid", "ask", "last", "close"))
+
+        ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during contract quote")
+        if not has_quote(ticker):
+            ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during contract quote")
+        return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
+
     async def request_historical_bars(
         self,
         contract: Contract,
@@ -643,7 +672,11 @@ class IBGatewayClient:
     ) -> Trade:
         raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
-    async def request_market_data(self, contract: Contract, *, market_data_type: int) -> Ticker:
+    async def request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False) -> Ticker:
+        async with self._market_data_lock:
+            return await self._request_market_data(contract, market_data_type=market_data_type, signed_quotes=signed_quotes)
+
+    async def _request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False) -> Ticker:
         await self.ensure_connected()
         symbol = getattr(contract, "symbol", None) or "?"
         exchange = getattr(contract, "exchange", None) or "?"
@@ -655,40 +688,77 @@ class IBGatewayClient:
             primary_exchange,
             market_data_type,
         )
+        # ib_async caches tickers by contract even after cancellation. Detach the
+        # old object before subscribing so late ticks and stale prices/Greeks from
+        # an earlier request cannot be mistaken for this observation.
+        wrapper = self._ib.wrapper
+        cached = wrapper.tickers.get(hash(contract))
+        if cached is not None:
+            if any(cached in active for active in wrapper.ticker2ReqId.values()):
+                raise TradingValidationError("Market data subscription already active for this contract")
+            wrapper.tickers.pop(hash(contract), None)
         self._ib.reqMarketDataType(market_data_type)
         try:
             ticker = self._ib.reqMktData(contract, "", False, False)
         except Exception:
-            self._logger.exception(
+            self._logger.warning(
                 "reqMktData failed symbol=%s exchange=%s primary_exchange=%s market_data_type=%s",
                 symbol,
                 exchange,
                 primary_exchange,
                 market_data_type,
             )
-            raise
+            raise TradingConnectionError("Broker market data request failed") from None
+        ticker.marketDataType = market_data_type
         req_id = self._ib.wrapper.ticker2ReqId.get("mktData", {}).get(ticker)
         captured_errors: list[tuple[int, str]] = []
+        # A Ticker may be reused by ib_async. Only ticks observed on this
+        # subscription can establish a side's local receipt time.
+        ticker._etrader_bid_received_at = None
+        ticker._etrader_ask_received_at = None
+        ticker._etrader_bid_received_price = None
+        ticker._etrader_ask_received_price = None
+
+        def on_tick(updated):
+            if any(tick.tickType in {66, 67, 68, 75} for tick in updated.ticks):
+                updated.marketDataType = 3
+            if self.ticker_data_mode(updated) != "live":
+                updated._etrader_bid_received_at = None
+                updated._etrader_ask_received_at = None
+                updated._etrader_bid_received_price = None
+                updated._etrader_ask_received_price = None
+                return
+            now = datetime.now(UTC)
+            for tick in updated.ticks:
+                if tick.tickType == 1:
+                    updated._etrader_bid_received_at = now
+                    updated._etrader_bid_received_price = tick.price
+                elif tick.tickType == 2:
+                    updated._etrader_ask_received_at = now
+                    updated._etrader_ask_received_price = tick.price
+
+        ticker.updateEvent.connect(on_tick)
 
         def on_error(event_req_id: int, error_code: int, error_string: str, _contract: Contract | None):
             if event_req_id != req_id:
                 return
             self._logger.warning(
-                "Market data event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s message=%s",
+                "Market data event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s",
                 symbol,
                 exchange,
                 primary_exchange,
                 req_id,
                 error_code,
-                error_string,
             )
-            captured_errors.append((error_code, error_string))
+            captured_errors.append((error_code, "Broker details withheld"))
 
         self._ib.errorEvent.connect(on_error)
         deadline = asyncio.get_running_loop().time() + self._settings.ib_market_data_timeout_seconds
         try:
             while True:
-                if self.ticker_has_value(ticker):
+                if ((any(generic_quote_values(ticker)[name] is not None for name in ("bid", "ask", "last", "close")) if signed_quotes else self.ticker_has_value(ticker)) and
+                    (market_data_type != 1 or (ticker._etrader_bid_received_at is not None
+                                               and ticker._etrader_ask_received_at is not None))):
                     self._logger.info(
                         "Market data resolved symbol=%s exchange=%s primary_exchange=%s req_id=%s market_data_type=%s data_mode=%s bid=%s ask=%s last=%s close=%s",
                         symbol,
@@ -702,7 +772,7 @@ class IBGatewayClient:
                         ticker.last,
                         ticker.close,
                     )
-                    return ticker
+                    return copy.copy(ticker)
 
                 if captured_errors:
                     setattr(ticker, "_etrader_market_data_errors", list(captured_errors))
@@ -716,7 +786,7 @@ class IBGatewayClient:
                             market_data_type,
                             captured_errors,
                         )
-                        return ticker
+                        return copy.copy(ticker)
 
                 if asyncio.get_running_loop().time() >= deadline:
                     if captured_errors:
@@ -734,15 +804,16 @@ class IBGatewayClient:
                         ticker.last,
                         ticker.close,
                     )
-                    return ticker
+                    return copy.copy(ticker)
 
                 await asyncio.sleep(0.2)
         finally:
+            ticker.updateEvent.disconnect(on_tick)
             self._ib.errorEvent.disconnect(on_error)
             try:
                 self._ib.cancelMktData(contract)
             except Exception:
-                self._logger.exception(
+                self._logger.warning(
                     "cancelMktData failed symbol=%s exchange=%s primary_exchange=%s req_id=%s",
                     symbol,
                     exchange,
@@ -780,11 +851,11 @@ class IBGatewayClient:
                 return last_ticker
             captured_errors = getattr(last_ticker, "_etrader_market_data_errors", [])
             if captured_errors:
-                code, message = captured_errors[-1]
+                code, _ = captured_errors[-1]
                 raise ValueError(
                     f"Market data error {code} for symbol={symbol} "
-                    f"(exchange={contract.exchange}, primaryExchange={getattr(contract, 'primaryExchange', None)}): "
-                    f"{message}"
+                    f"(exchange={contract.exchange}, primaryExchange={getattr(contract, 'primaryExchange', None)}); "
+                    "broker details withheld"
                 )
             if attempt < attempts:
                 self._logger.warning(
