@@ -63,7 +63,9 @@ The following is for observing the account, not enabling real orders:
    `connected=true` and `connected_mode=live`, then independently verify the
    account identifier in the IBKR UI. Check account currency, balances, positions
    and open orders against the broker. Do not treat a configured port alone as
-   proof of the account identity or mode.
+   proof of the account identity or mode. A `ready` diagnostic describes only
+   a stable broker connection and account observation; it is not approval to trade
+   or proof that the deployment and risk controls are production-ready.
 4. Resolve any mismatch, missing valuation or unclear quote freshness before
    proceeding. Live submission remains disabled until the risk-control and
    operational reviews above are complete and a separately reviewed implementation
