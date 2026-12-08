@@ -61,6 +61,7 @@ class IBGatewayClient:
         self._session_generation = 0
         self._account_summary_observer = None
         self._account_multi_observer = None
+        self._market_rule_observer = None
         self._connect_task: asyncio.Task[None] | None = None
 
     @property
@@ -274,6 +275,12 @@ class IBGatewayClient:
             from app.services.account_multi_observer import AccountMultiObserver
             self._account_multi_observer = AccountMultiObserver(self)
         return await self._account_multi_observer.observe(account=account, ledger_only=ledger_only)
+
+    async def market_rule(self, market_rule_id: int):
+        if self._market_rule_observer is None:
+            from app.services.market_rule_observer import MarketRuleObserver
+            self._market_rule_observer = MarketRuleObserver(self)
+        return await self._market_rule_observer.observe(market_rule_id)
 
     async def observe_account_summary(self, *, account: str) -> tuple[list[AccountValue], datetime]:
         """Observe request-scoped account fields; not evidence for trade authorization."""

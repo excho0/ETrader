@@ -182,6 +182,21 @@ class ContractDiscoveryResponse(BaseModel):
                    "The result limit does not limit the upstream broker response.")
 
 
+class PriceIncrementItem(BaseModel):
+    low_edge: float
+    increment: float
+
+
+class MarketRuleResponse(BaseModel):
+    market_rule_id: int
+    available: bool
+    increments: list[PriceIncrementItem]
+    observed_at: datetime
+    from_cache: bool
+    notice: str = ("Rules may change and may be cached for this session; this observation "
+                   "does not validate or authorize an order.")
+
+
 class MarketDepthVenue(BaseModel):
     exchange: str
     sec_type: str
