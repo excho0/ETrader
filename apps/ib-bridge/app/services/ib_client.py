@@ -671,6 +671,9 @@ class IBGatewayClient:
             return list(result)
 
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
+        timeout = self._settings.ib_request_timeout_seconds
+        if not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise TradingValidationError("Contract discovery requires a finite timeout between 0 and 300 seconds")
         await self.ensure_connected()
         generation = self._session_generation
         contract = Contract(
