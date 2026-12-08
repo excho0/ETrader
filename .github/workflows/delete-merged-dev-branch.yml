@@ -12,7 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Delete unchanged, unprotected source branch when no open PR uses it
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           script: |
             const {owner, repo} = context.repo;
@@ -30,7 +32,34 @@ jobs:
                 core.info('Branch is protected or has changed since merge; keeping it.');
                 return;
               }
-              await github.rest.git.deleteRef({owner, repo, ref: `heads/${branch}`});
+              // REST deleteRef has no expected-SHA condition. Git's explicit
+              // lease makes deletion conditional even if the branch moves after
+              // the API check above. Never put the token in an argument or file.
+              const fs = require('fs'), os = require('os'), path = require('path');
+              const {execFileSync} = require('child_process');
+              const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'etrader-delete-'));
+              try {
+                const auth = Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString('base64');
+                const env = {...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1',
+                  GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+                  GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}`};
+                execFileSync('git', ['init', '--bare', directory], {stdio: 'pipe', env});
+                try {
+                  execFileSync('git', ['-C', directory, 'push',
+                    `--force-with-lease=refs/heads/${branch}:${pr.head.sha}`,
+                    `https://github.com/${owner}/${repo}.git`, `:refs/heads/${branch}`], {stdio: 'pipe', env});
+                } catch (_) {
+                  // A concurrent push or deletion is an expected safe outcome.
+                  const latest = await github.rest.repos.getBranch({owner, repo, branch});
+                  if (latest.data.commit.sha !== pr.head.sha || latest.data.protected) {
+                    core.info('Branch changed or became protected; keeping it.');
+                    return;
+                  }
+                  throw new Error('Conditional branch deletion failed.');
+                }
+              } finally {
+                fs.rmSync(directory, {recursive: true, force: true});
+              }
             } catch (error) {
               if (error.status === 404) core.info('Branch is already absent.');
               else throw error;
