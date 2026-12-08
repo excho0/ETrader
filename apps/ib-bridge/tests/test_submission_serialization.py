@@ -84,8 +84,8 @@ async def test_oca_and_close_share_submission_lock():
     runtime = TradingRuntime()
     service = service_with_shared_runtime(runtime)
     seen = []
-    async def oca(_): seen.append("oca")
-    async def close(_): seen.append("close")
+    async def oca(_, *, _binding): seen.append("oca")
+    async def close(_, *, _binding): seen.append("close")
     service._submit_position_exit_oca_locked = oca
     service._close_symbol_position_locked = close
     await runtime.execution_lock.acquire()

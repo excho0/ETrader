@@ -3263,10 +3263,10 @@ class TradingService:
     async def submit_reduce_position(self, request: ReducePositionRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
             with execution_guard.hold("submit_reduce_position"):
-                replay = submission_journal.replay("reduce", request)
+                binding = await self._capture_paper_order_binding()
+                replay = submission_journal.replay("reduce", request, account=binding[1])
                 if replay is not None:
                     return replay
-                binding = await self._capture_paper_order_binding()
                 normalized, con_id = await self._normalize_reduce_position_request(request)
                 return await self._submit_order_locked(normalized, _binding=binding, _expected_con_id=con_id,
                                                        _journal_operation="reduce", _journal_request=request)
@@ -3274,12 +3274,13 @@ class TradingService:
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
             with execution_guard.hold("submit_position_exit_oca"):
-                replay = submission_journal.replay("oca", request)
+                binding = await self._capture_paper_order_binding()
+                replay = submission_journal.replay("oca", request, account=binding[1])
                 if replay is not None:
                     return replay
-                return await self._submit_position_exit_oca_locked(request)
+                return await self._submit_position_exit_oca_locked(request, _binding=binding)
 
-    async def _submit_position_exit_oca_locked(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
+    async def _submit_position_exit_oca_locked(self, request: PositionExitOcaRequest, *, _binding: tuple[int, str] | None = None) -> OrderSubmissionResponse:
         if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
             raise TradingValidationError("OCA submission requires an explicit paper target until broker session and account verification is implemented; use the broker UI to manage live positions")
         if not self._settings.allow_paper_orders:
@@ -3292,7 +3293,7 @@ class TradingService:
         if request.take_profit_price <= request.stop_loss_price:
             raise TradingValidationError("Long OCA exit requires take_profit_price above stop_loss_price")
 
-        binding = await self._capture_paper_order_binding()
+        binding = _binding if _binding is not None else await self._capture_paper_order_binding()
         exposure = await self.get_symbol_exposure(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
@@ -3412,10 +3413,11 @@ class TradingService:
     async def submit_order(self, request: OrderPreviewRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
             with execution_guard.hold("submit_order"):
-                replay = submission_journal.replay("order", request)
+                binding = await self._capture_paper_order_binding()
+                replay = submission_journal.replay("order", request, account=binding[1])
                 if replay is not None:
                     return replay
-                return await self._submit_order_locked(request, _journal_operation="order", _journal_request=request)
+                return await self._submit_order_locked(request, _binding=binding, _journal_operation="order", _journal_request=request)
 
     async def _submit_order_locked(self, request: OrderPreviewRequest, *, _binding: tuple[int, str] | None = None,
                            _expected_con_id: int | None = None, _journal_operation: str,
@@ -3718,19 +3720,20 @@ class TradingService:
                                     expected_account: str | None = None) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
             with execution_guard.hold("close_symbol_position"):
-                replay = submission_journal.replay("close", request)
+                binding = await self._capture_paper_order_binding()
+                replay = submission_journal.replay("close", request, account=binding[1])
                 if replay is not None:
                     if expected_contract_id is not None or expected_account is not None:
                         raise TradingValidationError("Cannot verify a prior close replay against a bulk position identity")
                     return replay
                 if expected_contract_id is None and expected_account is None:
-                    return await self._close_symbol_position_locked(request)
+                    return await self._close_symbol_position_locked(request, _binding=binding)
                 return await self._close_symbol_position_locked(request, expected_contract_id=expected_contract_id,
-                                                                expected_account=expected_account)
+                                                                expected_account=expected_account, _binding=binding)
 
     async def _close_symbol_position_locked(self, request: ClosePositionRequest, *, expected_contract_id: int | None = None,
-                                            expected_account: str | None = None) -> OrderSubmissionResponse:
-        binding = await self._capture_paper_order_binding()
+                                            expected_account: str | None = None, _binding: tuple[int, str] | None = None) -> OrderSubmissionResponse:
+        binding = _binding if _binding is not None else await self._capture_paper_order_binding()
         if expected_account is not None and binding[1] != expected_account:
             raise TradingValidationError("Position close account differs from the observed position account")
         exposure = await self.get_symbol_exposure(

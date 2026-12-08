@@ -7,7 +7,8 @@ import pytest
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.db import IdempotencyRecord, database, initialize_database
-from app.models.trading import OrderPreviewRequest, OrderSubmissionResponse
+from app.models.trading import (ClosePositionRequest, OrderPreviewRequest, OrderSubmissionResponse,
+                                PositionExitOcaRequest, ReducePositionRequest)
 from app.services import submission_journal as journal
 from app.services.trading import TradingRuntime, TradingService
 
@@ -43,14 +44,14 @@ def test_pending_survives_restart_and_blocks_every_new_attempt(journal_db):
     database.close()
     initialize_database(journal_db)
     with pytest.raises(TradingValidationError, match="unresolved"):
-        journal.replay("order", request())
+        journal.replay("order", request(), account="DU123")
     with pytest.raises(TradingValidationError, match="unresolved"):
         journal.begin("order", request("different-id"), account="DU123")
     journal.complete("order", request(), response())
     assert not journal.unresolved().intents
-    assert journal.replay("order", request()).idempotent_replay
+    assert journal.replay("order", request(), account="DU123").idempotent_replay
     with pytest.raises(TradingValidationError, match="different request"):
-        journal.replay("order", request(quantity=2))
+        journal.replay("order", request(quantity=2), account="DU123")
 
 
 def test_missing_and_legacy_request_ids_fail_closed(journal_db):
@@ -58,7 +59,7 @@ def test_missing_and_legacy_request_ids_fail_closed(journal_db):
         journal.begin("order", request(None), account="DU123")
     IdempotencyRecord.create(client_request_id="old", response_json=response().model_dump_json())
     with pytest.raises(TradingValidationError, match="Legacy"):
-        journal.replay("order", request("old"))
+        journal.replay("order", request("old"), account="DU123")
 
 
 def test_concurrent_database_connections_allow_one_pending_intent(journal_db):
@@ -151,7 +152,7 @@ async def test_observation_matches_reference_and_account_without_resolving(journ
     assert [item.execution_id for item in observed.fills] == ["ok"]
     assert "Missing records do not prove" in observed.notice
     with pytest.raises(TradingValidationError, match="unresolved"):
-        journal.replay("order", request())
+        journal.replay("order", request(), account="DU123")
 
 
 async def test_observation_rejects_wrong_account(journal_db):
@@ -235,7 +236,7 @@ def test_pre_send_rejection_is_terminal_but_request_id_cannot_be_reused(journal_
     database.close()
     initialize_database(journal_db)
     with pytest.raises(TradingValidationError, match='rejected before submission'):
-        journal.replay('order', request())
+        journal.replay('order', request(), account="DU123")
     assert journal.begin('order', request('new-id'), account='DU123') is None
 
 
@@ -325,4 +326,27 @@ async def test_expired_quote_is_recorded_unsent_on_real_single_order_path(journa
         await service.submit_order(req)
     assert sent == [] and journal.unresolved().intents == []
     with pytest.raises(TradingValidationError, match='rejected before submission'):
-        journal.replay('order', req)
+        journal.replay('order', req, account="DU123")
+
+
+@pytest.mark.parametrize(('operation', 'method', 'payload'), [
+    ('order', 'submit_order', request('bound-order')),
+    ('reduce', 'submit_reduce_position', ReducePositionRequest(symbol='AAPL', quantity=1, client_request_id='bound-reduce')),
+    ('oca', 'submit_position_exit_oca', PositionExitOcaRequest(symbol='AAPL', quantity=1, take_profit_price=2, stop_loss_price=1, client_request_id='bound-oca')),
+    ('close', 'close_symbol_position', ClosePositionRequest(symbol='AAPL', client_request_id='bound-close')),
+])
+async def test_replay_requires_the_same_verified_account(journal_db, operation, method, payload):
+    journal.begin(operation, payload, account='DU123')
+    journal.complete(operation, payload, response())
+    service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    service._runtime = TradingRuntime()
+    account = 'DU123'
+    async def binding():
+        return (1, account)
+    service._capture_paper_order_binding = binding
+    assert (await getattr(service, method)(payload)).idempotent_replay
+    account = 'DU999'
+    with pytest.raises(TradingValidationError, match='different broker account'):
+        await getattr(service, method)(payload)
+    with pytest.raises(TradingValidationError, match='different broker account'):
+        journal.begin(operation, payload, account='DU999')

@@ -30,9 +30,11 @@ def broker_reference(operation: str, request: BaseModel) -> str | None:
     return "ET" + digest[:24]
 
 
-def _replay_or_check(request_id: str, fingerprint: str) -> OrderSubmissionResponse | None:
+def _replay_or_check(request_id: str, fingerprint: str, account: str) -> OrderSubmissionResponse | None:
     prior = SubmissionIntent.get_or_none(SubmissionIntent.request_id == request_id)
     if prior is not None:
+        if prior.account != account:
+            raise TradingValidationError("The recorded request belongs to a different broker account")
         if prior.fingerprint != fingerprint:
             raise TradingValidationError("client_request_id was already used for a different request")
         if prior.state == "not_sent":
@@ -47,10 +49,12 @@ def _replay_or_check(request_id: str, fingerprint: str) -> OrderSubmissionRespon
     return None
 
 
-def replay(operation: str, request: BaseModel) -> OrderSubmissionResponse | None:
+def replay(operation: str, request: BaseModel, *, account: str) -> OrderSubmissionResponse | None:
     request_id, fingerprint = _identity(operation, request)
+    if not account:
+        raise TradingValidationError("Verified broker account is required for replay")
     # A read error must propagate and prevent order creation.
-    return _replay_or_check(request_id, fingerprint)
+    return _replay_or_check(request_id, fingerprint, account)
 
 
 def begin(operation: str, request: BaseModel, *, account: str) -> OrderSubmissionResponse | None:
@@ -59,7 +63,7 @@ def begin(operation: str, request: BaseModel, *, account: str) -> OrderSubmissio
         raise TradingValidationError("Verified broker account is required before submission")
     # A second process cannot insert a competing intent while this transaction runs.
     with database.atomic("IMMEDIATE"):
-        result = _replay_or_check(request_id, fingerprint)
+        result = _replay_or_check(request_id, fingerprint, account)
         if result is not None:
             return result
         SubmissionIntent.create(request_id=request_id, fingerprint=fingerprint, operation=operation,
