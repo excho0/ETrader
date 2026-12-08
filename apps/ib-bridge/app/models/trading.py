@@ -200,6 +200,35 @@ class MarketRuleResponse(BaseModel):
                    "this observation does not validate an order or confer trading permission.")
 
 
+class ContractVenueMarketRuleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    exchange: str = Field(min_length=1, max_length=64)
+
+    @field_validator("exchange")
+    @classmethod
+    def validate_exchange(cls, value: str) -> str:
+        if not value.isascii() or not value.isprintable() or any(char.isspace() for char in value):
+            raise ValueError("Exchange must be an explicit printable ASCII venue without whitespace")
+        return value.upper()
+
+
+class ContractVenueMarketRuleResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    market_rule_id: int | None = None
+    status: Literal["available", "venue_unavailable", "rule_unavailable", "bands_unavailable"]
+    increments: list[PriceIncrementItem] = Field(default_factory=list)
+    observed_at: datetime | None = None
+    from_cache: bool | None = None
+    authorizes_execution: Literal[False] = False
+    notice: str = ("Broker mapping and bands are informational, may be cached or change, and do not "
+                   "validate a price or authorize an order.")
+
+
 class StockSymbolSearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     pattern: str = Field(min_length=1, max_length=64)

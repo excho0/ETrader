@@ -41,6 +41,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    ContractVenueMarketRuleRequest,
+    ContractVenueMarketRuleResponse,
     StockSymbolSearchRequest,
     StockSymbolSearchResponse,
     ContractCapabilitiesResponse,
@@ -212,6 +214,15 @@ async def market_rule(market_rule_id: int) -> MarketRuleResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_market_rule(market_rule_id)
+
+
+@mcp.tool(name="trading_contract_venue_market_rule", title="Resolve a contract venue market rule",
+          description="Read venue-aligned price bands for a uniquely resolved contract; never validates or authorizes an order.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def resolve_contract_venue_market_rule(query: ContractVenueMarketRuleRequest) -> ContractVenueMarketRuleResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.resolve_contract_venue_market_rule(query)
 
 
 @mcp.tool(

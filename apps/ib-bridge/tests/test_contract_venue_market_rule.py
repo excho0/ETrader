@@ -1,0 +1,211 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from ib_async import PriceIncrement
+from pydantic import ValidationError
+
+from app.core.config import Settings
+from app.core.errors import TradingValidationError
+from app.models.trading import ContractVenueMarketRuleRequest
+from app.services.market_rule_observer import MarketRuleObservation
+from app.services.trading import TradingService
+
+
+def make_service(*, venues="SMART,NYSE,ARCA", rules="26,27,28", sec_type="STK", scenario="normal"):
+    service = TradingService(Settings(env="test"))
+    client = SimpleNamespace(_session_generation=1, ib=object(), sent=[])
+    client.is_connected = lambda: True
+
+    async def ensure():
+        pass
+
+    async def discover(query):
+        assert query.con_id == 123 and query.exchange == "NYSE"
+        if scenario == "session_discovery":
+            client._session_generation += 1
+        if scenario == "client_discovery":
+            client.ib = object()
+        contract = SimpleNamespace(
+            conId=124 if scenario == "wrong_conid" else 123,
+            secType=sec_type,
+            symbol="ABC",
+            currency="USD",
+        )
+        item = SimpleNamespace(contract=contract, validExchanges=venues, marketRuleIds=rules)
+        return [item, item] if scenario == "ambiguous" else [] if scenario == "missing" else [item]
+
+    async def market_rule(rule_id):
+        client.sent.append(rule_id)
+        if scenario == "session_rule":
+            client._session_generation += 1
+        if scenario == "client_rule":
+            client.ib = object()
+        rows = (
+            () if scenario == "empty_bands" else (PriceIncrement(0, 0.01), PriceIncrement(1, 0.05))
+        )
+        return MarketRuleObservation(
+            increments=rows, observed_at=datetime.now(UTC), from_cache=scenario == "cached"
+        )
+
+    client.ensure_connected, client.discover_contracts, client.market_rule = (
+        ensure,
+        discover,
+        market_rule,
+    )
+    service._client = client
+    return service, client
+
+
+def query():
+    return ContractVenueMarketRuleRequest(con_id=123, exchange="nyse")
+
+
+@pytest.mark.parametrize(
+    "sec_type", ["STK", "OPT", "FOP", "FUT", "BOND", "CASH", "IND", "CFD", "CRYPTO", "WAR"]
+)
+async def test_resolves_exact_venue_rule_for_different_contract_types(sec_type):
+    service, client = make_service(sec_type=sec_type)
+    result = await service.resolve_contract_venue_market_rule(query())
+    assert result.con_id == 123 and result.sec_type == sec_type and result.exchange == "NYSE"
+    assert result.status == "available" and result.market_rule_id == 27 and client.sent == [27]
+    assert [(item.low_edge, item.increment) for item in result.increments] == [(0, 0.01), (1, 0.05)]
+    assert result.observed_at.tzinfo is not None and result.from_cache is False
+    assert not result.authorizes_execution
+    assert "do not" in result.notice and "authorize" in result.notice
+
+
+@pytest.mark.parametrize(
+    ("venues", "rules", "status"),
+    [
+        ("SMART,ARCA", "26,28", "venue_unavailable"),
+        ("SMART,NYSE", "26,", "rule_unavailable"),
+        ("", "", "rule_unavailable"),
+    ],
+)
+async def test_absent_mapping_is_explicit_and_never_requests_a_rule(venues, rules, status):
+    service, client = make_service(venues=venues, rules=rules)
+    result = await service.resolve_contract_venue_market_rule(query())
+    assert result.status == status and result.market_rule_id is None and not result.increments
+    assert result.observed_at is None and result.from_cache is None and not client.sent
+
+
+@pytest.mark.parametrize(
+    ("venues", "rules"),
+    [
+        ("SMART,NYSE", "26"),
+        ("SMART,NYSE,NYSE", "26,27,28"),
+        ("SMART,,NYSE", "26,27,28"),
+        ("SMART,NY SE", "26,27"),
+        ("SMART,NYSE", "26,0"),
+        ("SMART,NYSE", "26,2147483647"),
+        ("SMART,NYSE", "26,abc"),
+        ("SMART,NYSE", "26,１２"),
+    ],
+)
+async def test_ambiguous_or_invalid_mapping_fails_closed(venues, rules):
+    service, client = make_service(venues=venues, rules=rules)
+    with pytest.raises(TradingValidationError):
+        await service.resolve_contract_venue_market_rule(query())
+    assert not client.sent
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "missing",
+        "ambiguous",
+        "wrong_conid",
+        "session_discovery",
+        "client_discovery",
+        "session_rule",
+        "client_rule",
+    ],
+)
+async def test_ambiguous_contract_or_session_change_fails_closed(scenario):
+    service, _ = make_service(scenario=scenario)
+    with pytest.raises(TradingValidationError):
+        await service.resolve_contract_venue_market_rule(query())
+
+
+async def test_combo_cannot_be_identified_by_shared_contract_id_alone():
+    service, client = make_service(sec_type="BAG")
+    with pytest.raises(TradingValidationError, match="explicit leg identity"):
+        await service.resolve_contract_venue_market_rule(query())
+    assert not client.sent
+
+
+async def test_unavailable_bands_and_cached_source_are_explicit():
+    service, _ = make_service(scenario="empty_bands")
+    result = await service.resolve_contract_venue_market_rule(query())
+    assert (
+        result.status == "bands_unavailable"
+        and result.market_rule_id == 27
+        and not result.increments
+    )
+    service, _ = make_service(scenario="cached")
+    assert (await service.resolve_contract_venue_market_rule(query())).from_cache is True
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(con_id=True, exchange="NYSE"),
+        dict(con_id=0, exchange="NYSE"),
+        dict(con_id=123, exchange=""),
+        dict(con_id=123, exchange="NY SE"),
+        dict(con_id=123, exchange="NYSE", extra=True),
+    ],
+)
+def test_request_requires_explicit_contract_and_venue(kwargs):
+    with pytest.raises(ValidationError):
+        ContractVenueMarketRuleRequest(**kwargs)
+
+
+def test_http_endpoint_requires_read_scope_and_exposes_informational_status():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.deps import get_trading_service
+    from app.api.routes.trading import router
+    from app.core.config import get_settings
+
+    service, _ = make_service()
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_trading_service] = lambda: service
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        env="test",
+        auth_enabled=True,
+        auth_agent_token="agent-test-token",
+        auth_execute_token="execution-test-token",
+    )
+    with TestClient(app) as http:
+        body = {"con_id": 123, "exchange": "NYSE"}
+        assert http.post("/trading/contracts/market-rules/resolve", json=body).status_code == 401
+        result = http.post(
+            "/trading/contracts/market-rules/resolve",
+            json=body,
+            headers={"Authorization": "Bearer agent-test-token"},
+        )
+        assert result.status_code == 200 and result.json()["market_rule_id"] == 27
+        assert "authorize" in result.json()["notice"]
+
+
+async def test_mcp_tool_requires_read_scope_and_returns_informational_result(monkeypatch):
+    from contextlib import asynccontextmanager
+    from app import mcp_server
+    from app.core.security import READ_SCOPE
+
+    service, _ = make_service()
+    scopes = []
+
+    @asynccontextmanager
+    async def context():
+        yield service
+
+    monkeypatch.setattr(mcp_server, "require_mcp_scopes", lambda scope: scopes.append(scope))
+    monkeypatch.setattr(mcp_server, "current_trading_service", context)
+    result = await mcp_server.resolve_contract_venue_market_rule(query())
+    assert (
+        scopes == [READ_SCOPE] and result.market_rule_id == 27 and not result.authorizes_execution
+    )

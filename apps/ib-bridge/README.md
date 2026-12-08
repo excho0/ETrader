@@ -313,6 +313,15 @@ unique rule observations; after the limit, create a new client object. Availabil
 cached rule may change. These observations do not validate an order or establish
 trading permission. See [IBKR minimum increments](https://interactivebrokers.github.io/tws-api/minimum_increment.html).
 
+`POST /api/v1/trading/contracts/market-rules/resolve` and MCP
+`trading_contract_venue_market_rule` resolve one exact contract ID and an
+explicit venue to its broker-reported price bands. For example, the request
+body is `{"con_id": 265598, "exchange": "SMART"}`. Ambiguous mappings or
+changed broker sessions fail closed; missing venue or rule information is
+reported explicitly. Shared combination contract IDs require explicit leg
+identity and are not supported by this operation. The result is informational
+and never validates a price or authorizes execution.
+
 
 `POST /api/v1/trading/contracts/quote` and MCP `trading_generic_contract_quote`
 request a read-only quote by uniquely resolved contract ID and exchange, with a
