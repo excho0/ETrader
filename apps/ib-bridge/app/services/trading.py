@@ -1939,27 +1939,42 @@ class TradingService:
 
     async def get_account_risk_snapshot(self) -> AccountRiskSnapshotResponse:
         async with self._request_lock:
-            summary = await self._client.account_summary()
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            generation = self._client._session_generation
+            # Do not use the shared ib_async cache for this risk snapshot. A
+            # completed request is still not proof that broker valuations are
+            # current or complete, and multi-account selection is unsupported.
+            summary, summary_observed_at = (await self._client.observe_account_summary(account=accounts[0])
+                                            if len(accounts) == 1 else ([], None))
+            if len(accounts) == 1 and (not isinstance(summary_observed_at, datetime)
+                    or summary_observed_at.tzinfo is None or summary_observed_at.utcoffset() is None):
+                raise TradingValidationError("Account summary observation time is invalid")
             positions = await self._client.positions()
             trades = await self._client.open_trades()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during account risk observation")
 
-        account = self._preferred_account(summary)
-        base_currency = self._summary_value(summary, "RealCurrency", account=account, currency="BASE")
-        if base_currency is None:
-            base_currency = self._summary_value(summary, "Currency", account="All", currency="BASE")
+        account = accounts[0] if len(accounts) == 1 and self._portfolio_preferred_account(summary) == accounts[0] else None
+        base_currency = self._portfolio_account_base_currency(summary, account)
         profile = self._policy_profile()
 
         return AccountRiskSnapshotResponse(
             account=account,
+            summary_source="request_scoped" if summary_observed_at is not None else "unavailable",
+            summary_observed_at=summary_observed_at,
+            broker_value_freshness_verified=False,
             base_currency=base_currency,
-            net_liquidation=self._summary_float(summary, "NetLiquidation", account=account),
-            available_funds=self._summary_float(summary, "AvailableFunds", account=account),
-            buying_power=self._summary_float(summary, "BuyingPower", account=account),
-            total_cash_value=self._summary_float(summary, "TotalCashValue", account=account),
-            gross_position_value=self._summary_float(summary, "GrossPositionValue", account=account),
-            cushion=self._summary_float(summary, "Cushion", account=account),
-            position_count=len(positions),
-            open_order_count=len(trades),
+            net_liquidation=self._portfolio_base_currency_amount(summary, "NetLiquidation", account, base_currency),
+            available_funds=self._portfolio_base_currency_amount(summary, "AvailableFunds", account, base_currency),
+            buying_power=self._portfolio_base_currency_amount(summary, "BuyingPower", account, base_currency),
+            total_cash_value=self._portfolio_base_currency_amount(summary, "TotalCashValue", account, base_currency),
+            gross_position_value=self._portfolio_base_currency_amount(summary, "GrossPositionValue", account, base_currency),
+            cushion=self._portfolio_summary_float(summary, "Cushion", account=account, currency="") if account else None,
+            position_count=(sum(item.account == account for item in positions)
+                            if account and all(isinstance(getattr(item, 'account', None), str) and item.account.strip() for item in positions) else None),
+            open_order_count=(sum(item.order.account == account for item in trades)
+                              if account and all(isinstance(getattr(getattr(item, 'order', None), 'account', None), str) and item.order.account.strip() for item in trades) else None),
             connected_mode=self._client.connected_mode,
             max_order_quantity=self._settings.max_order_quantity,
             paper_order_submission_enabled=False,
@@ -2278,6 +2293,7 @@ class TradingService:
         )
         account_risk = await self.get_account_risk_snapshot()
         profile = self._policy_profile()
+        warnings.append("Underlying broker account-value freshness and completeness are not verified")
 
         if request.quantity > self._settings.max_order_quantity:
             blockers.append(
