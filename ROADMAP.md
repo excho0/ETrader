@@ -25,10 +25,12 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest release evidence: [#483](https://github.com/excho0/ETrader/pull/483) merged
-as `4127274048fbbf4c51bf9791ed56f6a10b4eced1`; CI published the bridge image
-digest `sha256:fe6fce199ed96aedae8aaf887e5dddefbbb6f5bbb0dbedd4eaade2bffe4a2cd3`,
-and the image's OCI source-revision label was checked against the merge SHA. The
+Latest release evidence: [#486](https://github.com/excho0/ETrader/pull/486) merged
+as `f2e4962934e7088074e79599022092959c4f2527`; CI published the bridge image
+digest `sha256:80e4a04b06e539b403acc471622fccd1922c71bfce1da311bc1b8e82d1a4f022`,
+and a pull of that immutable artifact confirmed its OCI source-revision label
+matches the merge SHA. This release adds regression coverage for library
+contract-type inventory; the application behavior is unchanged from #483. The
 label is self-reported metadata; the digest identifies the immutable artifact.
 A read-only preflight using the current `dev` checker and inspecting both the
 bridge and broker containers reports 14 blockers: the bridge, TWS desktop and
@@ -109,7 +111,7 @@ that it is running in production.
 - **Repository foundation is in `dev`:** protected `dev`, required CI, dependency
   and image SBOMs, tested image publication, issue enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `4127274048fbbf4c51bf9791ed56f6a10b4eced1` passed
+  drift checks. `dev` commit `f2e4962934e7088074e79599022092959c4f2527` passed
   CI and published the immutable image digest above.
 - **Risk and account readiness remain gated:** account values and account-wide
   FX exposure are not independently verified by the connected runtime; the
