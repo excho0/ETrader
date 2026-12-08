@@ -41,6 +41,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    StockSymbolSearchRequest,
+    StockSymbolSearchResponse,
     ContractCapabilitiesResponse,
     GenericPortfolioResponse,
     GenericOpenOrdersResponse,
@@ -312,6 +314,15 @@ def _verify_mcp_security_settings(config) -> None:
     if (_mcp_security_signature(config) != _MCP_INITIAL_SECURITY
             or _mcp_security_signature(get_settings()) != _MCP_INITIAL_SECURITY):
         raise ValueError("Application and initialized MCP security settings differ; restart with one configuration")
+
+
+@mcp.tool(name="trading_search_stock_symbols", title="Search stock symbols",
+          description="Search broker symbols and names; results require contract qualification.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def search_stock_symbols(query: StockSymbolSearchRequest) -> StockSymbolSearchResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.search_stock_symbols(query)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:

@@ -30,6 +30,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    StockSymbolSearchRequest,
+    StockSymbolSearchResponse,
     ContractCapabilitiesResponse,
     GenericPortfolioResponse,
     GenericOpenOrdersResponse,
@@ -269,6 +271,12 @@ async def generic_contract_capabilities(_: object = Depends(require_http_scopes(
 async def combo_contract_history(query: ComboHistoryRequest, trading_service: TradingService = Depends(get_trading_service),
                                  _: object = Depends(require_http_scopes(READ_SCOPE))) -> ComboHistoryResponse:
     return await trading_service.get_combo_history(query)
+
+
+@router.post("/contracts/stock-symbol-search", response_model=StockSymbolSearchResponse)
+async def stock_symbol_search(query: StockSymbolSearchRequest, trading_service: TradingService = Depends(get_trading_service),
+                              _: object = Depends(require_http_scopes(READ_SCOPE))) -> StockSymbolSearchResponse:
+    return await trading_service.search_stock_symbols(query)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
