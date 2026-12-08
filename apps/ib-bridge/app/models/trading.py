@@ -317,6 +317,7 @@ class AccountRiskSnapshotResponse(BaseModel):
     connected_mode: str | None = None
     max_order_quantity: float
     paper_order_submission_enabled: bool
+    paper_order_submission_configured: bool = False
     policy_mode: str | None = None
 
 
@@ -407,6 +408,9 @@ class PolicyProfileResponse(BaseModel):
     approval_trade_notional: float
     paper_order_submission_enabled: bool
     live_order_submission_enabled: bool
+    paper_order_submission_configured: bool = False
+    live_order_submission_configured: bool = False
+    submission_status_notice: str = "Submission is blocked pending account-value and FX verification."
 
 
 class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
