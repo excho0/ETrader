@@ -14,8 +14,8 @@ jobs:
       run:
         working-directory: apps/ib-bridge
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
       - name: Install uv
@@ -28,5 +28,9 @@ jobs:
         run: uv run python -m pytest -q
       - name: Test repository automation
         run: uv run python -m pytest -q ../../.github/tests
+      - name: Audit locked production dependencies
+        run: |
+          uv export --locked --no-dev --no-hashes --no-emit-project --format requirements-txt --output-file "$RUNNER_TEMP/etrader-requirements.txt" > /dev/null
+          uv run --locked pip-audit --disable-pip --no-deps --progress-spinner off -r "$RUNNER_TEMP/etrader-requirements.txt"
       - name: Build container
         run: docker build -t etrader-bridge-ci .
