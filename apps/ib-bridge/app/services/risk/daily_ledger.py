@@ -275,6 +275,76 @@ class DailyExposureLedger:
                 if root is not None:
                     roots[root] = fill.execution_id
 
+    def compare_observed_fills(self, account: str, fills: list[ExposureFill]) -> dict[str, object]:
+        """Compare a bounded observation with one account's ledger, without resolving it."""
+        if not isinstance(fills, list) or len(fills) > 2000:
+            raise LedgerError("A bounded list of at most 2000 fills is required")
+        seen: set[str] = set()
+        roots: dict[str, str] = {}
+        for fill in fills:
+            if (not isinstance(fill, ExposureFill) or not isinstance(fill.execution_id, str)
+                    or not fill.execution_id.strip() or fill.execution_id != fill.execution_id.strip()
+                    or len(fill.execution_id) > 256):
+                raise LedgerError("Execution identity is unavailable")
+            if fill.execution_id in seen:
+                raise LedgerError("Duplicate execution IDs make comparison ambiguous")
+            seen.add(fill.execution_id)
+            root = _correction_root(fill.execution_id)
+            if root is not None and root in roots and roots[root] != fill.execution_id:
+                raise LedgerError("Execution corrections require reconciliation")
+            if root is not None:
+                roots[root] = fill.execution_id
+        missing: list[str] = []
+        conflicting: list[str] = []
+        exact = found = 0
+        with self._transaction() as db:
+            _, timezone = self._config(db, account)
+            local_roots: dict[str, str] = {}
+            local_count = 0
+            for (old_id,) in db.execute("SELECT execution_id FROM exposure_fill WHERE account=?", (account,)):
+                local_count += 1
+                root = _correction_root(old_id)
+                if root is not None:
+                    if root in local_roots and local_roots[root] != old_id:
+                        raise LedgerError("Execution corrections require reconciliation")
+                    local_roots[root] = old_id
+            for fill in fills:
+                root = _correction_root(fill.execution_id)
+                if root is not None and root in local_roots and local_roots[root] != fill.execution_id:
+                    raise LedgerError("Execution corrections require reconciliation")
+                if not isinstance(fill.executed_at, datetime) or not isinstance(fill.evidence_json, str) or len(fill.evidence_json) > 8192:
+                    raise LedgerError("Execution timestamp and source evidence are required")
+                try:
+                    evidence = json.loads(fill.evidence_json)
+                    if not isinstance(evidence, dict) or json.dumps(evidence, sort_keys=True, separators=(",", ":"), allow_nan=False) != fill.evidence_json:
+                        raise ValueError("noncanonical evidence")
+                except (ValueError, TypeError, RecursionError) as exc:
+                    raise LedgerError("Execution evidence is invalid") from exc
+                day = _day(fill.executed_at, timezone)
+                stamp = fill.executed_at.astimezone(UTC).isoformat()
+                amount = _units(fill.amount)
+                row = db.execute("""SELECT f.request_id, f.trading_day, f.amount, f.executed_at, e.evidence_json
+                    FROM exposure_fill f LEFT JOIN exposure_fill_evidence e
+                    ON e.account=f.account AND e.execution_id=f.execution_id
+                    WHERE f.account=? AND f.execution_id=?""", (account, fill.execution_id)).fetchone()
+                if row is None:
+                    missing.append(fill.execution_id)
+                else:
+                    found += 1
+                    if row == (fill.request_id, day, amount, stamp, fill.evidence_json):
+                        exact += 1
+                    else:
+                        conflicting.append(fill.execution_id)
+        return {"observed_count": len(fills), "exact_evidence_count": exact,
+                "observed_not_recorded_count": len(missing), "conflicting_count": len(conflicting),
+                "local_not_observed_count": local_count - found, "local_total_count": local_count,
+                "observed_not_recorded_sample": missing[:50], "conflicting_sample": conflicting[:50],
+                "samples_truncated": len(missing) > 50 or len(conflicting) > 50,
+                "compared_at": datetime.now(UTC).isoformat(), "history_complete": False, "reconciled": False,
+                "authorizes_live_execution": False,
+                "notice": "Broker visibility and history may be incomplete; local records not seen can be outside the broker's window. "
+                          "A zero difference is not reconciliation, order status, or permission to trade."}
+
     def confirm_terminal(self, account: str, request_id: str, status: str, at: datetime) -> None:
         if status not in {"filled", "cancelled", "rejected"}:
             raise LedgerError("A broker-confirmed terminal status is required")

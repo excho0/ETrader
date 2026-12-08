@@ -19,8 +19,8 @@ def _bounded_positive(value: str) -> Decimal:
         raise LedgerError("Execution quantity or price is invalid") from exc
 
 
-def ingest_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecutionSnapshot, *, account: str) -> int:
-    """Record supported observations without claiming complete broker history.
+def _prepare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecutionSnapshot, *, account: str) -> list[ExposureFill]:
+    """Prepare supported observations without claiming complete broker history.
 
     Caller supplies a snapshot produced by the broker client; this function does
     not verify its origin, broker coverage, account base currency, or commissions.
@@ -28,6 +28,8 @@ def ingest_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecu
     """
     if not account or snapshot.account != account:
         raise LedgerError("Execution snapshot account does not match ledger account")
+    if snapshot.observed_at.tzinfo is None or snapshot.observed_at.utcoffset() is None:
+        raise LedgerError("Execution snapshot timestamp must include a timezone")
     if snapshot.truncated or snapshot.observed_count != len(snapshot.executions):
         raise LedgerError("A truncated or inconsistent snapshot cannot be ingested")
     ledger_state = ledger.snapshot(account, datetime.now(UTC))
@@ -73,5 +75,18 @@ def ingest_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecu
                     "model_code": execution.model_code}
         serialized = json.dumps(evidence, sort_keys=True, separators=(",", ":"), allow_nan=False)
         prepared.append(ExposureFill(execution.execution_id, None, amount, timestamp, serialized))
+    return prepared
+
+
+def ingest_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecutionSnapshot, *, account: str) -> int:
+    prepared = _prepare_stock_observations(ledger, snapshot, account=account)
     ledger.record_fills(account, prepared)
     return len(prepared)
+
+
+def compare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecutionSnapshot, *, account: str):
+    """Compare evidence only; an absent record is not proof of broker state."""
+    prepared = _prepare_stock_observations(ledger, snapshot, account=account)
+    result = ledger.compare_observed_fills(account, prepared)
+    result["broker_observed_at"] = snapshot.observed_at.isoformat()
+    return result
