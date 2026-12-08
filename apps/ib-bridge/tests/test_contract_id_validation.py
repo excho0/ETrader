@@ -120,3 +120,9 @@ async def test_approval_mcp_rejects_ambiguous_ids_before_creating_mandate(monkey
             await mcp_server.mcp.call_tool('trading_create_approval_mandate',
                                            {'max_order_notional': 10.0, 'contract_ids': [bad]})
     assert seen == []
+
+
+@pytest.mark.parametrize('model,field,base', [case for case in CASES if case[0] is not ContractDiscoveryRequest])
+def test_zero_is_rejected_for_non_discovery_requests(model, field, base):
+    with pytest.raises(ValidationError):
+        model(**(base | {field: 0}))
