@@ -456,10 +456,16 @@ class TradingService:
             raise TradingValidationError(str(exc)) from exc
         items = []
         for chain in chains[:query.max_chains]:
+            raw_id = chain.underlyingConId
+            if isinstance(raw_id, bool) or not (isinstance(raw_id, int) or
+                    (isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdecimal() and len(raw_id) <= 10)):
+                raise TradingValidationError("Option chain underlying identity is invalid")
+            if int(raw_id) != underlying.conId:
+                raise TradingValidationError("Option chain underlying does not match resolved contract")
             expirations = sorted(set(chain.expirations))
             strikes = sorted({float(value) for value in chain.strikes if math.isfinite(float(value))})
             items.append(OptionChainItem(
-                exchange=chain.exchange, underlying_con_id=chain.underlyingConId,
+                exchange=chain.exchange, underlying_con_id=int(raw_id),
                 trading_class=chain.tradingClass, multiplier=chain.multiplier,
                 expirations=expirations[:query.max_expirations], strikes=strikes[:query.max_strikes],
                 total_expirations=len(expirations), total_strikes=len(strikes),
