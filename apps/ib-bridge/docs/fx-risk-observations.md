@@ -11,3 +11,13 @@ uv run --locked python -m scripts.paper_fx_quote_probe --from-currency EUR --to-
 ```
 
 For an explicit inverse contract, add `--inverse`. An unavailable result has several possible causes, including contract qualification, market-data entitlements, session changes, broker errors, missing live sides, or timeout; it does not identify which cause occurred. No automatic inverse or delayed-data fallback is used. A successful observation does not authorize a trade. See #344 for the remaining integration and broker verification work and #311 for account-wide FX balance coverage.
+
+## Account-scoped currency metadata
+
+To inspect request-scoped account-update callbacks without printing account IDs, currencies, or balances, use another disposable Paper client ID and the same read-only configuration:
+
+```sh
+uv run --locked python -m scripts.paper_account_multi_probe
+```
+
+Add `--all-account-values` to request broader account updates. The result reports bounded counts of callbacks by account scope, model scope, and a small set of currency-related tags. `ready_marker_seen=false` means no readiness marker was observed; it does not mean the account is ready. The probe cancels its subscription and disconnects. It intentionally does not infer that currency coverage is complete, that a value was recently calculated, or that an account is safe to trade. IBKR describes account-update subscriptions and their callbacks in its [API documentation](https://interactivebrokers.github.io/tws-api/account_updates.html).
