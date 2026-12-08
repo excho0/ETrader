@@ -2757,6 +2757,13 @@ class TradingService:
         profile = self._policy_profile()
         warnings.append("Underlying broker account-value freshness and completeness are not verified")
 
+        # The configured gross-position threshold is not cumulative daily exposure.
+        # Never let a configuration flag turn this incomplete control into LIVE authority.
+        if profile.name == "live":
+            blockers.append(
+                "Live order submission is blocked until verified cumulative daily exposure is enforced"
+            )
+
         if request.quantity > self._settings.max_order_quantity:
             blockers.append(
                 f"Requested quantity {request.quantity} exceeds max_order_quantity={self._settings.max_order_quantity}"
@@ -3606,6 +3613,10 @@ class TradingService:
 
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
+        if self._execution_mode() == "live":
+            raise TradingValidationError(
+                "Live order replacement is blocked until modification risk checks are implemented"
+            )
         try:
             async with self._request_lock:
                 trade = await self._client.replace_order(
@@ -3764,10 +3775,13 @@ class TradingService:
         return self._settings.ib_preferred_mode
 
     def _assert_live_order_submission_allowed(self) -> None:
-        if self._execution_mode() == "live" and not self._settings.allow_live_orders:
-            raise TradingValidationError(
-                "Live order submission is disabled by configuration. Set ALLOW_LIVE_ORDERS=true only after completing the live trading runbook."
-            )
+        if self._execution_mode() != "live":
+            return
+        if not self._settings.allow_live_orders:
+            raise TradingValidationError("Live order submission is disabled by configuration")
+        raise TradingValidationError(
+            "Live order submission is blocked until verified cumulative daily exposure is enforced"
+        )
 
     def _approval_mandate_response(self, mandate: ApprovalMandate) -> ApprovalMandateResponse:
         return ApprovalMandateResponse(
