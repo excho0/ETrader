@@ -21,6 +21,8 @@ def broker(monkeypatch):
     monkeypatch.setattr(client.ib.client, 'getReqId', lambda: 101)
     monkeypatch.setattr(client.ib.client, 'reqPnLSingle', lambda *args: None)
     monkeypatch.setattr(client.ib.client, 'reqPnL', lambda *args: None)
+    monkeypatch.setattr(client.ib.client, 'cancelPnL', lambda *args: None)
+    monkeypatch.setattr(client.ib.client, 'cancelPnLSingle', lambda *args: None)
     return client
 
 
@@ -29,7 +31,7 @@ async def test_default_and_cached_position_are_unavailable_without_a_new_callbac
     client = broker(monkeypatch)
     pnl, received = await client.symbol_pnl_single(account='DU123', model_code='', con_id=42)
     assert pnl is None and received is None
-    cached = client.ib.pnlSingle('DU123', '', 42)[0]
+    cached = client.ib.reqPnLSingle('DU123', '', 42)
     cached.position = 99
     pnl, received = await client.symbol_pnl_single(account='DU123', model_code='', con_id=42)
     assert pnl is None and received is None
@@ -41,10 +43,11 @@ async def test_real_wrapper_callback_can_establish_zero_position(monkeypatch):
     client = broker(monkeypatch)
     task = asyncio.create_task(client.symbol_pnl_single(account='DU123', model_code='', con_id=42))
     await asyncio.sleep(0)
+    target = client.ib.pnlSingle('DU123', '', 42)[0]
     client.ib.wrapper.pnlSingle(101, 0, 1.0, 2.0, 3.0, 4.0)
     pnl, received = await task
     assert pnl.position == 0 and pnl.dailyPnL == 1.0 and received is not None
-    client.ib.pnlSingle('DU123', '', 42)[0].position = 7
+    target.position = 7
     assert pnl.position == 0
 
 
