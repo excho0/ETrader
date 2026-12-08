@@ -30,6 +30,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    OptionChainRequest,
+    OptionChainsResponse,
     MarketRuleResponse,
     ContractVenueMarketRuleRequest,
     ContractVenueMarketRuleResponse,
@@ -163,6 +165,15 @@ async def resolve_contract_venue_market_rule(query: ContractVenueMarketRuleReque
                                              trading_service: TradingService = Depends(get_trading_service),
                                              _: object = Depends(require_http_scopes(READ_SCOPE))) -> ContractVenueMarketRuleResponse:
     return await trading_service.resolve_contract_venue_market_rule(query)
+
+
+@router.post("/contracts/option-chains", response_model=OptionChainsResponse)
+async def option_chains(
+    query: OptionChainRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> OptionChainsResponse:
+    return await trading_service.get_option_chains(query)
 
 
 @router.post("/contracts/discover", response_model=ContractDiscoveryResponse)
