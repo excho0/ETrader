@@ -52,7 +52,7 @@ jobs:
             -e AUTH_AGENT_TOKEN=synthetic-agent-token-0123456789
             -e AUTH_EXECUTE_TOKEN=synthetic-execute-token-0123456789
             -e MCP_HTTP_LOCALHOST_AUTH_BYPASS=false -e MCP_STDIO_AUTH_BYPASS=false
-            -e IB_TARGET_MODE=paper -e IB_READ_ONLY=true -e AUTO_CONNECT_ON_STARTUP=false
+            -e IB_TARGET_MODE=paper -e IB_READ_ONLY=true -e AUTO_CONNECT_ON_STARTUP=false -e IB_AUTO_RECONNECT=false
             -e ALLOW_PAPER_ORDERS=false -e ALLOW_LIVE_ORDERS=false -e ENABLE_PAPER_MARGIN_PREVIEW=false)
           docker run "${args[@]}" etrader-bridge-ci python -m scripts.container_smoke
           docker run "${args[@]}" etrader-bridge-ci sh scripts/container_http_smoke.sh
@@ -72,6 +72,17 @@ jobs:
           path: ${{ runner.temp }}/etrader-image.spdx.json
           if-no-files-found: error
           retention-days: 14
+      - name: Smoke test isolated container
+        run: |
+          docker run --rm --network none \
+            -e ENV=test -e AUTH_ENABLED=true \
+            -e AUTH_AGENT_TOKEN=synthetic-agent-token-0123456789 \
+            -e AUTH_EXECUTE_TOKEN=synthetic-execute-token-0123456789 \
+            -e MCP_HTTP_LOCALHOST_AUTH_BYPASS=false -e MCP_STDIO_AUTH_BYPASS=false \
+            -e AUTO_CONNECT_ON_STARTUP=false -e IB_AUTO_RECONNECT=false \
+            -e IB_TARGET_MODE=paper -e IB_READ_ONLY=true \
+            -e ALLOW_PAPER_ORDERS=false -e ALLOW_LIVE_ORDERS=false \
+            etrader-bridge-ci python -m scripts.container_release_smoke
       - name: Package the tested image for publication
         if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
         run: python scripts/image_artifact.py create --directory "$RUNNER_TEMP/etrader-tested-image" --commit "$GITHUB_SHA" --image etrader-bridge-ci:latest

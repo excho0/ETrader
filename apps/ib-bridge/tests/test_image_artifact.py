@@ -48,3 +48,10 @@ def test_rejects_symlink_archive(artifact, tmp_path):
     archive.symlink_to(tmp_path / "elsewhere")
     with pytest.raises(ValueError, match="symlinks"):
         verify(artifact, COMMIT, IMAGE)
+
+
+def test_container_smoke_rejects_nonisolated_configuration(monkeypatch):
+    from scripts.container_release_smoke import main
+    monkeypatch.delenv('ENV', raising=False)
+    with pytest.raises(RuntimeError, match='isolated CI test configuration'):
+        main()
