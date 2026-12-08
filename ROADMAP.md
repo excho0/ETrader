@@ -5,6 +5,25 @@ Milestones are ordered by dependency; dates are deliberately unset until the
 work and broker-backed validation are scoped. See the live [milestones](https://github.com/excho0/ETrader/milestones)
 and [issues](https://github.com/excho0/ETrader/issues) for current status.
 
+## Current review and release gates
+
+The [integrated application PR #102](https://github.com/excho0/ETrader/pull/102)
+collects the current safety and contract work for review; it is a draft and has
+not been deployed. Green CI and isolated Paper reads do not establish production
+or LIVE readiness. The following gates remain open:
+
+| Gate | Current evidence and next step |
+| --- | --- |
+| Runtime security | [#12](https://github.com/excho0/ETrader/issues/12): secure the running bridge and broker ports, provision credentials and verify access controls. |
+| Risk and reconciliation | [#8](https://github.com/excho0/ETrader/issues/8), [#103](https://github.com/excho0/ETrader/issues/103), [#127](https://github.com/excho0/ETrader/issues/127): verify daily exposure and reconcile broker orders and fills, including historical misclassified events. |
+| Contract coverage | [#18](https://github.com/excho0/ETrader/issues/18), [#23](https://github.com/excho0/ETrader/issues/23), [#109](https://github.com/excho0/ETrader/issues/109): qualify product-specific support and investigate direct combination-history availability. |
+| Recovery | [#118](https://github.com/excho0/ETrader/issues/118), [#121](https://github.com/excho0/ETrader/issues/121): a local quarantine/restore drill passed; encrypted off-host backup and verified broker-backed recovery remain open. |
+| LIVE review | [#9](https://github.com/excho0/ETrader/issues/9): complete operational, account-identity and Paper verification before any deliberate live enablement. |
+
+The [repository milestones](https://github.com/excho0/ETrader/milestones) and
+issue checklists are the authoritative work queues; this summary is not a
+claim that any gate has passed.
+
 ## 01 — Secure foundation
 
 Secure the running bridge, broker API and desktop access; require authentication
