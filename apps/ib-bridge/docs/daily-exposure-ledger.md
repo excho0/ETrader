@@ -40,3 +40,13 @@ Before integration as a guardrail, implement and verify all of the following:
 
 Tracking: issue #8. Estimates are limits on gross transacted notional, not P&L,
 portfolio concentration, margin, net exposure, or a guarantee of financial loss.
+
+`record_fills` ingests up to 2,000 already-valued executions atomically. Exact
+replays are idempotent; changed execution details or different numeric suffixes
+sharing an execution-ID root fail the entire batch for manual reconciliation.
+A single-fill call uses the same checks. These safeguards do not verify broker
+coverage, timestamps, FX, instrument valuation, or the supplied amounts. The
+prototype scans existing IDs to detect corrections and is not performance-tested
+for production volumes. Already recorded conflicting corrections also prevent
+further ingestion; they are not automatically resolved. The ledger remains
+unreconciled and cannot authorize orders.

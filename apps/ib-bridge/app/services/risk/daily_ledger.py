@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
@@ -39,6 +40,19 @@ def _day(timestamp: datetime, timezone: str) -> str:
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         raise LedgerError("A timezone-aware broker timestamp is required")
     return timestamp.astimezone(ZoneInfo(timezone)).date().isoformat()
+
+
+@dataclass(frozen=True)
+class ExposureFill:
+    execution_id: str
+    request_id: str | None
+    amount: str
+    executed_at: datetime
+
+
+def _correction_root(execution_id: str) -> str | None:
+    root, separator, suffix = execution_id.rpartition(".")
+    return root if separator and root and suffix.isascii() and suffix.isdigit() else None
 
 
 class DailyExposureLedger:
@@ -123,20 +137,52 @@ class DailyExposureLedger:
                        (account, request_id, amount_units, at.astimezone(UTC).isoformat()))
 
     def record_fill(self, account: str, execution_id: str, request_id: str | None, amount: str, executed_at: datetime) -> None:
-        amount_units = _units(amount)
-        if not execution_id:
-            raise LedgerError("Broker execution ID is required")
+        self.record_fills(account, [ExposureFill(execution_id, request_id, amount, executed_at)])
+
+    def record_fills(self, account: str, fills: list[ExposureFill]) -> None:
+        """Atomically ingest valued fills; never infer broker completeness or release reservations."""
+        if not isinstance(fills, list) or len(fills) > 2000:
+            raise LedgerError("A bounded list of at most 2000 fills is required")
+        validated = []
+        for fill in fills:
+            if not isinstance(fill, ExposureFill):
+                raise LedgerError("Invalid fill")
+            if (not isinstance(fill.execution_id, str) or not fill.execution_id.strip()
+                    or fill.execution_id != fill.execution_id.strip() or len(fill.execution_id) > 256):
+                raise LedgerError("A bounded broker execution ID is required")
+            if (fill.request_id is not None and
+                    (not isinstance(fill.request_id, str) or not fill.request_id.strip()
+                     or fill.request_id != fill.request_id.strip() or len(fill.request_id) > 256)):
+                raise LedgerError("Invalid request ID")
+            if not isinstance(fill.executed_at, datetime):
+                raise LedgerError("A timezone-aware broker timestamp is required")
+            validated.append((fill, _units(fill.amount)))
         with self._transaction() as db:
             _, timezone = self._config(db, account)
-            day = _day(executed_at, timezone)
-            stamp = executed_at.astimezone(UTC).isoformat()
-            existing = db.execute("SELECT request_id, trading_day, amount, executed_at FROM exposure_fill WHERE account=? AND execution_id=?", (account, execution_id)).fetchone()
-            expected = (request_id, day, amount_units, stamp)
-            if existing:
-                if existing != expected:
-                    raise LedgerError("Execution ID already exists with different details")
-                return
-            db.execute("INSERT INTO exposure_fill VALUES (?, ?, ?, ?, ?, ?)", (account, execution_id, request_id, day, amount_units, stamp))
+            # The prototype has no correction resolution. Detect both existing
+            # conflicts and new variants before claiming any successful batch.
+            roots: dict[str, str] = {}
+            for (old_id,) in db.execute("SELECT execution_id FROM exposure_fill WHERE account=?", (account,)):
+                root = _correction_root(old_id)
+                if root is not None:
+                    if root in roots and roots[root] != old_id:
+                        raise LedgerError("Execution corrections require reconciliation")
+                    roots[root] = old_id
+            for fill, amount_units in validated:
+                day = _day(fill.executed_at, timezone)
+                stamp = fill.executed_at.astimezone(UTC).isoformat()
+                root = _correction_root(fill.execution_id)
+                if root is not None and root in roots and roots[root] != fill.execution_id:
+                    raise LedgerError("Execution corrections require reconciliation")
+                existing = db.execute("SELECT request_id, trading_day, amount, executed_at FROM exposure_fill WHERE account=? AND execution_id=?", (account, fill.execution_id)).fetchone()
+                expected = (fill.request_id, day, amount_units, stamp)
+                if existing:
+                    if existing != expected:
+                        raise LedgerError("Execution ID already exists with different details")
+                else:
+                    db.execute("INSERT INTO exposure_fill VALUES (?, ?, ?, ?, ?, ?)", (account, fill.execution_id, fill.request_id, day, amount_units, stamp))
+                if root is not None:
+                    roots[root] = fill.execution_id
 
     def confirm_terminal(self, account: str, request_id: str, status: str, at: datetime) -> None:
         if status not in {"filled", "cancelled", "rejected"}:

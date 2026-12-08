@@ -89,3 +89,60 @@ def test_invalid_or_conflicting_terminal_updates_rejected(ledger):
         ledger.confirm_terminal("DU1", "r", "cancelled", now)
     with pytest.raises(LedgerError):
         ledger.snapshot("DU1", datetime.now())
+
+
+def test_batch_replay_is_idempotent_and_scoped_to_account(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    batch = [ExposureFill('broker-a.01', None, '12', now), ExposureFill('broker-b.01', 'r1', '8', now)]
+    ledger.record_fills('DU1', batch)
+    DailyExposureLedger(ledger.path).record_fills('DU1', batch)
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 20_000_000
+    ledger.configure('DU2', 'USD', 'America/New_York')
+    ledger.record_fills('DU2', [ExposureFill('broker-a.02', None, '7', now)])
+    assert ledger.snapshot('DU2', now)['filled_micros'] == 7_000_000
+
+
+def test_conflicting_batch_rolls_back_all_earlier_rows(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.record_fill('DU1', 'old.01', None, '10', now)
+    with pytest.raises(LedgerError, match='corrections'):
+        ledger.record_fills('DU1', [ExposureFill('new.01', None, '5', now), ExposureFill('old.02', None, '11', now)])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 10_000_000
+    with pytest.raises(LedgerError, match='different details'):
+        ledger.record_fills('DU1', [ExposureFill('new.01', None, '5', now), ExposureFill('old.01', None, '11', now)])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 10_000_000
+
+
+def test_corrections_in_same_batch_and_single_fill_fail_closed(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    with pytest.raises(LedgerError, match='corrections'):
+        ledger.record_fills('DU1', [ExposureFill('a.01', None, '4', now), ExposureFill('a.02', None, '6', now)])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 0
+    ledger.record_fill('DU1', 'a.01', None, '4', now)
+    with pytest.raises(LedgerError, match='corrections'):
+        ledger.record_fill('DU1', 'a.02', None, '6', now)
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 4_000_000
+
+
+def test_bad_timestamp_and_invalid_batch_leave_no_partial_records(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    with pytest.raises(LedgerError, match='timezone-aware'):
+        ledger.record_fills('DU1', [ExposureFill('good.01', None, '4', now), ExposureFill('bad.01', None, '2', datetime(2026, 12, 7))])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 0
+    with pytest.raises(LedgerError, match='bounded list'):
+        ledger.record_fills('DU1', [ExposureFill('a', None, '1', now)] * 2001)
+
+
+def test_concurrent_duplicate_batches_are_recorded_once(ledger):
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    batch = [ExposureFill('a.01', None, '4', now), ExposureFill('b.01', None, '6', now)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: DailyExposureLedger(ledger.path).record_fills('DU1', batch), range(4)))
+    result = ledger.snapshot('DU1', now)
+    assert result['filled_micros'] == 10_000_000
+    assert result['reconciled'] is False and result['authorizes_live_execution'] is False
