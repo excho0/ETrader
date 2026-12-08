@@ -111,3 +111,27 @@ proof of broker account identity. Execution intake and comparison require the
 snapshot's connection mode to match the ledger; that mode reports the selected
 connection target and still requires independent broker-side verification.
 Neither a match nor a mode label authorizes trading.
+
+## Repeat the read-only empty Paper observation
+
+After reviewing the configured host and Paper port, use a separate, unused,
+nonzero API client ID. A duplicate client ID can disrupt another client. Enable
+read-only mode in the broker API as well as in the bridge settings. With order
+and what-if flags disabled, run from `apps/ib-bridge`:
+
+```sh
+IB_CLIENT_ID="$UNUSED_CLIENT_ID" IB_TARGET_MODE=paper IB_READ_ONLY=true \
+ALLOW_PAPER_ORDERS=false ALLOW_LIVE_ORDERS=false ENABLE_PAPER_MARGIN_PREVIEW=false \
+uv run --locked python -m scripts.paper_ledger_observation_smoke
+```
+
+The script verifies a sole DU account and stable session, derives a currency
+candidate from the broker summary, requests an execution snapshot, and uses a
+private disposable ledger only if the result is empty. A nonempty result is
+skipped for separate product and valuation review. Output contains no account
+identifier, balance or raw broker error. Exit status 0 verifies only this empty
+read path; status 1 means nonempty data was skipped and status 2 means the check
+was unavailable. A selected target and currency candidate do not independently
+prove account identity, freshness, complete history or LIVE readiness. This
+script never sends what-if requests, orders or cancellations, but it opens a
+Paper broker connection, so select the client ID and maintenance context carefully.
