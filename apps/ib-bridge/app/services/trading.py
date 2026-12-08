@@ -49,6 +49,9 @@ from app.models.trading import (
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
     ContractComboLeg,
+    DeltaNeutralFields,
+    SecurityIdentifier,
+    BondContractDetails,
     DiscoveredContract,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
@@ -212,6 +215,9 @@ class _NullIBGatewayClient:
     async def managed_accounts(self) -> list[str]:
         return []
 
+    async def discover_contracts(self, query: ContractDiscoveryRequest):
+        raise TradingConnectionError("IB client is not available in test mode")
+
     async def account_pnl(self, *, account: str, model_code: str = ""):
         raise TradingConnectionError("IB client is not available in test mode")
 
@@ -266,12 +272,43 @@ class TradingService:
             contract = item.contract
             if contract is None:
                 continue
+            warnings: list[str] = []
+            neutral = None
+            raw_neutral = contract.deltaNeutralContract
+            if raw_neutral is not None:
+                try:
+                    neutral = DeltaNeutralFields(con_id=raw_neutral.conId, delta=raw_neutral.delta, price=raw_neutral.price)
+                except (AttributeError, TypeError, ValueError):
+                    warnings.append("Broker returned incomplete or invalid delta-neutral metadata.")
+            identifiers = []
+            for identifier in item.secIdList or []:
+                tag, value = getattr(identifier, "tag", None), getattr(identifier, "value", None)
+                if isinstance(tag, str) and tag and isinstance(value, str) and value:
+                    identifiers.append(SecurityIdentifier(type=tag, value=value))
+                else:
+                    warnings.append("Broker returned an incomplete security identifier.")
+            bond = None
+            if contract.secType.upper() == "BOND":
+                coupon = self._normalize_optional_float(item.coupon)
+                bond = BondContractDetails(
+                    cusip=item.cusip or None, ratings=item.ratings or None,
+                    description_appendix=item.descAppend or None, bond_type=item.bondType or None,
+                    coupon_type=item.couponType or None, coupon=coupon if coupon not in (None, 0) else None,
+                    maturity=item.maturity or None, issue_date=item.issueDate or None,
+                    callable_reported=True if item.callable else None, putable_reported=True if item.putable else None,
+                    convertible_reported=True if item.convertible else None, next_option_date=item.nextOptionDate or None,
+                    next_option_type=item.nextOptionType or None,
+                    next_option_partial_reported=True if item.nextOptionPartial else None, notes=item.notes or None,
+                )
             results.append(DiscoveredContract(
                 con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
                 exchange=contract.exchange, primary_exchange=contract.primaryExchange,
                 currency=contract.currency, local_symbol=contract.localSymbol,
                 trading_class=contract.tradingClass, expiry=contract.lastTradeDateOrContractMonth,
                 strike=contract.strike, right=contract.right, multiplier=contract.multiplier,
+                sec_id_type=contract.secIdType or "", sec_id=contract.secId or "",
+                description=contract.description or "", issuer_id=contract.issuerId or "",
+                combo_legs_description=contract.comboLegsDescrip or "", delta_neutral=neutral,
                 combo_legs=[ContractComboLeg(con_id=leg.conId, ratio=leg.ratio, action=leg.action,
                     exchange=leg.exchange, open_close=leg.openClose, short_sale_slot=leg.shortSaleSlot,
                     designated_location=leg.designatedLocation, exempt_code=leg.exemptCode)
@@ -283,6 +320,14 @@ class TradingService:
                 market_rule_ids=item.marketRuleIds, time_zone=item.timeZoneId,
                 trading_hours=item.tradingHours, liquid_hours=item.liquidHours,
                 underlying_con_id=item.underConId,
+                underlying_symbol=item.underSymbol, underlying_sec_type=item.underSecType,
+                contract_month=item.contractMonth, real_expiration_date=item.realExpirationDate,
+                last_trade_time=item.lastTradeTime, market_name=item.marketName, stock_type=item.stockType,
+                price_magnifier=item.priceMagnifier if isinstance(item.priceMagnifier, int) and 0 < item.priceMagnifier < 2147483647 else None,
+                suggested_size_increment=(value if (value := self._normalize_optional_float(item.suggestedSizeIncrement)) is not None and value > 0 else None),
+                economic_value_rule=item.evRule,
+                economic_value_multiplier=self._normalize_optional_float(item.evMultiplier) or None,
+                security_identifiers=identifiers, bond=bond, metadata_warnings=warnings,
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
                                          total_matches=len(details), truncated=len(details) > query.limit)
