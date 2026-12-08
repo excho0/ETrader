@@ -162,7 +162,10 @@ The bridge serves both interfaces from one application process:
 
 Authentication uses separate scoped tokens. `AUTH_AGENT_TOKEN` is for read, diagnostics, and preview operations; `AUTH_EXECUTE_TOKEN` also grants execution authority. Keep both secret. MCP authentication bypasses are disabled by default; enabling them grants trusted local callers the configured privileges and is unsuitable for shared hosts or untrusted proxies.
 
-Order submission is disabled by default. Paper order submission requires deliberate configuration changes, and live orders have additional mode, permission, token, preview, and approval checks. Keep live trading disabled while evaluating the project. Risk limits are safeguards, not a guarantee against loss.
+Order submission is disabled by default. Keep live execution disabled: existing
+mode, permission, token, preview and approval checks do not establish readiness.
+Follow the [Paper migration](docs/paper-security-migration.md) and
+[production runbook](docs/production-runbook.md) for the required checks.
 
 ## NixOS module
 
