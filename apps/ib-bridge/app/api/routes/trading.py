@@ -26,6 +26,7 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -125,6 +126,12 @@ async def discover_contracts(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ContractDiscoveryResponse:
     return await trading_service.discover_contracts(query)
+
+
+@router.get("/contracts/portfolio", response_model=GenericPortfolioResponse)
+async def generic_portfolio(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
+                            _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericPortfolioResponse:
+    return await trading_service.get_generic_portfolio(account)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
