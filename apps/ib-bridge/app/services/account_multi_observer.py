@@ -7,6 +7,7 @@ late callbacks, including after reconnect. No values are logged here.
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from ib_async import AccountValue
 
@@ -21,6 +22,8 @@ class AccountMultiObservation:
     account: str = field(repr=False)
     rows: tuple[AccountValue, ...] = field(repr=False)
     session_generation: int
+    observer_session_id: str = field(repr=False)
+    request_id: int
     ledger_only: bool
     observed_at: datetime
     ready_marker_seen: bool
@@ -34,6 +37,7 @@ class AccountMultiObserver:
         self.client = client
         self.ib = client.ib
         self.lock = asyncio.Lock()
+        self.observer_session_id = uuid4().hex
         self.owned = {}
         self.poisoned_generation = None
         self.original_row = self.ib.wrapper.accountUpdateMulti
@@ -42,7 +46,8 @@ class AccountMultiObserver:
         self.ib.wrapper.accountUpdateMultiEnd = self._on_end
 
     def _hooks_intact(self):
-        return (self.ib.wrapper.accountUpdateMulti == self._on_row
+        return (self.client.ib is self.ib
+                and self.ib.wrapper.accountUpdateMulti == self._on_row
                 and self.ib.wrapper.accountUpdateMultiEnd == self._on_end)
 
     def _on_row(self, req_id, account, model, tag, value, currency):
@@ -131,7 +136,8 @@ class AccountMultiObserver:
                         or not self._hooks_intact() or errors or state['invalid']):
                     raise TradingConnectionError('Paper account or session changed during account observation')
                 return AccountMultiObservation(account=account, rows=tuple(state['rows']),
-                    session_generation=generation, ledger_only=ledger_only, observed_at=datetime.now(UTC),
+                    session_generation=generation, observer_session_id=self.observer_session_id, request_id=req_id,
+                    ledger_only=ledger_only, observed_at=datetime.now(UTC),
                     ready_marker_seen=state['ready_seen'])
             except asyncio.CancelledError:
                 raise
