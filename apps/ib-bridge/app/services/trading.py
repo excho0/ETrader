@@ -18,6 +18,7 @@ from peewee import ModelSelect
 from pydantic import BaseModel
 
 from app.core.config import Settings
+from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
 from app.services.risk import account_value_execution_gate
 from app.services.products.quote_values import generic_quote_values
@@ -534,7 +535,9 @@ class TradingService:
             self._runtime.last_broker_sync_at = datetime.now(UTC)
         except Exception as exc:
             detail = self._format_exception_detail(exc)
-            raise TradingConnectionError(f"Unable to connect to IB Gateway: {detail}") from exc
+        else:
+            return
+        raise TradingConnectionError(f"Unable to connect to IB Gateway: {detail}")
 
     async def disconnect(self) -> None:
         await self._client.disconnect()
@@ -601,7 +604,7 @@ class TradingService:
             try:
                 accounts = await self._client.managed_accounts()
             except Exception as exc:
-                self._logger.warning("Readiness check connected but managed_accounts failed: %s", exc)
+                self._logger.warning("Readiness check connected but managed_accounts failed: %s", self._format_exception_detail(exc))
 
         status = "ready" if connected else "degraded"
         return ReadinessResponse(
@@ -3763,10 +3766,7 @@ class TradingService:
 
     @staticmethod
     def _format_exception_detail(exc: Exception) -> str:
-        message = str(exc).strip()
-        if message:
-            return f"{exc.__class__.__name__}: {message}"
-        return exc.__class__.__name__
+        return connection_failure_category(exc)
 
     @staticmethod
     def _normalize_optional_float(value: object) -> float | None:
