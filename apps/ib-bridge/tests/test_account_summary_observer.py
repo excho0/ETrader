@@ -85,7 +85,9 @@ async def test_account_binding_is_required_before_request():
 async def test_cancellation_retains_tombstone_and_cancels_subscription():
     fake = FakeBroker('timeout')
     task = asyncio.create_task(fake.bridge.observe_account_summary(account='DUSECRET'))
-    await asyncio.sleep(0)
+    async with asyncio.timeout(1):
+        while fake.next_id == 100:
+            await asyncio.sleep(0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -147,7 +149,9 @@ async def test_rows_after_end_are_not_included_even_during_account_revalidation(
 async def test_cancelled_request_retires_its_own_future():
     fake = FakeBroker('timeout')
     task = asyncio.create_task(fake.bridge.observe_account_summary(account='DUSECRET'))
-    await asyncio.sleep(0)
+    async with asyncio.timeout(1):
+        while fake.next_id == 100:
+            await asyncio.sleep(0)
     assert 101 in fake.ib.wrapper._futures
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -208,3 +212,68 @@ async def test_error_during_account_revalidation_invalidates_observation():
     fake.bridge.managed_accounts = managed
     with pytest.raises(TradingConnectionError):
         await fake.bridge.observe_account_summary(account='DUSECRET')
+
+
+@pytest.mark.parametrize('stage', ['connect', 'selection', 'revalidation'])
+async def test_stalled_connection_or_identity_is_bounded_and_cleaned(stage):
+    fake = FakeBroker()
+    calls = 0
+    cancelled = []
+    async def hang():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+    async def ensure():
+        if stage == 'connect':
+            await hang()
+    async def managed():
+        nonlocal calls
+        calls += 1
+        if (stage == 'selection' and calls == 1) or (stage == 'revalidation' and calls == 2):
+            await hang()
+        return list(fake.accounts)
+    fake.bridge.ensure_connected = ensure
+    fake.bridge.managed_accounts = managed
+    async with asyncio.timeout(1):
+        with pytest.raises(TradingConnectionError, match='timed out') as error:
+            await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert 'DUSECRET' not in str(error.value) and cancelled == [True]
+    assert fake.cancelled == ([101] if stage == 'revalidation' else [])
+    assert 101 not in fake.ib.wrapper._futures and 101 not in fake.ib.wrapper._results
+
+
+async def test_callback_changed_during_account_selection_sends_no_request():
+    fake = FakeBroker()
+    async def managed():
+        fake.ib.wrapper.accountSummaryEnd = lambda *_: None
+        return list(fake.accounts)
+    fake.bridge.managed_accounts = managed
+    with pytest.raises(TradingConnectionError, match='callbacks changed'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert fake.next_id == 100 and fake.cancelled == []
+
+
+async def test_connection_failure_traceback_excludes_private_payload():
+    import traceback
+    fake = FakeBroker()
+    async def failed(): raise RuntimeError('PRIVATE_BROKER_CANARY')
+    fake.bridge.ensure_connected = failed
+    with pytest.raises(TradingConnectionError) as captured:
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert 'PRIVATE_BROKER_CANARY' not in ''.join(traceback.format_exception(captured.value))
+    assert captured.value.__cause__ is None and captured.value.__context__ is None
+
+
+async def test_observation_queue_wait_is_bounded_without_releasing_foreign_lock():
+    from app.services.account_summary_observer import AccountSummaryObserver
+    fake = FakeBroker()
+    observer = AccountSummaryObserver(fake.bridge)
+    await observer.lock.acquire()
+    try:
+        async with asyncio.timeout(1):
+            with pytest.raises(TradingConnectionError, match='queue timed out'):
+                await observer.observe('DUSECRET')
+        assert observer.lock.locked() and fake.next_id == 100
+    finally:
+        observer.lock.release()

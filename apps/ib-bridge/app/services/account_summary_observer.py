@@ -5,6 +5,7 @@ owns, preserving every other callback and discarding late rows for owned IDs.
 The hook relies on the pinned ib_async callback interface.
 """
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from ib_async import AccountValue
@@ -67,9 +68,35 @@ class AccountSummaryObserver:
         state['ended'] = True
         self.original_end(req_id)
 
+    @asynccontextmanager
+    async def _hold_lock(self):
+        try:
+            await asyncio.wait_for(self.lock.acquire(), timeout=self.client._settings.ib_request_timeout_seconds)
+        except TimeoutError:
+            raise TradingConnectionError('Account summary observation queue timed out') from None
+        try:
+            yield
+        finally:
+            self.lock.release()
+
+    async def _bounded_call(self, operation, *, timeout_message: str, failure_message: str):
+        try:
+            return await asyncio.wait_for(operation(), timeout=self.client._settings.ib_request_timeout_seconds)
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            message = timeout_message
+        except Exception:
+            message = failure_message
+        # Raise outside the handler so arbitrary broker exception text is not
+        # retained as traceback context.
+        raise TradingConnectionError(message)
+
     async def observe(self, account: str):
-        async with self.lock:
-            await self.client.ensure_connected()
+        async with self._hold_lock():
+            await self._bounded_call(self.client.ensure_connected,
+                timeout_message='Account summary connection timed out',
+                failure_message='Account summary connection failed')
             generation = self.client._session_generation
             if self.generation != generation:
                 self.owned.clear()
@@ -78,7 +105,11 @@ class AccountSummaryObserver:
                 raise TradingConnectionError('Account summary observation requires a broker reconnect')
             if not self._hooks_intact():
                 raise TradingConnectionError('Account summary callbacks changed')
-            accounts = list(await self.client.managed_accounts())
+            accounts = list(await self._bounded_call(self.client.managed_accounts,
+                timeout_message='Account summary account selection timed out',
+                failure_message='Account summary account selection failed'))
+            if not self._hooks_intact():
+                raise TradingConnectionError('Account summary callbacks changed')
             if (not account or accounts != [account] or not self.client.is_connected()
                     or self.client._session_generation != generation):
                 raise TradingValidationError('A sole stable broker account is required')
@@ -105,8 +136,11 @@ class AccountSummaryObserver:
                 await asyncio.wait_for(future, timeout=self.client._settings.ib_request_timeout_seconds)
                 if errors or state['overflow'] or state['invalid'] or not state['ended'] or not self._hooks_intact():
                     raise TradingConnectionError('Broker account summary failed or exceeded the observation limit')
+                accounts_after = list(await self._bounded_call(self.client.managed_accounts,
+                    timeout_message='Account summary account revalidation timed out',
+                    failure_message='Account summary account revalidation failed'))
                 if (not self.client.is_connected() or self.client._session_generation != generation
-                        or list(await self.client.managed_accounts()) != accounts or not self.client.is_connected()
+                        or accounts_after != accounts or not self.client.is_connected()
                         or self.client._session_generation != generation or errors or state['overflow'] or state['invalid']
                         or not self._hooks_intact()):
                     raise TradingConnectionError('Broker session changed during account summary observation')
