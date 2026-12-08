@@ -629,6 +629,10 @@ class IBGatewayClient:
         return await self._market_rule_observer.observe(market_rule_id)
 
     async def market_depth_venues(self):
+        timeout = self._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not 0 < timeout <= 300 or not math.isfinite(timeout)):
+            raise TradingValidationError("Market-depth venue request requires a finite timeout")
         # IBKR does not attach a request ID to this response. A late response
         # after timeout/cancellation must never satisfy a later request.
         async with self._depth_venues_lock:
@@ -636,20 +640,24 @@ class IBGatewayClient:
             generation = self._session_generation
             if self._depth_venues_poisoned_generation == generation:
                 raise TradingValidationError("Market-depth venue request unavailable until reconnect")
+            key = "mktDepthExchanges"
+            if key in self._ib.wrapper._futures or key in self._ib.wrapper._results:
+                raise TradingValidationError("Market-depth venue request already in progress")
             try:
                 rows = await asyncio.wait_for(self._ib.reqMktDepthExchangesAsync(),
-                                              timeout=self._settings.ib_request_timeout_seconds)
+                                              timeout=timeout)
                 if rows is None:
                     raise ValueError("Broker returned no venue response")
             except asyncio.CancelledError:
                 self._depth_venues_poisoned_generation = generation
                 raise
-            except Exception as exc:
+            except Exception:
                 self._depth_venues_poisoned_generation = generation
-                raise TradingValidationError("Market-depth venue request failed; reconnect before retrying") from exc
-            if not self.is_connected() or self._session_generation != generation:
-                raise TradingValidationError("Broker session changed during market-depth venue request")
-            return list(rows)
+            else:
+                if not self.is_connected() or self._session_generation != generation:
+                    raise TradingValidationError("Broker session changed during market-depth venue request")
+                return list(rows)
+            raise TradingValidationError("Market-depth venue request failed; reconnect before retrying")
 
     async def search_stock_symbols(self, pattern: str):
         async with self._symbol_search_lock:
