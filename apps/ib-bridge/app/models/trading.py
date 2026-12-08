@@ -355,11 +355,11 @@ class GenericPortfolioResponse(BaseModel):
     items: list[GenericPortfolioItem]
     reconciliation_complete: bool
     warnings: list[str] = Field(default_factory=list)
-    notice: str = "Broker portfolio cache values; valuation freshness and product trading support are not guaranteed."
+    notice: str = "Broker portfolio cache values; matching cached positions cannot establish a complete broker reconciliation. Valuation freshness and product trading support are not guaranteed."
 
 
 class GenericOpenOrderItem(BaseModel):
-    account: str
+    account: str | None
     con_id: int
     sec_type: str
     symbol: str

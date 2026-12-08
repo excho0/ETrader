@@ -309,14 +309,17 @@ not currently report historical data mode, so it is labeled `unknown`.
 `GET /api/v1/trading/contracts/portfolio` and MCP
 `trading_generic_portfolio` preserve the broker security type and derivative
 identity for cached portfolio items. They compare the cache with the positions
-snapshot and flag missing or ambiguous identities; this is not a guarantee of
-price freshness. When several managed accounts are available, an explicit account
+snapshot and flag missing or ambiguous identities. Matching caches cannot prove
+complete broker reconciliation, so `reconciliation_complete` remains false; this
+is also not a guarantee of price freshness. When several managed accounts are available, an explicit account
 is required. Product support for execution remains separate.
 `GET /api/v1/trading/contracts/open-orders` and MCP
 `trading_generic_open_orders` expose orders visible to the bridge session with
 native contract type, derivative identity, legs and filled/remaining quantity.
 The broker may have orders outside this session's visibility. Account-less
-orders in a multi-account session are rejected as ambiguous.
+orders in a multi-account session are rejected as ambiguous. In a single-account
+session, an account-less order is included with a null account and a warning;
+the selected response account does not establish ownership of that order.
 `GET /api/v1/trading/contracts/capabilities` and MCP
 `trading_contract_capabilities` describe the implemented software paths and
 known limitations by IBKR security type. Conditional capability does not assert

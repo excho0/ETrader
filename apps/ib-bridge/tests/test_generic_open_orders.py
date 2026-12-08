@@ -22,7 +22,22 @@ async def test_generic_orders_preserve_type_and_remaining_quantity():
     result = await service.get_generic_open_orders()
     assert result.orders[0].sec_type == "FUT" and result.orders[0].multiplier == "50"
     assert result.orders[0].filled_quantity == 1 and result.orders[0].remaining_quantity == 2
+    assert result.orders[0].account == "DU1"
     assert "visible to this broker session" in result.notice
+
+
+@pytest.mark.asyncio
+async def test_generic_orders_do_not_infer_missing_account_from_single_account():
+    service = TradingService(Settings(env="test"))
+    trade = Trade(contract=Contract(secType="STK", conId=1), order=Order(account=""), orderStatus=OrderStatus())
+    async def accounts(): return ["DU1"]
+    async def trades(): return [trade]
+    service._client = SimpleNamespace(managed_accounts=accounts, open_trades=trades,
+                                      _session_generation=1, is_connected=lambda: True)
+    result = await service.get_generic_open_orders()
+    assert result.account == "DU1"
+    assert result.orders[0].account is None
+    assert any("attribution is unknown" in warning for warning in result.warnings)
 
 
 @pytest.mark.asyncio

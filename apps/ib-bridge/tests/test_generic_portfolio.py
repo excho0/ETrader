@@ -22,7 +22,8 @@ async def test_portfolio_preserves_derivative_and_reports_mismatch():
     service._client = SimpleNamespace(managed_accounts=accounts, broker_portfolio=portfolio, positions=positions,
                                       _session_generation=1, is_connected=lambda: True)
     result = await service.get_generic_portfolio()
-    assert result.reconciliation_complete
+    assert not result.reconciliation_complete
+    assert "cannot establish a complete broker reconciliation" in result.notice
     assert result.items[0].sec_type == "OPT" and result.items[0].multiplier == "100"
     assert result.items[0].market_value == 1000
 

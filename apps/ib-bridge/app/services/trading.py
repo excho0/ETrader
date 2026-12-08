@@ -689,7 +689,7 @@ class TradingService:
         if any(not p.contract.conId or p.contract.secType == "BAG" for p in positions):
             warnings.append("At least one position cannot be uniquely reconciled by contract ID.")
         return GenericPortfolioResponse(account=account, items=items,
-                                        reconciliation_complete=not warnings, warnings=warnings)
+                                        reconciliation_complete=False, warnings=warnings)
 
     async def get_generic_open_orders(self, requested_account: str | None = None) -> GenericOpenOrdersResponse:
         async with self._request_lock:
@@ -714,10 +714,12 @@ class TradingService:
                 raise TradingValidationError("Cannot assign an account-less open order in a multi-account session")
             if order_account and order_account != account:
                 continue
+            if not order_account:
+                warnings.append("An open order has no broker-reported account; its account attribution is unknown.")
             if not contract.conId or contract.secType == "BAG":
                 warnings.append("An open order lacks a uniquely reconcilable contract ID (including BAG contracts).")
             orders.append(GenericOpenOrderItem(
-                account=order_account or account, con_id=contract.conId, sec_type=contract.secType,
+                account=order_account or None, con_id=contract.conId, sec_type=contract.secType,
                 symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
                 local_symbol=contract.localSymbol, trading_class=contract.tradingClass,
                 expiry=contract.lastTradeDateOrContractMonth, strike=contract.strike, right=contract.right,
