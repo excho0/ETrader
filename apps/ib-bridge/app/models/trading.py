@@ -426,6 +426,35 @@ class HistoricalBarResponse(BaseModel):
     bar_count: int | None = None
 
 
+class GenericHistoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    contract: ContractDiscoveryRequest
+    timeframe: str = Field(default="1 day", min_length=1, max_length=32)
+    duration: str = Field(default="1 M", min_length=1, max_length=32)
+    what_to_show: str = Field(default="TRADES", min_length=1, max_length=32)
+    use_rth: bool = True
+    max_bars: int = Field(default=500, ge=1, le=5000)
+
+
+class GenericHistoryResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    timeframe: str
+    duration: str
+    what_to_show: str
+    use_rth: bool
+    total_bars: int
+    truncated: bool
+    bars: list[HistoricalBarResponse]
+    data_mode: str = "unknown"
+    notice: str = ("Data mode is unknown. The latest entries in broker-provided order are returned; "
+                   "chronological order, freshness, entitlement and trading permission are not established. "
+                   "The response limit does not limit the upstream broker response.")
+
+
 class HistoricalBarsResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
@@ -548,8 +577,21 @@ class LevelMapResponse(InstrumentTypeAwareModel):
     rolling_5d_high: float | None = None
     rolling_5d_low: float | None = None
     intraday_vwap: float | None = None
+    range_first_open: float | None = None
+    range_high: float | None = None
+    range_low: float | None = None
+    last_historical_bar_close: float | None = None
+    last_historical_bar_time: str | None = None
+    previous_daily_bar_close: float | None = None
+    previous_daily_bar_high: float | None = None
+    previous_daily_bar_low: float | None = None
+    last_five_daily_bars_high: float | None = None
+    last_five_daily_bars_low: float | None = None
+    range_volume_weighted_average: float | None = None
     intraday_bar_count: int = 0
     daily_bar_count: int = 0
+    notice: str = ("Range fields summarize returned historical bars, not a verified complete trading session. "
+                   "Session, prior-session, live-price and VWAP fields are unavailable without verified coverage.")
 
 
 class AccountRiskSnapshotResponse(BaseModel):
