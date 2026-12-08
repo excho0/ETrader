@@ -1105,8 +1105,37 @@ class ApprovalMandateRequest(InstrumentTypeAwareModel):
         return values
 
 
+class OcaPairApprovalScope(InstrumentTypeAwareModel):
+    model_config = ConfigDict(extra="forbid")
+    target_mode: Literal["paper"] = "paper"
+    account: str = Field(min_length=3, max_length=64)
+    base_currency: str = Field(pattern=r"^[A-Z]{3}$")
+    con_id: int = Field(strict=True, gt=0)
+    instrument_type: InstrumentType
+    symbol: str = Field(min_length=1, max_length=64)
+    exchange: str = Field(min_length=1, max_length=64)
+    currency: str = Field(min_length=1, max_length=12)
+    primary_exchange: str | None = Field(default=None, max_length=64)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
+    take_profit_price: float = Field(gt=0, allow_inf_nan=False)
+    stop_loss_price: float = Field(gt=0, allow_inf_nan=False)
+    time_in_force: Literal["DAY", "GTC"]
+    client_request_id: str = Field(min_length=1, max_length=128)
+    estimated_combined_notional_base: float = Field(gt=0, allow_inf_nan=False)
+    estimated_position_base: float = Field(ge=0, allow_inf_nan=False)
+    estimated_concentration_percent: float = Field(ge=0, allow_inf_nan=False)
+    estimated_gross_proxy_base: float = Field(ge=0, allow_inf_nan=False)
+    preview_observed_at: datetime
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    authorizes_execution: Literal[False] = False
+    notice: str = ("This is a one-use request for pair-specific approval, not execution authorization. "
+                   "These non-atomic estimates do not bound prices or prove complete risk; OCA submission remains blocked.")
+
+
 class ApprovalMandateResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
+    scope_kind: Literal["single_order", "oca_pair"] = "single_order"
+    oca_pair_scope: OcaPairApprovalScope | None = None
     mandate_id: str
     status: str
     created_at: str
@@ -1555,6 +1584,12 @@ class PositionExitOcaRequest(InstrumentTypeAwareModel):
     run_id: str | None = Field(default=None, min_length=1, max_length=128)
     strategy_id: str | None = Field(default=None, min_length=1, max_length=128)
     client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class OcaPairApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order: PositionExitOcaRequest
+    expires_in_seconds: int | None = Field(default=None, gt=0, le=3600)
 
 
 class OcaPairRiskPreviewResponse(BaseModel):

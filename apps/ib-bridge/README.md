@@ -148,8 +148,15 @@ data stay unavailable. The local account-observation age must not exceed
 underlying broker values are fresh. None of these estimates is a price bound, complete
 pair-risk assessment, cumulative daily exposure or pair approval.
 Observations are non-atomic and may omit broker activity; the preview never
-authorizes submission. New OCA exits are blocked pending pair-aware risk,
-approval and recovery controls.
+authorizes submission. `POST /api/v1/trading/positions/exit/oca/approval-mandate`
+and `trading_create_oca_pair_approval_mandate` create a one-use pending Paper
+approval request for an exact pair and request ID. Review its account, contract,
+prices, quantity, venue and non-atomic risk estimates before approving with the
+execute scope. Its fingerprint detects accidental scope inconsistency; it is not
+a cryptographic signature against a database administrator. A pair mandate
+cannot approve a single order and cannot currently be consumed for OCA execution.
+New OCA exits remain blocked pending guarded pair consumption, broker-side
+submission and recovery controls.
 Use TWS or Gateway to inspect and manage existing broker orders; completed
 idempotent responses can still be replayed without submitting new orders.
 Order replacement is blocked in all modes until modification acknowledgement and

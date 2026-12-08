@@ -95,6 +95,7 @@ from app.models.trading import (
     PortfolioRiskSnapshotResponse,
     PnLSubscriptionsResponse,
     PositionExitOcaRequest,
+    OcaPairApprovalRequest,
     OcaPairRiskPreviewResponse,
     PositionActionPlanResponse,
     PositionSnapshotResponse,
@@ -1599,6 +1600,29 @@ async def preview_position_exit_oca(
 
 
 @mcp.tool(
+    name="trading_create_oca_pair_approval_mandate",
+    title="Request OCA Pair Approval",
+    description="Create a pending exact Paper OCA pair approval request; it cannot authorize submission.",
+    annotations=EXECUTION_PREVIEW,
+    structured_output=True,
+    meta={"category": "approval", "risk_tier": "medium", "side_effects": "creates_approval_mandate"},
+)
+async def create_oca_pair_approval_mandate(
+    symbol: str, quantity: float, take_profit_price: float, stop_loss_price: float, client_request_id: str,
+    instrument_type: InstrumentType = InstrumentType.STOCK, exchange: str = "SMART", currency: str = "USD",
+    primary_exchange: str | None = None, time_in_force: str = "DAY", expires_in_seconds: int | None = None,
+    requester: str | None = None,
+) -> ApprovalMandateResponse:
+    require_mcp_scopes(PREVIEW_SCOPE)
+    async with current_trading_service() as service:
+        return await service.create_oca_pair_approval_mandate(OcaPairApprovalRequest(
+            order=PositionExitOcaRequest(instrument_type=instrument_type, symbol=symbol, quantity=quantity,
+                take_profit_price=take_profit_price, stop_loss_price=stop_loss_price, exchange=exchange,
+                currency=currency, primary_exchange=primary_exchange, time_in_force=time_in_force,
+                client_request_id=client_request_id, requester=requester), expires_in_seconds=expires_in_seconds))
+
+
+@mcp.tool(
     name="trading_submit_position_exit_oca",
     title="Submit Position Exit OCA",
     description=(
@@ -1933,7 +1957,7 @@ async def create_approval_mandate(
 @mcp.tool(
     name="trading_get_approval_mandate",
     title="Get Approval Mandate",
-    description="Fetch a reusable approval mandate by id.",
+    description="Fetch an approval mandate by id, including any non-authorizing OCA pair scope.",
     annotations=READ_ONLY,
     structured_output=True,
     meta={"category": "approval", "risk_tier": "safe", "side_effects": "none"},
@@ -1947,7 +1971,7 @@ async def get_approval_mandate(mandate_id: str) -> ApprovalMandateResponse:
 @mcp.tool(
     name="trading_approve_mandate",
     title="Approve Mandate",
-    description="Approve a reusable approval mandate so matching orders can execute without repeated per-order approvals.",
+    description="Approve a mandate. OCA pair scopes do not enable OCA submission or authorize execution.",
     annotations=EXECUTION,
     structured_output=True,
     meta={"category": "approval", "risk_tier": "high", "side_effects": "approves_approval_mandate"},
