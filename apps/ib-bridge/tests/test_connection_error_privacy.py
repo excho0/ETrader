@@ -72,6 +72,7 @@ async def test_connection_exception_does_not_chain_private_broker_error():
 
 async def test_readiness_log_does_not_include_broker_error(caplog):
     service = TradingService(Settings(env='test'))
+    service._approval_queue_count = lambda: 0
     async def accounts(): raise RuntimeError(SECRET)
     service._client = SimpleNamespace(is_connected=lambda: True, managed_accounts=accounts,
         _session_generation=1, connected_mode='paper', connected_host='127.0.0.1', connected_port=7497,
