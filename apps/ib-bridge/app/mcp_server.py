@@ -1805,6 +1805,7 @@ async def reconcile_broker_state() -> BrokerReconciliationResponse:
 
 
 def main() -> None:
+    from app.core.security import stdio_transport_context
     configure_logging(
         settings.log_level,
         log_path=settings.resolved_log_path(),
@@ -1823,7 +1824,8 @@ def main() -> None:
         settings.ib_client_id,
         settings.auto_connect_on_startup,
     )
-    mcp.run()
+    with stdio_transport_context():
+        mcp.run()
 
 
 if __name__ == "__main__":
