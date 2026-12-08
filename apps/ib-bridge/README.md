@@ -174,6 +174,13 @@ counts are account-scoped and become `null` when identity is unavailable. These
 checks do not prove that cached broker collections form a complete snapshot.
 
 
+Historical bars with missing, nonfinite or inconsistent OHLC values are rejected
+instead of filling missing prices with zero. Level maps now expose explicitly
+named range and previous-bar fields. Legacy current-price, session, prior-day,
+rolling-day and VWAP fields remain `null` because session coverage is not
+established. A range volume-weighted bar average is available only for trade
+bars with usable broker averages and volume; it is not a verified session VWAP.
+
 ## Authentication
 
 Before a production rollout, inspect the running Docker settings without printing
