@@ -305,3 +305,10 @@ Account-summary and account-multi observations retain their owned request IDs
 for the client lifetime to discard late callbacks, including across reconnects.
 A reused ID or lifetime limit requires a new client. Local receipt time does not
 prove account-data freshness or completeness and never authorizes an order.
+
+Configured bridge log handlers suppress routine IB account/portfolio payloads
+and redact sensitive broker, database, transport, trading, audit and framework
+warning/error details; numeric IB error codes are retained when recognizable. Access
+logs omit paths and client addresses. This does not sanitize historical logs,
+the audit database, third-party handlers, or other containers. Restrict access
+and define retention separately before production rollout.
