@@ -823,6 +823,7 @@ class TradingService:
     async def readiness(self) -> ReadinessResponse:
         connected = self._client.is_connected()
         accounts: list[str] = []
+        stable = False
         if not connected:
             try:
                 await self.ensure_connected()
@@ -832,19 +833,29 @@ class TradingService:
                 connected = self._client.is_connected()
 
         if connected:
+            generation = self._client._session_generation
             try:
-                accounts = await self._client.managed_accounts()
+                observed_accounts = list(await self._client.managed_accounts())
+                stable = (self._client.is_connected() and self._client._session_generation == generation
+                          and self._client.connected_mode in {"paper", "live"}
+                          and (self._settings.ib_target_mode == "auto" or self._client.connected_mode == self._settings.ib_target_mode)
+                          and bool(observed_accounts)
+                          and all(isinstance(item, str) and item.strip() for item in observed_accounts)
+                          and len(set(observed_accounts)) == len(observed_accounts))
+                if stable:
+                    accounts = observed_accounts
             except Exception as exc:
                 self._logger.warning("Readiness check connected but managed_accounts failed: %s", exc)
 
-        status = "ready" if connected else "degraded"
+        connected = self._client.is_connected()
+        status = "ready" if connected and stable else "degraded"
         return ReadinessResponse(
             status=status,
             connected=connected,
             target_mode=self._settings.ib_target_mode,
-            connected_mode=self._client.connected_mode,
-            host=self._client.connected_host or self._client.connection_candidates()[0]["host"],
-            port=self._client.connected_port or self._client.connection_candidates()[0]["port"],
+            connected_mode=self._client.connected_mode if stable else None,
+            host=(self._client.connected_host if stable else None) or self._client.connection_candidates()[0]["host"],
+            port=(self._client.connected_port if stable else None) or self._client.connection_candidates()[0]["port"],
             client_id=self._settings.ib_client_id,
             managed_accounts=accounts,
             reconnect_state=self._runtime.reconnect_state,
