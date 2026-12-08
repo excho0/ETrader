@@ -146,3 +146,17 @@ def test_concurrent_duplicate_batches_are_recorded_once(ledger):
     result = ledger.snapshot('DU1', now)
     assert result['filled_micros'] == 10_000_000
     assert result['reconciled'] is False and result['authorizes_live_execution'] is False
+
+
+def test_legacy_conflicting_corrections_block_further_ingestion(ledger):
+    import sqlite3
+    from app.services.risk.daily_ledger import ExposureFill
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.record_fill('DU1', 'legacy.01', None, '4', now)
+    with sqlite3.connect(ledger.path) as db:
+        db.execute('INSERT INTO exposure_fill VALUES (?, ?, ?, ?, ?, ?)',
+                   ('DU1', 'legacy.02', None, '2026-12-07', 6_000_000, now.isoformat()))
+    with pytest.raises(LedgerError, match='corrections'):
+        ledger.record_fills('DU1', [ExposureFill('other.01', None, '3', now)])
+    assert ledger.snapshot('DU1', now)['filled_micros'] == 10_000_000
+    assert ledger.snapshot('DU1', now)['reconciled'] is False
