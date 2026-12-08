@@ -82,33 +82,12 @@ read-only live connectivity, and rehearse operational response. See
 the operator independently verifies the live account and performs the
 read-only and paper checks. Enabling real orders is a separate deliberate step.
 
-## Work currently in review
+## Implementation status (snapshot: 2026-12-08)
 
-The following pull requests contain proposed work; they are not evidence that
-changes are merged, deployed, or verified in the running environment. Follow
-linked base branches and checks in GitHub for the current review order.
+PR state and stack bases change frequently; use the live [open PR list](https://github.com/excho0/ETrader/pulls) as the source of truth. A PR merged into an intermediate stack branch has not necessarily reached `dev`, and source merged to `dev` is not proof that the running deployment has changed.
 
-- **Foundation and GitHub automation:** [security and CI foundation #210](https://github.com/excho0/ETrader/pull/210),
-  [deployment hardening #211](https://github.com/excho0/ETrader/pull/211),
-  [public health #238](https://github.com/excho0/ETrader/pull/238),
-  [authentication consistency #239](https://github.com/excho0/ETrader/pull/239), and
-  [log privacy #240](https://github.com/excho0/ETrader/pull/240).
-  The dev-only merged-branch cleanup is proposed in #210; it becomes active only
-  after the relevant workflow reaches the default branch.
-- **Paper risk and reconciliation:** the review chain beginning with
-  [core risk #214](https://github.com/excho0/ETrader/pull/214) covers guarded
-  submission, approvals, market data, exposure, portfolio observations and
-  [reconciliation reporting #222](https://github.com/excho0/ETrader/pull/222).
-  Daily exposure, independent broker reconciliation and external-client activity
-  remain open under [#8](https://github.com/excho0/ETrader/issues/8) and
-  [#103](https://github.com/excho0/ETrader/issues/103).
-- **Contract observations:** the review chain beginning with
-  [contract discovery #225](https://github.com/excho0/ETrader/pull/225) includes
-  quotes, historical data, option chains, portfolios and
-  [contract P&L #242](https://github.com/excho0/ETrader/pull/242). Broker-backed
-  tests so far cover selected Paper cases only; they do not establish support or
-  entitlements for every product or authorize derivative execution.
-- **LIVE:** [operations and readiness #9](https://github.com/excho0/ETrader/issues/9)
-  and [running deployment #12](https://github.com/excho0/ETrader/issues/12) remain
-  open. The currently running configuration must be secured and independently
-  validated; live order submission is not ready.
+- **Foundation landed on `dev`:** [security and CI #210](https://github.com/excho0/ETrader/pull/210), [deployment defaults #211](https://github.com/excho0/ETrader/pull/211), and [public health hardening #238](https://github.com/excho0/ETrader/pull/238). The running bridge and broker host still need operational validation under [#12](https://github.com/excho0/ETrader/issues/12).
+- **Security follow-up in review:** [authentication consistency #239](https://github.com/excho0/ETrader/pull/239) and [log privacy #240](https://github.com/excho0/ETrader/pull/240).
+- **Paper risk and reconciliation in review:** the stacked chain from [core risk #214](https://github.com/excho0/ETrader/pull/214) through [reconciliation reporting #222](https://github.com/excho0/ETrader/pull/222). Daily exposure, independent broker reconciliation, and external-client activity remain open under [#8](https://github.com/excho0/ETrader/issues/8) and [#103](https://github.com/excho0/ETrader/issues/103).
+- **Contract observations in review:** the stacked chain from [contract discovery #225](https://github.com/excho0/ETrader/pull/225) through [contract P&L #242](https://github.com/excho0/ETrader/pull/242). Current broker-backed checks cover selected Paper cases only; they do not prove support or entitlements for every product or authorize derivative execution.
+- **LIVE:** [operations and readiness #9](https://github.com/excho0/ETrader/issues/9) and [running deployment #12](https://github.com/excho0/ETrader/issues/12) remain open. Live order submission is not ready.
