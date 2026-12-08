@@ -60,6 +60,7 @@ class IBGatewayClient:
         self._connected_port: int | None = None
         self._session_generation = 0
         self._account_summary_observer = None
+        self._account_multi_observer = None
         self._connect_task: asyncio.Task[None] | None = None
 
     @property
@@ -266,6 +267,13 @@ class IBGatewayClient:
     async def account_summary(self) -> list[AccountValue]:
         await self.ensure_connected()
         return await self._ib.accountSummaryAsync()
+
+    async def observe_account_multi(self, *, account: str, ledger_only: bool):
+        """Observe Paper account rows without authorizing trades or asserting freshness."""
+        if self._account_multi_observer is None:
+            from app.services.account_multi_observer import AccountMultiObserver
+            self._account_multi_observer = AccountMultiObserver(self)
+        return await self._account_multi_observer.observe(account=account, ledger_only=ledger_only)
 
     async def observe_account_summary(self, *, account: str) -> tuple[list[AccountValue], datetime]:
         """Observe request-scoped account fields; not evidence for trade authorization."""
