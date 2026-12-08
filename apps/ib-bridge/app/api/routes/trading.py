@@ -418,7 +418,7 @@ async def quote(
             currency=currency,
             primary_exchange=primary_exchange,
         ),
-        seconds=trading_service._settings.ib_market_data_timeout_seconds + 1.0,
+        seconds=trading_service.quote_total_timeout_seconds,
     )
 
 
@@ -442,7 +442,7 @@ async def instrument_quote(
                 primary_exchange=primary_exchange,
             )
         ),
-        seconds=trading_service._settings.ib_market_data_timeout_seconds + 1.0,
+        seconds=trading_service.quote_total_timeout_seconds,
     )
 
 
@@ -462,7 +462,7 @@ async def market_snapshot(
             currency=currency,
             primary_exchange=primary_exchange,
         ),
-        seconds=trading_service._settings.ib_market_data_timeout_seconds + 1.0,
+        seconds=trading_service.quote_total_timeout_seconds,
     )
 
 
@@ -486,7 +486,7 @@ async def instrument_market_snapshot(
                 primary_exchange=primary_exchange,
             )
         ),
-        seconds=trading_service._settings.ib_market_data_timeout_seconds + 1.0,
+        seconds=trading_service.quote_total_timeout_seconds,
     )
 
 
