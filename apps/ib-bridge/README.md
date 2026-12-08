@@ -518,4 +518,3 @@ means each leg returned bars during the same session; it does not establish
 timestamp alignment, equal currency, data freshness, a combo price, or trading
 support. Do not add or subtract leg OHLC values as if they were observed combo
 trades. Availability must be verified per product and venue.
-
