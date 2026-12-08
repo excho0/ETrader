@@ -196,6 +196,13 @@ Pending-order risk estimates use only type-appropriate limit and stop fields for
 
 Symbol exposure observations require one stable managed account and match a qualified contract ID. Orders with unknown account or contract identity and invalid quantities are rejected; offsetting visible orders remain visible. Local caches may omit external orders and do not establish complete or current exposure.
 
+The stock and FX qualification paths require one broker result with a valid
+contract ID and matching product type, symbol and currency. Comparison ignores
+case and surrounding whitespace, but does not infer symbol aliases; a broker
+canonicalization that changes the symbol is rejected and must be reviewed.
+This is stricter than accepting the first result, and may require clients to
+provide the broker's canonical symbol. Qualification does not authorize orders.
+
 Account and symbol P&L tools wait for a new callback from a validated managed account. They return unavailable values on timeout, close temporary subscriptions they created, and report local receipt time rather than asserting broker-data freshness. Existing subscriptions are not canceled.
 
 `POST /api/v1/trading/contracts/pnl` and MCP `trading_contract_pnl` observe a new position P&L callback for a uniquely resolved, non-combination contract and managed account. A temporary subscription is closed after the observation; existing subscriptions are left intact. If no callback arrives, values remain unavailable. Receipt time is local and does not establish broker-value freshness or P&L currency.
