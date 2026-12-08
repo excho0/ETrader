@@ -292,3 +292,11 @@ These observations do not validate or authorize an order.
 venue to the broker's corresponding rule. A reference price can select a band;
 it does not validate a price or authorize an order. Broker mappings may be
 missing, stale or ambiguous and shared combination IDs are excluded.
+
+`POST /api/v1/trading/contracts/option-chains` and MCP
+`trading_discover_option_chains` return read-only chain parameters for one
+identified underlying. Expirations and strikes are sets, not proof that every
+combination exists or is tradable. Local limits do not cap upstream broker data;
+large or malformed observations fail closed. Request IDs are retained for the
+client lifetime to discard late callbacks; after the bounded request count a
+new client is required. No observation authorizes an order.
