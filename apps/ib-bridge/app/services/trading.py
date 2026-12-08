@@ -3410,10 +3410,10 @@ class TradingService:
                 binding = await self._capture_paper_order_binding()
                 async with self._request_lock:
                     trades = await self._client.cancel_paper_orders(binding=binding)
-                canceled_ids: list[str] = []
+                requested_ids: list[str] = []
                 for trade in trades:
                     order_id = str(trade.order.orderId)
-                    canceled_ids.append(order_id)
+                    requested_ids.append(order_id)
                     self._record_order_lifecycle(
                         order_id=order_id,
                         source_event_type="orders_cancel_requested",
@@ -3428,12 +3428,12 @@ class TradingService:
                         payload={"order_id": order_id, "status": "PendingCancel"},
                     )
 
-        self._audit_logger.info("orders_cancel_requested count=%s", len(canceled_ids))
+        self._audit_logger.info("orders_cancel_requested count=%s", len(requested_ids))
         await self._write_audit_event(
             "orders_cancel_requested",
-            {"count": len(canceled_ids), "canceled_order_ids": canceled_ids},
+            {"count": len(requested_ids), "requested_order_ids": requested_ids},
         )
-        return CancelAllOrdersResponse(canceled_order_ids=canceled_ids, count=len(canceled_ids))
+        return CancelAllOrdersResponse(requested_order_ids=requested_ids, count=len(requested_ids))
 
     async def flatten_all_positions(self) -> list[OrderSubmissionResponse]:
         positions = await self.get_positions()
@@ -3441,23 +3441,35 @@ class TradingService:
         for position in positions:
             if math.isclose(position.position, 0.0):
                 continue
-            submissions.append(
-                await self.close_symbol_position(
-                    ClosePositionRequest(
-                        instrument_type=position.instrument_type,
-                        symbol=position.symbol,
-                        exchange=position.exchange or "SMART",
-                        currency=position.currency,
-                        primary_exchange=None,
-                        time_in_force="DAY",
-                        client_request_id=f"flatten-{position.symbol}-{uuid4()}",
+            try:
+                submissions.append(
+                    await self.close_symbol_position(
+                        ClosePositionRequest(
+                            instrument_type=position.instrument_type,
+                            symbol=position.symbol,
+                            exchange=position.exchange or "SMART",
+                            currency=position.currency,
+                            primary_exchange=None,
+                            time_in_force="DAY",
+                            client_request_id=f"flatten-{position.symbol}-{uuid4()}",
+                        )
                     )
                 )
+            except Exception as exc:
+                raise TradingValidationError(
+                    "Flatten did not complete; close requests may have been submitted. "
+                    "Inspect broker orders and positions before retrying."
+                ) from exc
+        try:
+            await self._write_audit_event(
+                "position_close_requests_submitted",
+                {"count": len(submissions), "order_ids": [item.order_id for item in submissions]},
             )
-        await self._write_audit_event(
-            "positions_flattened_all",
-            {"count": len(submissions), "order_ids": [item.order_id for item in submissions]},
-        )
+        except Exception as exc:
+            raise TradingValidationError(
+                "Flatten audit failed; close requests may have been submitted. "
+                "Inspect broker orders and positions before retrying."
+            ) from exc
         return submissions
 
     async def close_symbol_position(self, request: ClosePositionRequest) -> OrderSubmissionResponse:

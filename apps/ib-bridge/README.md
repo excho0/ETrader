@@ -334,7 +334,11 @@ Cancellation requests require the configured, writable paper account and an
 unchanged broker session. Bulk cancellation rejects the entire visible set if
 any order has an unknown or different account. It can cancel protective orders;
 inspect the selection before using it. Cancellation is asynchronous: the
-legacy `canceled_order_ids` field lists requests, not broker confirmations.
+bulk response now uses `requested_order_ids` instead of `canceled_order_ids`; migrate
+consumers because those IDs indicate requests, not broker-confirmed cancellations.
+The `position_close_requests_submitted` audit event likewise records submissions,
+not confirmed flat positions; inspect broker orders and positions after success or
+failure, including when a bulk action stops after a partial submission.
 If a request fails partway through, some cancellations may already have been
 sent; inspect the broker directly. LIVE cancellation is blocked until a
 protective-order and emergency policy has been reviewed.

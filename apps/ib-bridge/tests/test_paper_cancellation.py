@@ -92,6 +92,25 @@ async def test_service_uses_execution_lock_and_returns_pending_notice():
     assert active == [4] and result.status == 'PendingCancel' and 'confirm' in result.notice
 
 
+async def test_bulk_cancel_response_reports_requests_not_confirmed_cancellations():
+    service = TradingService(Settings(env='test'))
+    async def capture(): return (1, 'DU123')
+    async def cancel(*, binding):
+        return [SimpleNamespace(order=SimpleNamespace(orderId=4, action='SELL', orderType='LMT',
+                                totalQuantity=1, lmtPrice=10, tif='DAY'),
+                                contract=SimpleNamespace(symbol='ABC'))]
+    audits = []
+    async def audit(*args): audits.append(args)
+    service._capture_paper_order_binding = capture
+    service._client.cancel_paper_orders = cancel
+    service._write_audit_event = audit
+    service._record_order_lifecycle = lambda **kwargs: None
+    response = await service.cancel_all_open_orders()
+    assert response.requested_order_ids == ['4'] and response.count == 1
+    assert 'canceled_order_ids' not in response.model_dump()
+    assert audits[0][1]['requested_order_ids'] == ['4']
+
+
 async def test_cancellation_does_not_target_other_or_unknown_api_clients():
     own, external = trade(1, 'DU123'), trade(2, 'DU123')
     external.order.clientId = 12
@@ -109,5 +128,7 @@ def isolated_guard_boundary(monkeypatch):
     # These tests exercise broker binding independently; guard enforcement is
     # covered by dedicated process and service integration tests.
     from app.services import execution_guard
+    from contextlib import nullcontext
+    monkeypatch.setattr(execution_guard, "hold", lambda _: nullcontext())
     monkeypatch.setattr(execution_guard, "assert_owned", lambda: None)
     monkeypatch.setattr(execution_guard, "mark_effect_possible", lambda: None)
