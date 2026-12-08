@@ -112,3 +112,15 @@ async def test_null_client_reports_discovery_unavailable():
     service = TradingService(Settings(_env_file=None, env="test"))
     with pytest.raises(TradingConnectionError, match="not available"):
         await service.discover_contracts(ContractDiscoveryRequest(con_id=123))
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), 301])
+async def test_discovery_rejects_unbounded_timeout_before_connecting(timeout):
+    from unittest.mock import AsyncMock
+    from app.core.errors import TradingValidationError
+
+    client = IBGatewayClient(Settings(env="test").model_copy(update={"ib_request_timeout_seconds": timeout}))
+    client.ensure_connected = AsyncMock()
+    with pytest.raises(TradingValidationError, match="finite timeout"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    client.ensure_connected.assert_not_awaited()
