@@ -1,13 +1,19 @@
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
-from scripts.deployment_preflight import _inspect, assess
+from scripts.deployment_preflight import _inspect, assess as _assess
 
 
 AGENT_SECRET = "agent-private-token-0123456789abcdef"
 EXEC_SECRET = "execute-private-token-0123456789abcd"
+EXPECTED_REVISION = "a" * 40
+
+
+def assess(bridge, broker, expected_revision=EXPECTED_REVISION):
+    return _assess(bridge, broker, expected_revision)
 
 
 def container(environment=None, host="127.0.0.1", mode="bridge"):
@@ -19,7 +25,8 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
     env.update(environment or {})
     return {"Config": {"Env": [f"{key}={value}" for key, value in env.items()]},
             "State": {"Running": True}, "HostConfig": {"NetworkMode": mode},
-            "NetworkSettings": {"Ports": {"8040/tcp": [{"HostIp": host, "HostPort": "8040"}]}}}
+            "NetworkSettings": {"Ports": {"8040/tcp": [{"HostIp": host, "HostPort": "8040"}]}},
+            "_ImageRevision": EXPECTED_REVISION}
 
 
 def test_safe_explicit_configuration_and_no_credential_leak():
@@ -29,6 +36,20 @@ def test_safe_explicit_configuration_and_no_credential_leak():
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
     assert "does not verify" in result["notice"]
     assert "broker-side read-only enforcement" in result["notice"]
+
+
+@pytest.mark.parametrize(
+    ("image_revision", "expected_revision", "code"),
+    [(None, EXPECTED_REVISION, "bridge_image_revision_unknown"),
+     ("b" * 40, EXPECTED_REVISION, "bridge_image_revision_mismatch"),
+     (EXPECTED_REVISION, "not-a-commit", "expected_revision_invalid")],
+)
+def test_image_revision_must_match_approved_source(image_revision, expected_revision, code):
+    bridge = container()
+    bridge["_ImageRevision"] = image_revision
+    result = _assess(bridge, container(), expected_revision)
+    assert code in {item["code"] for item in result["findings"]}
+    assert result["blocker_count"] > 0
 
 
 def test_wildcard_ipv4_ipv6_and_auth_bypasses_are_blockers():
@@ -65,6 +86,21 @@ def test_docker_errors_never_include_raw_output(monkeypatch):
     with pytest.raises(RuntimeError) as result:
         _inspect("bridge")
     assert AGENT_SECRET not in str(result.value) and EXEC_SECRET not in str(result.value)
+
+
+def test_inspect_reads_only_the_bridge_image_revision_label(monkeypatch):
+    calls = []
+
+    def inspect(args, **kwargs):
+        calls.append(args)
+        if args[1] == "inspect":
+            return SimpleNamespace(stdout=json.dumps([{"Image": "sha256:" + "1" * 64}]))
+        return SimpleNamespace(stdout=json.dumps({"org.opencontainers.image.revision": EXPECTED_REVISION}))
+
+    monkeypatch.setattr(subprocess, "run", inspect)
+    result = _inspect("bridge")
+    assert result["_ImageRevision"] == EXPECTED_REVISION
+    assert len(calls) == 2 and calls[1][2] == "inspect"
 
 
 @pytest.mark.parametrize("target", ["bridge", "broker"])

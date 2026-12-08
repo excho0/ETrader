@@ -6,6 +6,7 @@ import argparse
 import ipaddress
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any
@@ -35,6 +36,8 @@ _RELEVANT_ENV = frozenset({
     "ALLOW_LIVE_ORDERS", "ENABLE_PAPER_MARGIN_PREVIEW", "AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN",
     "ENV", "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS",
 })
+_REVISION = re.compile(r"^[0-9a-f]{40}$")
+_REVISION_LABEL = "org.opencontainers.image.revision"
 
 
 def _env(container: dict[str, Any]) -> tuple[dict[str, str], bool]:
@@ -73,7 +76,8 @@ def _is_loopback(address: str) -> bool:
         return False
 
 
-def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, Any]:
+def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
+           expected_revision: str | None = None) -> dict[str, Any]:
     findings: list[dict[str, str]] = []
     def add(severity: str, code: str, message: str) -> None:
         findings.append({"severity": severity, "code": code, "message": message})
@@ -106,6 +110,14 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
     else:
         add("blocker", "broker_not_inspected", "Broker container not inspected; verify broker desktop and API access separately.")
 
+    image_revision = bridge.get("_ImageRevision")
+    if not isinstance(expected_revision, str) or not _REVISION.fullmatch(expected_revision):
+        add("blocker", "expected_revision_invalid", "Supply the full 40-character source revision approved for this deployment.")
+    elif not isinstance(image_revision, str) or not _REVISION.fullmatch(image_revision):
+        add("blocker", "bridge_image_revision_unknown", "Bridge image has no valid source revision label.")
+    elif image_revision != expected_revision:
+        add("blocker", "bridge_image_revision_mismatch", "Running bridge image does not match the approved source revision.")
+
     values, environment_ambiguous = _env(bridge)
     if environment_ambiguous:
         add("blocker", "environment_ambiguous",
@@ -136,7 +148,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
         add("blocker", "target_not_explicit", "IB_TARGET_MODE must explicitly select paper or live.")
     return {"blocker_count": sum(item["severity"] == "blocker" for item in findings),
             "findings": findings,
-            "notice": "Configuration inspection only; it does not verify firewall rules, access from container networks, tokens, broker identity, broker-side read-only enforcement, order safety, or production readiness."}
+            "notice": "Configuration inspection only; the image revision label is self-reported metadata, not cryptographic provenance. This does not verify firewall rules, access from container networks, token strength, broker identity, broker-side read-only enforcement, order safety, artifact signatures, or production readiness."}
 
 
 def _inspect(name: str) -> dict[str, Any]:
@@ -145,7 +157,18 @@ def _inspect(name: str) -> dict[str, Any]:
         data = json.loads(result.stdout)
         if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
             raise ValueError("unexpected inspection response")
-        return data[0]
+        container = data[0]
+        image_id = container.get("Image")
+        if not isinstance(image_id, str) or not image_id.startswith("sha256:"):
+            container["_ImageRevision"] = None
+            return container
+        image_result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", "--", image_id],
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        labels = json.loads(image_result.stdout)
+        container["_ImageRevision"] = labels.get(_REVISION_LABEL) if isinstance(labels, dict) else None
+        return container
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
         # Docker inspect includes secrets; never print stdout, stderr or the exception.
         raise RuntimeError("Container inspection failed; check Docker access and the container name.") from exc
@@ -155,9 +178,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge", default="etrader-ib-bridge")
     parser.add_argument("--broker", help="TWS or Gateway container name; omit only for an external broker")
+    parser.add_argument("--expected-revision", required=True,
+                        help="full source commit SHA approved for the bridge image")
     args = parser.parse_args()
     try:
-        report = assess(_inspect(args.bridge), _inspect(args.broker) if args.broker else None)
+        report = assess(_inspect(args.bridge), _inspect(args.broker) if args.broker else None,
+                        args.expected_revision)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2
