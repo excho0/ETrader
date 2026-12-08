@@ -21,7 +21,7 @@ async def exposure_for(*, positions=None, orders=None, managed_accounts=None, po
     async def trades(): return orders or []
     async def summary(): return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="USD", value="10000")]
     async def portfolio(): return portfolio_rows or []
-    service._client = SimpleNamespace(account_summary=summary, portfolio=portfolio, managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, risk_open_trades=trades, _session_generation=1, is_connected=lambda: True)
+    service._client = SimpleNamespace(account_summary=summary, portfolio=portfolio, managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, risk_open_trades=trades, _session_generation=1, is_connected=lambda: True, ib=object())
     return await service.get_symbol_exposure(symbol='ABC', exchange='SMART', currency='USD', primary_exchange=None)
 
 

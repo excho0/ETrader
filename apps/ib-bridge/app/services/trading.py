@@ -242,6 +242,7 @@ def _json_object(raw: str | None) -> dict[str, object]:
 class _NullIBGatewayClient:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        self.ib = object()
         self.connected_mode: Literal["paper", "live"] | None = None
         self.connected_host: str | None = None
         self.connected_port: int | None = None
@@ -2855,6 +2856,7 @@ class TradingService:
                 raise TradingValidationError("Exposure requires exactly one managed account; account selection is not implemented")
             account = accounts[0]
             generation = self._client._session_generation
+            broker = self._client.ib
             contract = await self._client.qualify_contract(InstrumentContractSpec(
                 instrument_type=instrument_type, symbol=symbol, exchange=exchange,
                 currency=currency, primary_exchange=primary_exchange,
@@ -2871,7 +2873,7 @@ class TradingService:
             other_summary = await self._client.account_summary() if other_trades else []
             other_portfolio = await self._client.portfolio() if other_trades else []
             accounts_after = await self._client.managed_accounts()
-            if (not self._client.is_connected() or self._client._session_generation != generation
+            if (not self._client.is_connected() or self._client._session_generation != generation or self._client.ib is not broker
                     or accounts_after != accounts):
                 raise TradingValidationError("Broker session changed during exposure evaluation")
 
