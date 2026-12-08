@@ -277,3 +277,19 @@ async def test_observation_queue_wait_is_bounded_without_releasing_foreign_lock(
         assert observer.lock.locked() and fake.next_id == 100
     finally:
         observer.lock.release()
+
+
+@pytest.mark.parametrize('timeout', [0, -1, float('inf'), float('nan'), 301])
+def test_invalid_broker_request_timeout_is_rejected_by_settings(timeout):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        Settings(env='test', ib_request_timeout_seconds=timeout)
+
+
+@pytest.mark.parametrize('timeout', [0, -1, float('inf'), float('nan'), 301, 10**400, True, '30'])
+async def test_unvalidated_timeout_cannot_disable_observation_deadline(timeout):
+    fake = FakeBroker()
+    fake.bridge._settings = fake.bridge._settings.model_copy(update={'ib_request_timeout_seconds': timeout})
+    with pytest.raises(TradingConnectionError, match='Invalid account summary request timeout'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert fake.next_id == 100 and fake.cancelled == []
