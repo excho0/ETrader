@@ -876,7 +876,11 @@ class TradingService:
             self._runtime.last_broker_sync_at = datetime.now(UTC)
         except Exception as exc:
             detail = self._format_exception_detail(exc)
-            raise TradingConnectionError(f"Unable to connect to IB Gateway: {detail}") from exc
+        else:
+            return
+        # Raising outside the handler avoids retaining the broker exception as
+        # context, which could otherwise leak through formatted tracebacks.
+        raise TradingConnectionError(f"Unable to connect to IB Gateway: {detail}")
 
     async def disconnect(self) -> None:
         await self._client.disconnect()

@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import traceback
 
 import pytest
 
@@ -55,3 +56,15 @@ async def test_probe_and_connect_hide_third_party_exception_text(step):
     with pytest.raises(TradingConnectionError) as error:
         await service.ensure_connected()
     assert SECRET not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_connection_exception_does_not_chain_private_broker_error():
+    service = TradingService(Settings(env='test'))
+    async def ensure(): raise RuntimeError(SECRET)
+    service._client = SimpleNamespace(ensure_connected=ensure)
+    with pytest.raises(TradingConnectionError) as error:
+        await service.ensure_connected()
+    rendered = ''.join(traceback.format_exception(error.value))
+    assert SECRET not in rendered
+    assert error.value.__cause__ is None and error.value.__context__ is None
