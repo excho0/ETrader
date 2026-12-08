@@ -1870,54 +1870,144 @@ class TradingService:
 
     async def get_portfolio_risk_snapshot(self) -> PortfolioRiskSnapshotResponse:
         async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            generation = self._client._session_generation
             positions = await self._client.positions()
             summary = await self._client.account_summary()
+            portfolio = await self._client.portfolio()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during portfolio risk observation")
 
-        net_liquidation = self._summary_float(summary, "NetLiquidation", account=self._preferred_account(summary))
+        account = accounts[0] if len(accounts) == 1 and self._portfolio_preferred_account(summary) == accounts[0] else None
+        base_currency = self._portfolio_account_base_currency(summary, account)
+        net_liquidation = self._portfolio_base_currency_amount(summary, "NetLiquidation", account, base_currency)
+        warnings: list[str] = []
+        if account is None:
+            warnings.append("Account is unavailable; portfolio valuation cannot be determined.")
+        if base_currency is None:
+            warnings.append("Account base currency is unavailable.")
+        if net_liquidation is None or net_liquidation <= 0:
+            warnings.append("Positive base-currency net liquidation is unavailable.")
         items: list[PortfolioRiskItem] = []
         largest_position_symbol: str | None = None
         largest_position_notional: float | None = None
         total_gross_notional = 0.0
 
+        # Neither broker collection alone proves that the other is complete.
+        # Detect unmatched and ambiguous rows before reporting an aggregate.
+        position_counts: dict[int, int] = {}
+        portfolio_counts: dict[int, int] = {}
+        for rows, counts, label in ((positions, position_counts, 'position'),
+                                    (portfolio, portfolio_counts, 'portfolio')):
+            for row in rows:
+                if not isinstance(row.account, str) or not row.account.strip():
+                    warnings.append(f"A broker {label} lacks an account identity.")
+                    continue
+                if row.account != account:
+                    continue
+                quantity = self._normalize_optional_float(row.position)
+                if quantity is None:
+                    warnings.append(f"A broker {label} has an invalid quantity.")
+                    continue
+                if quantity == 0:
+                    continue
+                contract_id = getattr(row.contract, 'conId', 0)
+                if not isinstance(contract_id, int) or isinstance(contract_id, bool) or contract_id <= 0:
+                    warnings.append(f"A broker {label} lacks a valid contract ID.")
+                    continue
+                counts[contract_id] = counts.get(contract_id, 0) + 1
+        if any(count != 1 for count in position_counts.values()) or any(count != 1 for count in portfolio_counts.values()):
+            warnings.append("Duplicate broker position or portfolio contract IDs make valuation ambiguous.")
+        if set(position_counts) != set(portfolio_counts):
+            warnings.append("Broker position and portfolio contract IDs do not match.")
+
         for position in positions:
-            estimated_mark_price = self._normalize_optional_float(getattr(position.contract, "strike", None))
-            if estimated_mark_price in (None, 0):
-                estimated_mark_price = float(position.avgCost) if float(position.avgCost) > 0 else None
-            estimated_notional = abs(float(position.position)) * estimated_mark_price if estimated_mark_price else None
-            total_gross_notional += estimated_notional or 0.0
+            if position.account != account:
+                continue
+            quantity = self._normalize_optional_float(position.position)
+            average_cost = self._normalize_optional_float(position.avgCost)
+            if quantity is None or quantity == 0:
+                continue
+            if average_cost is None:
+                warnings.append(f"Average cost is unavailable for {position.contract.symbol}.")
+                continue
+            contract_id = getattr(position.contract, 'conId', 0)
+            if not isinstance(contract_id, int) or isinstance(contract_id, bool) or contract_id <= 0:
+                contract_id = 0
+            sec_type = str(getattr(position.contract, 'secType', '') or '').upper()
+            matches = [item for item in portfolio if item.account == account and item.contract.conId
+                       and item.contract.conId == contract_id and item.position == quantity
+                       and str(getattr(item.contract, 'secType', '') or '').upper() == sec_type
+                       and getattr(item.contract, 'currency', None) == position.contract.currency]
+            # BAG IDs are shared across different leg definitions.
+            broker_item = matches[0] if len(matches) == 1 and position_counts.get(contract_id) == 1 and sec_type != 'BAG' else None
+            estimated_mark_price = self._normalize_optional_float(broker_item.marketPrice) if broker_item else None
+            market_value = self._normalize_optional_float(broker_item.marketValue) if broker_item else None
+            # Broker market value is not a product-independent gross exposure:
+            # e.g. option premium and futures market value do not bound risk.
+            basic_type = sec_type == 'STK'
+            estimated_notional = abs(market_value) if basic_type and market_value is not None else None
+            if not basic_type:
+                warnings.append(f"Gross exposure for broker security type {sec_type or '<missing>'} is not established.")
+            currency = position.contract.currency
+            rate = 1.0 if currency == base_currency else self._portfolio_exchange_rate_to_base(summary, account, currency)
+            base_notional = estimated_notional * rate if estimated_notional is not None and rate is not None and rate > 0 else None
+            if base_notional is not None and not math.isfinite(base_notional):
+                base_notional = None
+            if base_notional is None and (basic_type or broker_item is None):
+                warnings.append(f"No matching broker valuation or base-currency exchange rate for {position.contract.symbol} ({currency}).")
+            total_gross_notional += base_notional or 0.0
+            if not math.isfinite(total_gross_notional):
+                warnings.append("Aggregate broker valuation exceeds the supported numeric range.")
             concentration_percent = (
-                (estimated_notional / net_liquidation) * 100
-                if estimated_notional is not None and net_liquidation not in (None, 0)
+                (base_notional / net_liquidation) * 100
+                if base_notional is not None and net_liquidation is not None and net_liquidation > 0
                 else None
             )
-            if estimated_notional is not None and (largest_position_notional is None or estimated_notional > largest_position_notional):
-                largest_position_notional = estimated_notional
+            if concentration_percent is not None and not math.isfinite(concentration_percent):
+                concentration_percent = None
+                warnings.append("Position concentration could not be represented as a finite value.")
+            if base_notional is not None and (largest_position_notional is None or base_notional > largest_position_notional):
+                largest_position_notional = base_notional
                 largest_position_symbol = position.contract.symbol
             items.append(
                 PortfolioRiskItem(
-                    instrument_type=self._instrument_type_from_contract(position.contract),
+                    instrument_type=(InstrumentType.STOCK if sec_type == 'STK' else
+                                     InstrumentType.FOREX if sec_type in {'CASH', 'FOREX'} else None),
+                    sec_type=sec_type,
+                    con_id=contract_id,
+                    multiplier=str(getattr(position.contract, 'multiplier', '') or ''),
                     symbol=position.contract.symbol,
                     currency=position.contract.currency,
-                    position=float(position.position),
-                    average_cost=float(position.avgCost),
+                    position=quantity,
+                    average_cost=average_cost,
                     estimated_mark_price=estimated_mark_price,
+                    broker_market_value=market_value,
                     estimated_notional=estimated_notional,
+                    notional_base_currency=base_notional,
                     concentration_percent=concentration_percent,
                 )
             )
 
         largest_position_concentration_percent = (
             (largest_position_notional / net_liquidation) * 100
-            if largest_position_notional is not None and net_liquidation not in (None, 0)
+            if largest_position_notional is not None and net_liquidation is not None and net_liquidation > 0
             else None
         )
+        if largest_position_concentration_percent is not None and not math.isfinite(largest_position_concentration_percent):
+            largest_position_concentration_percent = None
+            warnings.append("Largest position concentration could not be represented as a finite value.")
         return PortfolioRiskSnapshotResponse(
-            account=self._preferred_account(summary),
+            account=account,
+            base_currency=base_currency,
+            valuation_complete=not warnings,
+            warnings=warnings,
             net_liquidation=net_liquidation,
-            total_gross_notional=total_gross_notional,
-            largest_position_symbol=largest_position_symbol,
-            largest_position_notional=largest_position_notional,
-            largest_position_concentration_percent=largest_position_concentration_percent,
+            total_gross_notional=total_gross_notional if not warnings else None,
+            largest_position_symbol=largest_position_symbol if not warnings else None,
+            largest_position_notional=largest_position_notional if not warnings else None,
+            largest_position_concentration_percent=largest_position_concentration_percent if not warnings else None,
             items=items,
         )
 
@@ -3645,6 +3735,94 @@ class TradingService:
         currency: str | None = None,
     ) -> float | None:
         value = cls._summary_value(summary, tag, account=account, currency=currency)
+        if value is None:
+            return None
+        try:
+            numeric = float(value)
+        except ValueError:
+            return None
+        return numeric if math.isfinite(numeric) else None
+
+    @staticmethod
+    def _portfolio_preferred_account(summary: list[BrokerAccountValue]) -> str | None:
+        accounts = {str(item.account) for item in summary if item.account and item.account != "All"}
+        return next(iter(accounts)) if len(accounts) == 1 else None
+
+    @staticmethod
+    def _portfolio_account_base_currency(summary: list[BrokerAccountValue], account: str | None) -> str | None:
+        if not account:
+            return None
+        explicit = {str(item.value).strip().upper() for item in summary
+                    if item.account == account and item.tag == "RealCurrency" and item.currency == "BASE"
+                    and item.value and str(item.value).strip().upper() != "BASE"}
+        if explicit:
+            if len(explicit) != 1:
+                return None
+            currency = next(iter(explicit))
+            return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
+        candidates = {str(item.currency).strip().upper() for item in summary
+                      if item.account == account and item.tag == "NetLiquidation"
+                      and item.currency and str(item.currency).strip().upper() != "BASE"}
+        if len(candidates) != 1:
+            return None
+        currency = next(iter(candidates))
+        return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
+
+    @classmethod
+    def _portfolio_base_currency_amount(cls, summary: list[BrokerAccountValue], tag: str,
+                              account: str | None, currency: str | None) -> float | None:
+        if not account or not currency:
+            return None
+        value = cls._portfolio_summary_float(summary, tag, account=account, currency=currency)
+        # GrossPositionValue is a magnitude. A negative value is not a credit
+        # against pending exposure and cannot be used to authorize an order.
+        if tag == "GrossPositionValue" and value is not None and value < 0:
+            return None
+        return value
+
+    @classmethod
+    def _portfolio_exchange_rate_to_base(cls, summary: list[BrokerAccountValue], account: str | None,
+                               currency: str) -> float | None:
+        if not account or cls._portfolio_preferred_account(summary) != account:
+            return None
+        has_scoped = any(item.account == account and item.tag == "ExchangeRate" and item.currency == currency
+                         for item in summary)
+        scope = account if has_scoped else "All"
+        return cls._portfolio_summary_float(summary, "ExchangeRate", account=scope, currency=currency)
+
+    @staticmethod
+    def _portfolio_summary_value(
+        summary: list[BrokerAccountValue],
+        tag: str,
+        *,
+        account: str | None = None,
+        currency: str | None = None,
+    ) -> str | None:
+        if account is None:
+            return None
+        matches = set()
+        for item in summary:
+            if item.tag != tag:
+                continue
+            if account is not None and item.account != account:
+                continue
+            if currency is not None and item.currency != currency:
+                continue
+            value = item.value
+            if value is not None:
+                matches.add(str(value))
+        return next(iter(matches)) if len(matches) == 1 else None
+
+    @classmethod
+    def _portfolio_summary_float(
+        cls,
+        summary: list[BrokerAccountValue],
+        tag: str,
+        *,
+        account: str | None = None,
+        currency: str | None = None,
+    ) -> float | None:
+        value = cls._portfolio_summary_value(summary, tag, account=account, currency=currency)
         if value is None:
             return None
         try:

@@ -523,19 +523,30 @@ class SymbolConflictResponse(InstrumentTypeAwareModel):
     open_sell_quantity: float
 
 
-class PortfolioRiskItem(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+class PortfolioRiskItem(BaseModel):
+    instrument_type: InstrumentType | None = None
+    sec_type: str
+    con_id: int
+    multiplier: str = ""
     symbol: str
     currency: str
     position: float
     average_cost: float
     estimated_mark_price: float | None = None
+    broker_market_value: float | None = None
     estimated_notional: float | None = None
+    notional_base_currency: float | None = None
     concentration_percent: float | None = None
 
 
 class PortfolioRiskSnapshotResponse(BaseModel):
     account: str | None = None
+    base_currency: str | None = None
+    valuation_complete: bool = False
+    broker_snapshot_verified: bool = False
+    notice: str = ("Arithmetic completeness describes matching cached rows only; broker freshness, "
+                   "account-wide FX balances and product risk are not verified. Do not use for trade authorization.")
+    warnings: list[str] = []
     net_liquidation: float | None = None
     total_gross_notional: float | None = None
     largest_position_symbol: str | None = None
