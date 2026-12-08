@@ -285,3 +285,74 @@ async def test_mutated_wire_order_is_rejected(monkeypatch, field, value):
     with pytest.raises(TradingValidationError, match='what-if order changed'):
         await broker.paper_margin_preview(query())
     assert broker._ib.client.sent == []
+
+
+async def test_broker_replaced_during_discovery_blocks_preview_before_wire():
+    broker = client()
+    original = broker._ib
+    replacement = client()._ib
+    async def discover(_):
+        broker._ib = replacement
+        return [SimpleNamespace(contract=Contract(conId=42, secType='STK'), validExchanges='SMART')]
+    broker.discover_contracts = discover
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await broker.paper_margin_preview(query())
+    assert original.client.sent == [] and replacement.client.sent == []
+
+
+async def test_broker_replaced_before_wire_keeps_listener_owned_by_original():
+    broker = client()
+    original = broker._ib
+    replacement = client()._ib
+    start = original.wrapper.startReq
+    def swapped(*args):
+        result = start(*args)
+        broker._ib = replacement
+        return result
+    original.wrapper.startReq = swapped
+    with pytest.raises(TradingValidationError, match='binding, contract or what-if order changed'):
+        await broker.paper_margin_preview(query())
+    assert original.client.sent == [] and replacement.client.sent == []
+    assert len(original.errorEvent) == len(replacement.errorEvent) == 0
+
+
+async def test_broker_replaced_after_wire_discards_estimate_and_detaches_listener():
+    broker = client()
+    original = broker._ib
+    replacement = client()._ib
+    send = original.client.placeOrder
+    def swapped(*args):
+        send(*args)
+        broker._ib = replacement
+    original.client.placeOrder = swapped
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await broker.paper_margin_preview(query())
+    assert len(original.client.sent) == 1 and original.client.sent[0][2].whatIf is True
+    assert replacement.client.sent == [] and len(original.errorEvent) == len(replacement.errorEvent) == 0
+    assert broker._paper_whatif_poisoned_generation == 1
+
+
+async def test_cancellation_after_broker_replacement_cleans_original_listener():
+    broker = client('timeout')
+    broker._settings.ib_request_timeout_seconds = 1
+    original = broker._ib
+    task = asyncio.create_task(broker.paper_margin_preview(query()))
+    await asyncio.sleep(0)
+    assert len(original.errorEvent) == 1
+    broker._ib = client()._ib
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(original.errorEvent) == len(broker._ib.errorEvent) == 0
+    assert broker._paper_whatif_poisoned_generation == 1
+
+
+@pytest.mark.parametrize('bad_id', [True, 1.0])
+async def test_preview_rejects_coerced_broker_contract_id(bad_id):
+    broker = client()
+    async def discover(_):
+        return [SimpleNamespace(contract=Contract(conId=bad_id, secType='STK'), validExchanges='SMART')]
+    broker.discover_contracts = discover
+    with pytest.raises(TradingValidationError, match='exactly one'):
+        await broker.paper_margin_preview(query(con_id=1))
+    assert broker._ib.client.sent == []
