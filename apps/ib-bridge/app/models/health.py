@@ -3,6 +3,11 @@ from typing import Literal
 from pydantic import BaseModel
 
 
+class PublicHealthResponse(BaseModel):
+    status: str
+    connected: bool
+
+
 class ReadinessResponse(BaseModel):
     status: str
     connected: bool
