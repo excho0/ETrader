@@ -400,3 +400,39 @@ async def test_existing_idempotent_response_is_available_during_block(oca) -> No
         ))
     assert result is existing
     service._idempotent_replay.assert_called_once_with("known")
+
+
+@pytest.mark.asyncio
+async def test_unpriced_pending_orders_block_guardrails(monkeypatch):
+    service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
+    original = service.get_symbol_exposure
+    async def exposure(**kwargs):
+        result = await original(**kwargs)
+        return result.model_copy(update={'open_order_count': 1, 'open_orders_without_known_price': 1,
+                                         'other_open_order_count': 1, 'other_open_orders_unvalued': 1})
+    monkeypatch.setattr(service, 'get_symbol_exposure', exposure)
+    result = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                         order_type='LMT', limit_price=100))
+    assert result.allowed is False
+    assert any('type-specific price' in blocker for blocker in result.blockers)
+    assert any('other contracts' in blocker for blocker in result.blockers)
+    assert any('do not bound execution prices' in warning for warning in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_unmodeled_positions_and_missing_account_values_block_guardrails(monkeypatch):
+    service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
+    original_exposure = service.get_symbol_exposure
+    original_risk = service.get_account_risk_snapshot
+    async def exposure(**kwargs):
+        return (await original_exposure(**kwargs)).model_copy(update={'unmodeled_position_count': 1})
+    async def risk():
+        return (await original_risk()).model_copy(update={'gross_position_value': None, 'net_liquidation': None})
+    monkeypatch.setattr(service, 'get_symbol_exposure', exposure)
+    monkeypatch.setattr(service, 'get_account_risk_snapshot', risk)
+    result = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                         order_type='LMT', limit_price=100))
+    assert any('without a verified exposure model' in blocker for blocker in result.blockers)
+    assert any('Cannot calculate gross exposure' in blocker for blocker in result.blockers)
+    assert any('Cannot calculate concentration' in blocker for blocker in result.blockers)
+    assert not any('concentration is within' in check for check in result.checks)
