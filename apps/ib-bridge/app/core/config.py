@@ -2,8 +2,65 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+_SAFE_POLICY_ERRORS = frozenset({
+    "Production requires authentication",
+    "Production does not permit MCP authentication bypasses",
+    "Production requires separate agent and execute tokens of at least 24 characters",
+    "Production requires an explicit paper or live broker target",
+})
+_SAFE_NO_CONTEXT_TYPES = frozenset({
+    "missing", "string_type", "int_type", "int_parsing", "float_type", "float_parsing",
+    "bool_type", "bool_parsing", "finite_number", "none_required",
+})
+_SAFE_CONSTRAINT_MESSAGES = {
+    "greater_than": "Value is below the configured minimum",
+    "greater_than_equal": "Value is below the configured minimum",
+    "less_than": "Value exceeds the configured maximum",
+    "less_than_equal": "Value exceeds the configured maximum",
+    "multiple_of": "Value does not satisfy the configured constraint",
+    "too_short": "Value is shorter than permitted",
+    "too_long": "Value is longer than permitted",
+    "string_pattern_mismatch": "Value has an invalid format",
+}
+
+
+def _redact_settings_validation_error(error: ValidationError, field_names: frozenset[str]) -> ValidationError:
+    """Rebuild errors without input values or untrusted custom error context."""
+    try:
+        return _build_redacted_settings_error(error, field_names)
+    except Exception:
+        # A future validator may use an unrecognized or unrenderable schema.
+        return ValidationError.from_exception_data("Settings", [{"type": "value_error", "loc": (), "input": None,
+            "ctx": {"error": ValueError("Invalid configuration")}}], hide_input=True)
+
+
+def _build_redacted_settings_error(error: ValidationError, field_names: frozenset[str]) -> ValidationError:
+    sanitized = []
+    for detail in error.errors(include_url=False, include_input=False):
+        location = detail.get("loc", ())
+        field = location[0] if location and isinstance(location[0], str) and location[0] in field_names else None
+        error_type = detail["type"]
+        item = {"loc": (field,) if field else (), "input": None}
+        if error_type in _SAFE_NO_CONTEXT_TYPES:
+            item["type"] = error_type
+        elif error_type == "literal_error":
+            item.update(type="literal_error", ctx={"expected": "one of the configured values"})
+        elif error_type == "json_invalid":
+            item.update(type="json_invalid", ctx={"error": "Malformed JSON"})
+        else:
+            message = _SAFE_CONSTRAINT_MESSAGES.get(error_type, "Invalid configuration")
+            if error_type == "value_error":
+                candidate = (detail.get("ctx") or {}).get("error")
+                if (type(candidate) is ValueError and len(candidate.args) == 1
+                        and type(candidate.args[0]) is str and candidate.args[0] in _SAFE_POLICY_ERRORS):
+                    message = candidate.args[0]
+            item.update(type="value_error", ctx={"error": ValueError(message)})
+        sanitized.append(item)
+    return ValidationError.from_exception_data("Settings", sanitized, hide_input=True)
 
 
 class Settings(BaseSettings):
@@ -11,6 +68,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     app_name: str = "ETrader IB Bridge"
@@ -20,8 +78,8 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8040
     auth_enabled: bool = True
-    auth_agent_token: str | None = None
-    auth_execute_token: str | None = None
+    auth_agent_token: str | None = Field(default=None, repr=False)
+    auth_execute_token: str | None = Field(default=None, repr=False)
     mcp_http_localhost_auth_bypass: bool = False
     mcp_http_localhost_bypass_scope: Literal["agent", "execute"] = "agent"
     mcp_stdio_auth_bypass: bool = False
@@ -82,6 +140,51 @@ class Settings(BaseSettings):
     log_backup_count: int = Field(default=5, ge=1)
     database_path_paper: str | None = None
     database_path_live: str | None = None
+
+    def __init__(self, **values: object) -> None:
+        # Model-level Pydantic errors otherwise retain the entire input mapping,
+        # including both authentication tokens, in errors() and JSON output.
+        sanitized = None
+        try:
+            super().__init__(**values)
+        except ValidationError as exc:
+            sanitized = _redact_settings_validation_error(exc, frozenset(type(self).model_fields))
+        if sanitized is not None:
+            values.clear()
+            raise sanitized
+
+    @classmethod
+    def model_validate(cls, obj: object, **kwargs: object) -> "Settings":
+        sanitized = None
+        try:
+            return super().model_validate(obj, **kwargs)
+        except ValidationError as exc:
+            sanitized = _redact_settings_validation_error(exc, frozenset(cls.model_fields))
+        obj = None
+        kwargs.clear()
+        raise sanitized
+
+    @classmethod
+    def model_validate_json(cls, json_data: str | bytes | bytearray, **kwargs: object) -> "Settings":
+        sanitized = None
+        try:
+            return super().model_validate_json(json_data, **kwargs)
+        except ValidationError as exc:
+            sanitized = _redact_settings_validation_error(exc, frozenset(cls.model_fields))
+        json_data = b""
+        kwargs.clear()
+        raise sanitized
+
+    @classmethod
+    def model_validate_strings(cls, obj: object, **kwargs: object) -> "Settings":
+        sanitized = None
+        try:
+            return super().model_validate_strings(obj, **kwargs)
+        except ValidationError as exc:
+            sanitized = _redact_settings_validation_error(exc, frozenset(cls.model_fields))
+        obj = None
+        kwargs.clear()
+        raise sanitized
 
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
