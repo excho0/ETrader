@@ -33,8 +33,9 @@ Do not use this procedure to enable real-money orders.
 ## Staged Paper rollout
 
 1. Set the bridge to the explicit Paper target with `IB_TARGET_MODE=paper`,
-   `IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false` and
-   `ALLOW_LIVE_ORDERS=false`. Enable authentication and use the staged tokens;
+   `IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false`, `ALLOW_LIVE_ORDERS=false`,
+   and `ENABLE_PAPER_MARGIN_PREVIEW=false`. Enable authentication and use the
+   staged tokens;
    set both MCP bypass flags to `false`. Apply the reviewed loopback port
    bindings. For Compose-managed TWS, verify the bridge targets `ib-tws:7499`
    inside the private Compose network; for an external broker, verify its

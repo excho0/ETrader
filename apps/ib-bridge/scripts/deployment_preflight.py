@@ -76,6 +76,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
         ("MCP_HTTP_LOCALHOST_AUTH_BYPASS", "mcp_http_bypass", False),
         ("MCP_STDIO_AUTH_BYPASS", "mcp_stdio_bypass", False),
         ("ALLOW_LIVE_ORDERS", "live_orders", False),
+        ("ENABLE_PAPER_MARGIN_PREVIEW", "paper_margin_preview", False),
     ):
         observed = _bool(values.get(key))
         if observed is None:

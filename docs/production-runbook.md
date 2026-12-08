@@ -52,8 +52,9 @@ The following is for observing the account, not enabling real orders:
    enable its API in read-only mode. Complete any IBKR authentication prompts in
    the broker UI; never share passwords or authentication codes with an agent.
 2. In the bridge runtime environment set `IB_TARGET_MODE=live`,
-   `IB_READ_ONLY=true`, `ALLOW_LIVE_ORDERS=false`, and
-   `ALLOW_PAPER_ORDERS=false`. Use an explicit live target, not `auto`. Configure
+   `IB_READ_ONLY=true`, `ALLOW_LIVE_ORDERS=false`, `ALLOW_PAPER_ORDERS=false`,
+   and `ENABLE_PAPER_MARGIN_PREVIEW=false`. Use an explicit live target, not
+   `auto`. Configure
    the correct host and live port for the chosen backend. For a host TWS session,
    the usual configured live port is 7496; verify the actual TWS API setting and
    Docker port mapping. Do not run the paper and live broker backends together
