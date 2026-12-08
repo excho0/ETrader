@@ -200,6 +200,8 @@ For derivatives and FX positions, broker market values may be shown but gross
 exposure is not established; their presence makes aggregate valuation
 incomplete. Do not use these observations to authorize trades.
 
+`GET /api/v1/trading/contracts/market-depth-venues` and MCP `trading_market_depth_venues` expose a bounded, read-only broker venue catalogue. The limit applies after the broker response; it does not establish market-data entitlements, order-book completeness, contract execution support, or trading permission. A timed-out or cancelled request requires reconnect before retry.
+
 `POST /api/v1/trading/contracts/quote` and MCP `trading_generic_contract_quote`
 request a read-only quote for a uniquely resolved contract ID and exchange,
 with delayed-data fallback and optional broker option Greeks. BAG and continuous
