@@ -114,7 +114,7 @@ async def test_changed_contract_during_qualification_is_blocked(monkeypatch):
 async def test_order_bound_to_exact_account(monkeypatch, instrument, adapter):
     client = make_client()
     async def qualification(adapter, bound_client, spec):
-        return Contract(conId=1, secType="STK", symbol="AAPL")
+        return Contract(conId=1, secType="STK" if instrument == InstrumentType.STOCK else "CASH", symbol="AAPL")
     monkeypatch.setattr(adapter, "qualify_contract", qualification)
     await client.place_order(instrument_type=instrument, symbol="AAPL", action="BUY", quantity=1,
                              exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
@@ -274,7 +274,7 @@ async def test_bracket_with_oca_label_is_blocked_before_any_leg(monkeypatch, ada
     client = make_client()
     client._ib.bracketOrder = lambda **kwargs: [Order(), Order(ocaGroup='unsafe'), Order()]
     async def qualification(adapter, bound_client, spec):
-        return Contract(conId=1, secType='STK', symbol='AAPL')
+        return Contract(conId=1, secType='STK' if instrument == InstrumentType.STOCK else 'CASH', symbol='AAPL')
     monkeypatch.setattr(adapter, 'qualify_contract', qualification)
     with pytest.raises(TradingValidationError, match='OCA submission is blocked'):
         await client.place_bracket_order(instrument_type=instrument, symbol='AAPL', action='BUY', quantity=1,
@@ -289,3 +289,31 @@ def isolate_other_controls_from_temporary_account_gate(monkeypatch):
     """Exercise existing controls independently; the real gate has dedicated tests."""
     from app.services.risk import account_value_execution_gate
     monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)
+
+
+@pytest.mark.parametrize(('instrument', 'adapter', 'correct_type'), [
+    (InstrumentType.STOCK, StockProductAdapter, 'STK'),
+    (InstrumentType.FOREX, ForexProductAdapter, 'CASH'),
+])
+@pytest.mark.parametrize('path', ['ordinary', 'bracket'])
+@pytest.mark.parametrize(('expected_id', 'qualified_id', 'type_override'), [
+    (1, True, None), (True, 1, None), (1, 1.0, None), (1.0, 1, None),
+    (1, 0, None), (1, 2147483647, None), (2147483647, 2147483647, None),
+    (1, 2, None), (1, 1, 'WRONG'),
+])
+async def test_order_paths_reject_ambiguous_contracts_before_broker_call(
+        monkeypatch, instrument, adapter, correct_type, path, expected_id, qualified_id, type_override):
+    broker = make_client()
+    async def qualification(adapter, bound_client, spec):
+        return Contract(conId=qualified_id, secType=type_override or correct_type, symbol='ABC')
+    monkeypatch.setattr(adapter, 'qualify_contract', qualification)
+    common = dict(instrument_type=instrument, symbol='ABC', action='BUY', quantity=1,
+                  exchange='SMART', currency='USD', primary_exchange=None, time_in_force='DAY',
+                  expected_binding=(1, 'DU123'), expected_con_id=expected_id, broker_reference='ETtest',
+                  account_observed_at=datetime.now(UTC))
+    with pytest.raises(TradingValidationError, match='differs from the risk-checked contract'):
+        if path == 'ordinary':
+            await broker.place_order(**common, order_type='LMT', limit_price=1, stop_price=None)
+        else:
+            await broker.place_bracket_order(**common, entry_limit_price=1, take_profit_price=2, stop_loss_price=0.5)
+    assert broker._ib.sent == []
