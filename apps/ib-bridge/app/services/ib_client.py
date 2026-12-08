@@ -347,8 +347,12 @@ class IBGatewayClient:
             raise TradingValidationError("Broker submission outcome is uncertain") from exc
 
     @staticmethod
-    def _assert_expected_contract(contract: Contract, expected_con_id: int) -> None:
-        if expected_con_id <= 0 or contract.conId != expected_con_id:
+    def _assert_expected_contract(contract: Contract, expected_con_id: int, expected_sec_type: str) -> None:
+        con_id = getattr(contract, "conId", None)
+        if (type(expected_con_id) is not int or not 0 < expected_con_id < 2147483647
+                or type(con_id) is not int or not 0 < con_id < 2147483647
+                or con_id != expected_con_id or getattr(contract, "secType", None) != expected_sec_type
+                or expected_sec_type not in {"STK", "CASH"}):
             raise TradingValidationError("Qualified order contract differs from the risk-checked contract")
 
     async def account_summary(self) -> list[AccountValue]:

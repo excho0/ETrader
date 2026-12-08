@@ -115,7 +115,7 @@ class ForexProductAdapter(ProductAdapter):
         account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
-        client._assert_expected_contract(qualified_contract, expected_con_id)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "CASH")
         order = Order()
         order.action = action
         order.totalQuantity = quantity
@@ -148,7 +148,7 @@ class ForexProductAdapter(ProductAdapter):
         account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
-        client._assert_expected_contract(qualified_contract, expected_con_id)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "CASH")
         orders = client.ib.bracketOrder(
             action=action,
             quantity=quantity,
@@ -183,7 +183,7 @@ class ForexProductAdapter(ProductAdapter):
         from app.services.oca_safety import require_verified_oca_controls
         require_verified_oca_controls()
         qualified_contract = await self.qualify_contract(client, spec)
-        client._assert_expected_contract(qualified_contract, expected_con_id)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "CASH")
         oca_group = f"etrader-exit-{qualified_contract.symbol}{qualified_contract.currency}-{uuid4()}"
 
         take_profit = Order()
