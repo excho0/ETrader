@@ -1,5 +1,11 @@
 # IB Bridge
 
+CI audits the locked production Python dependencies with `pip-audit` on its
+Linux/Python 3.12 runner. The check uses an external advisory service and fails
+if the service is unavailable or reports a vulnerability. It does not cover
+other platforms, the base operating system, unknown vulnerabilities, or
+whether a reported advisory is exploitable in this application.
+
 The dependency constraints intentionally retain ib_async 2.x and MCP 1.x.
 ib_async 3.x changes broker data types and requires TWS/IB Gateway 10.51 or
 later; do not upgrade major versions without the migration and paper-broker
