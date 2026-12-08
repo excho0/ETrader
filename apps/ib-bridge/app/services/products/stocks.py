@@ -63,10 +63,11 @@ class StockProductAdapter(ProductAdapter):
             )
             try:
                 qualified = await client.ib.qualifyContractsAsync(contract)
-            except Exception as exc:
+            except Exception:
+                # Broker exception text can contain account or other private data.
                 errors.append(
                     f"{contract.exchange}/{getattr(contract, 'primaryExchange', None) or '-'} -> "
-                    f"{exc.__class__.__name__}: {exc}"
+                    "broker request failed; details withheld"
                 )
                 continue
 
