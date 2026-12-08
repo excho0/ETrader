@@ -20,7 +20,7 @@ def service_for(fills, accounts=('DU1',)):
     async def cached(): return fills
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(managed_accounts=managed, fills=cached,
-                                      _session_generation=1, is_connected=lambda: True)
+                                      _session_generation=1, is_connected=lambda: True, execution_price_revision_supported=True)
     return service
 
 
@@ -90,4 +90,12 @@ async def test_execution_observation_rejects_mutated_account_list():
 
     service._client.managed_accounts = managed
     with pytest.raises(TradingValidationError, match='session changed'):
+        await service.get_execution_quality('10')
+
+
+@pytest.mark.asyncio
+async def test_protocol_without_revision_field_fails_closed():
+    service = service_for([fill(revision=False)])
+    service._client.execution_price_revision_supported = False
+    with pytest.raises(TradingValidationError, match='revision state is unavailable'):
         await service.get_execution_quality('10')
