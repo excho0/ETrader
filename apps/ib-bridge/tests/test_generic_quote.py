@@ -119,3 +119,35 @@ async def test_option_model_sensitivity_requires_currency_and_model_greeks():
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(generic_contract_quote=quote)
     assert (await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))).model_sensitivity is None
+
+
+def test_quote_api_requires_read_access():
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.deps import get_trading_service
+    from app.api.routes.trading import router
+    from app.core.config import get_settings
+
+    contract = Contract(secType='STK', conId=123, symbol='XYZ', currency='USD', exchange='SMART')
+    async def quote(**kwargs): return contract, Ticker(bid=1, ask=2), 'delayed'
+    service = TradingService(Settings(env='test'))
+    service._client = SimpleNamespace(generic_contract_quote=quote)
+    settings = Settings(_env_file=None, env='test', auth_enabled=True, auth_agent_token='read-only-test-token')
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_trading_service] = lambda: service
+    app.dependency_overrides[get_settings] = lambda: settings
+    with TestClient(app) as http:
+        assert http.post('/trading/contracts/quote', json={'con_id': 123, 'exchange': 'SMART'}).status_code == 401
+        response = http.post('/trading/contracts/quote', json={'con_id': 123, 'exchange': 'SMART'},
+                             headers={'Authorization': 'Bearer read-only-test-token'})
+    assert response.status_code == 200
+    assert response.json()['data_mode'] == 'delayed'
+    assert 'freshness' in response.json()['notice']
+
+
+def test_quote_timeout_cannot_be_infinite():
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        Settings(env='test', ib_market_data_timeout_seconds=float('inf'))

@@ -368,7 +368,8 @@ class GenericContractQuoteResponse(BaseModel):
     last_greeks: OptionGreeks | None = None
     model_sensitivity: OptionModelSensitivity | None = None
     quote_available: bool
-    notice: str = "A market-data quote does not indicate execution or risk support."
+    notice: str = ("May include delayed data or a prior close. Quote freshness, execution permission "
+                   "and product-specific risk support are not established.")
 
 
 class OptionChainRequest(BaseModel):
