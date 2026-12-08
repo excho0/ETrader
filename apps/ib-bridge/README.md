@@ -584,7 +584,9 @@ exposure accounting, and can conservatively block a reducing order.
 
 New orders are also blocked when an observed nonzero position has an unmodeled
 security type or multiplier. Broker gross position value alone is not a verified
-product exposure model. Missing position account identity is an error.
+product exposure model. Missing position account identity is an error. Multiple
+nonzero position rows with the same account and contract ID are rejected as
+ambiguous instead of being summed.
 
 The execution-quality endpoint summarizes the quantity-weighted price of
 identifiable cached fills for one account, client, permanent order and contract.

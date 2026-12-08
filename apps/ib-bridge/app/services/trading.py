@@ -2876,8 +2876,9 @@ class TradingService:
                 raise TradingValidationError("Broker session changed during exposure evaluation")
 
         current_position = 0.0
-        average_cost: float | None = None
+        costs: list[float | None] = []
         unmodeled_position_count = 0
+        seen_nonzero_position_ids: set[int] = set()
         for position in positions:
             if not isinstance(position.account, str) or not position.account.strip():
                 raise TradingValidationError("Cannot assess exposure: a position has no account identity")
@@ -2896,11 +2897,16 @@ class TradingService:
             if (isinstance(position.contract.conId, bool) or not isinstance(position.contract.conId, int)
                     or not 0 < position.contract.conId < 2147483647):
                 raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
+            if position_quantity:
+                if position.contract.conId in seen_nonzero_position_ids:
+                    raise TradingValidationError("Cannot assess exposure: duplicate position contract IDs are ambiguous")
+                seen_nonzero_position_ids.add(position.contract.conId)
             if position.contract.conId == contract.conId:
                 current_position += position_quantity
                 if not math.isfinite(current_position):
                     raise TradingValidationError("Cannot assess exposure: aggregate position is invalid")
-                average_cost = float(position.avgCost)
+                raw_cost = getattr(position, "avgCost", None)
+                costs.append(None if isinstance(raw_cost, bool) else self._normalize_optional_float(raw_cost))
 
         open_buy_quantity = 0.0
         open_sell_quantity = 0.0
@@ -2962,7 +2968,7 @@ class TradingService:
             currency=currency,
             primary_exchange=primary_exchange,
             current_position=current_position,
-            average_cost=average_cost,
+            average_cost=costs[0] if len(costs) == 1 else None,
             open_buy_quantity=open_buy_quantity,
             open_sell_quantity=open_sell_quantity,
             open_order_count=open_order_count,
