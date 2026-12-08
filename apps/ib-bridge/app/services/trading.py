@@ -2682,7 +2682,9 @@ class TradingService:
             else:
                 checks.append("Estimated resulting position notional is within policy limit")
 
-            if concentration_after_trade_percent is None or not math.isfinite(concentration_after_trade_percent):
+            if exposure.open_orders_without_known_price:
+                blockers.append("Cannot calculate concentration: visible order prices are unavailable")
+            elif concentration_after_trade_percent is None or not math.isfinite(concentration_after_trade_percent):
                 blockers.append("Cannot calculate concentration: positive account value or currency is unavailable")
             elif concentration_after_trade_percent > profile.max_symbol_concentration_pct:
                 blockers.append(
@@ -2694,7 +2696,8 @@ class TradingService:
 
             gross_position_value = account_risk.gross_position_value
             pending_notional = (exposure.open_buy_quantity + exposure.open_sell_quantity) * position_reference_price
-            if (not account_risk.base_currency or account_risk.base_currency != quote_currency
+            if (exposure.open_orders_without_known_price or exposure.other_open_orders_unvalued
+                    or not account_risk.base_currency or account_risk.base_currency != quote_currency
                     or (exposure.other_open_order_count and exposure.other_open_order_base_currency != account_risk.base_currency)
                     or gross_position_value is None or not math.isfinite(gross_position_value) or gross_position_value < 0
                     or not math.isfinite(pending_notional)):

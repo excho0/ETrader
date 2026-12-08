@@ -417,6 +417,7 @@ async def test_unpriced_pending_orders_block_guardrails(monkeypatch):
     assert any('type-specific price' in blocker for blocker in result.blockers)
     assert any('other contracts' in blocker for blocker in result.blockers)
     assert any('do not bound execution prices' in warning for warning in result.warnings)
+    assert not any('concentration is within' in check or 'gross exposure is within' in check for check in result.checks)
 
 
 @pytest.mark.asyncio
