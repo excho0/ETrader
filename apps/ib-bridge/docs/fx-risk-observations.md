@@ -35,3 +35,13 @@ uv run --locked python -m scripts.paper_account_multi_probe --compare-modes
 The output reports only counts of matching, different, missing, or ambiguous same-tag and same-currency records for `CashBalance`, `TotalCashBalance`, and `ExchangeRate`. It never prints the account, currencies, values, or request identity. Exact decimal comparison does not merge duplicate records; a duplicate is ambiguous even when its values match. `CashBalance` and `TotalCashBalance` are compared only with the same tag in the other request, never with each other.
 
 The requests are sequential observations from the same broker, not independent sources or an atomic snapshot. Matches do not verify complete currency coverage, broker-value freshness, account readiness, or trading safety. Differences can also reflect an update between requests. The comparison never authorizes execution; cross-currency risk remains blocked pending #311 and #344.
+
+## Compare selected account with aggregate ledger
+
+The following diagnostic compares same-tag and same-currency values from a selected Paper account update and a separate `$LEDGER:ALL` summary request in one disposable read-only Paper session:
+
+```sh
+uv run --locked python -m scripts.paper_aggregate_fx_comparison
+```
+
+Add `--full-account-values` to use the full selected-account update instead of the ledger-only update. The output includes counts only, never amounts, currencies or account IDs. The aggregate rows are **not attributed** to the selected account: IBKR documents `$LEDGER:ALL` as aggregate account/currency data. A match does not prove ownership, independent corroboration, complete coverage, fresh broker values, account readiness, or safe execution. Requests are sequential and may differ because of updates between them. The result is not connected to the order risk gate.

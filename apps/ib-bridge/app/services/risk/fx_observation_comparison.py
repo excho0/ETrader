@@ -25,11 +25,11 @@ class FxObservationComparison:
     authorizes_execution: bool = False
 
 
-def _entries(observation: AccountMultiObservation, account: str) -> dict[tuple[str, str], list[Decimal]]:
-    if len(observation.rows) > MAX_ROWS:
+def _entries(rows: tuple[AccountValue, ...], account: str) -> dict[tuple[str, str], list[Decimal]]:
+    if len(rows) > MAX_ROWS:
         raise TradingValidationError('FX account observation exceeds the row limit')
     entries: dict[tuple[str, str], list[Decimal]] = {}
-    for row in observation.rows:
+    for row in rows:
         if not isinstance(row, AccountValue):
             raise TradingValidationError('FX account observation has invalid row data')
         if row.account != account or row.modelCode != '':
@@ -95,7 +95,15 @@ def compare_fx_observations(ledger: AccountMultiObservation, full: AccountMultiO
     if (any(not math.isfinite(age) or age < 0 or age > max_age_seconds for age in ages)
             or not math.isfinite(separation) or separation < 0 or separation > max_separation_seconds):
         raise TradingValidationError('FX account observations are stale, reversed, or too far apart')
-    left, right = _entries(ledger, account), _entries(full, account)
+    counts = compare_account_value_rows(ledger.rows, account, full.rows, account)
+    return FxObservationComparison(counts=counts, ledger_ready_marker_seen=ledger.ready_marker_seen,
+                                   full_ready_marker_seen=full.ready_marker_seen)
+
+
+def compare_account_value_rows(left_rows: tuple[AccountValue, ...], left_account: str,
+                               right_rows: tuple[AccountValue, ...], right_account: str) -> dict[str, dict[str, int]]:
+    """Compare same-tag/currency rows, without asserting ownership or authorizing execution."""
+    left, right = _entries(left_rows, left_account), _entries(right_rows, right_account)
     counts = {tag: {'matched': 0, 'different': 0, 'ledger_only': 0, 'full_only': 0, 'ambiguous': 0}
               for tag in TAGS}
     for key in left.keys() | right.keys():
@@ -111,5 +119,4 @@ def compare_fx_observations(ledger: AccountMultiObservation, full: AccountMultiO
         else:
             category = 'different'
         counts[key[0]][category] += 1
-    return FxObservationComparison(counts=counts, ledger_ready_marker_seen=ledger.ready_marker_seen,
-                                   full_ready_marker_seen=full.ready_marker_seen)
+    return counts
