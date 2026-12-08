@@ -9,7 +9,7 @@ from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeu
 from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import ComboQuoteRequest, ContractDiscoveryRequest, InstrumentContractSpec
+from app.models.trading import ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
 from app.services.products.quote_values import generic_quote_values
 
@@ -24,6 +24,15 @@ class ConnectionTarget(TypedDict):
     mode: Literal["paper", "live"]
     host: str
     port: int
+
+
+class HistoricalBarsBrokerError(ValueError):
+    def __init__(self, code: int, *, ip_conflict: bool = False):
+        self.code = code
+        message = f"IBKR historical request failed (code {code})"
+        if ip_conflict:
+            message += "; broker reported a different-IP session conflict"
+        super().__init__(message)
 
 
 class IBGatewayClient:
@@ -462,6 +471,31 @@ class IBGatewayClient:
         return contract, ticker, "unavailable", note
 
 
+    async def generic_contract_history(self, query: GenericHistoryRequest):
+        await self.ensure_connected()
+        generation = self._session_generation
+        details = await self.discover_contracts(query.contract)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during historical request")
+        contracts = [item.contract for item in details if item.contract is not None]
+        if len(contracts) != 1:
+            raise ValueError("Historical request must resolve to exactly one broker contract")
+        contract = contracts[0]
+        if (not contract.secType or (query.contract.sec_type and contract.secType != query.contract.sec_type.upper())
+                or (query.contract.con_id and contract.conId != query.contract.con_id)):
+            raise TradingValidationError("Resolved contract identity does not match the requested identity")
+        if contract.secType == "BAG":
+            raise ValueError("Generic history does not yet support combination contracts")
+        if contract.secType == "CONTFUT" and query.contract.sec_type.upper() != "CONTFUT":
+            raise ValueError("Continuous futures history requires explicit CONTFUT security type")
+        bars = await self.request_historical_bars(
+            contract, symbol=contract.symbol, timeframe=query.timeframe, duration=query.duration,
+            what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+        )
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during historical request")
+        return contract, bars
+
     async def request_historical_bars(
         self,
         contract: Contract,
@@ -472,13 +506,16 @@ class IBGatewayClient:
         what_to_show: str,
         use_rth: bool,
     ) -> list[object]:
+        timeout = self._settings.ib_request_timeout_seconds
+        if not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise TradingValidationError("Historical requests require a finite timeout between 0 and 300 seconds")
         await self.ensure_connected()
         symbol = getattr(contract, "symbol", None) or symbol or "?"
         exchange = getattr(contract, "exchange", None) or "?"
         primary_exchange = getattr(contract, "primaryExchange", None)
 
         async def fetch(*, market_data_type: int) -> list[object]:
-            captured_errors: list[tuple[int, str]] = []
+            captured_errors: list[tuple[int, int, bool]] = []
 
             def on_error(
                 event_req_id: int,
@@ -486,18 +523,18 @@ class IBGatewayClient:
                 error_string: str,
                 _contract: Contract | None,
             ) -> None:
-                if error_code != 162:
+                if error_code not in {162, 200, 354, 10089, 10167}:
                     return
                 self._logger.warning(
-                    "Historical bars event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s message=%s",
+                    "Historical bars event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s",
                     symbol,
                     exchange,
                     primary_exchange,
                     event_req_id,
                     error_code,
-                    error_string,
                 )
-                captured_errors.append((error_code, error_string))
+                captured_errors.append((event_req_id, error_code,
+                                        self._HISTORICAL_IP_CONFLICT_FRAGMENT in error_string))
 
             self._logger.info(
                 "Requesting historical bars symbol=%s exchange=%s primary_exchange=%s market_data_type=%s timeframe=%s duration=%s what_to_show=%s use_rth=%s",
@@ -536,59 +573,29 @@ class IBGatewayClient:
                 len(normalized),
             )
             if not normalized:
-                for _, error_string in captured_errors:
-                    if self._HISTORICAL_IP_CONFLICT_FRAGMENT in error_string:
-                        raise RuntimeError(error_string)
+                request_id = getattr(bars, 'reqId', None)
+                matching = [(code, ip_conflict) for event_id, code, ip_conflict in captured_errors
+                            if request_id is not None and event_id == request_id]
+                if matching:
+                    code, ip_conflict = matching[-1]
+                    raise HistoricalBarsBrokerError(code, ip_conflict=ip_conflict)
             return normalized
 
-        try:
-            bars = await fetch(market_data_type=1)
-        except Exception as exc:
-            self._logger.warning(
-                "Live historical bars failed symbol=%s exchange=%s primary_exchange=%s timeframe=%s duration=%s error=%s",
-                symbol,
-                exchange,
-                primary_exchange,
-                timeframe,
-                duration,
-                exc,
-            )
+        failures: list[str] = []
+        for mode in (1, 3):
             try:
-                bars = await fetch(market_data_type=3)
-            except Exception as delayed_exc:
-                raise ValueError(
-                    f"Unable to load historical bars for symbol={symbol} "
-                    f"(exchange={exchange}, primaryExchange={primary_exchange}); "
-                    f"live_error={exc}; delayed_error={delayed_exc}"
-                ) from delayed_exc
-
-        if bars:
-            return bars
-
-        self._logger.warning(
-            "Live historical bars returned empty symbol=%s exchange=%s primary_exchange=%s timeframe=%s duration=%s; retrying delayed mode",
-            symbol,
-            exchange,
-            primary_exchange,
-            timeframe,
-            duration,
-        )
-
-        try:
-            delayed_bars = await fetch(market_data_type=3)
-        except Exception as exc:
-            raise ValueError(
-                f"Unable to load delayed historical bars for symbol={symbol} "
-                f"(exchange={exchange}, primaryExchange={primary_exchange}): {exc}"
-            ) from exc
-
-        if delayed_bars:
-            return delayed_bars
-
-        raise ValueError(
-            f"Historical bar request returned no usable bars for symbol={symbol} "
-            f"(exchange={exchange}, primaryExchange={primary_exchange}) in live or delayed mode"
-        )
+                bars = await fetch(market_data_type=mode)
+            except HistoricalBarsBrokerError as exc:
+                failures.append(str(exc))
+                continue
+            except Exception:
+                # Exceptions may contain broker payloads or account information.
+                failures.append("Historical request failed; broker details withheld")
+                continue
+            if bars:
+                return bars
+            failures.append("Broker returned no historical bars")
+        raise ValueError("Unable to load historical bars: " + "; ".join(failures))
 
     async def place_order(
         self,
