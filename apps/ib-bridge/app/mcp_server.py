@@ -107,6 +107,18 @@ from app.services.products.capabilities import contract_capabilities
 from app.services import execution_guard, submission_journal
 
 settings = get_settings()
+
+
+def _mcp_security_signature(config):
+    return (config.auth_enabled, config.auth_agent_token, config.auth_execute_token,
+            config.mcp_http_issuer_url, config.mcp_http_resource_server_url,
+            config.mcp_http_localhost_auth_bypass, config.mcp_http_localhost_bypass_scope,
+            config.mcp_stdio_auth_bypass, config.mcp_http_host, config.mcp_http_port)
+
+
+# FastMCP and its verifier are constructed once at import. Reject later
+# configuration divergence instead of silently serving with mismatched auth.
+_MCP_INITIAL_SECURITY = _mcp_security_signature(settings)
 _active_trading_service: TradingService | None = None
 _active_trading_service_lock = asyncio.Lock()
 logger = logging.getLogger("uvicorn.app.mcp")
@@ -325,7 +337,14 @@ async def market_rule(market_rule_id: int) -> MarketRuleResponse:
         return await service.get_market_rule(market_rule_id)
 
 
+def _verify_mcp_security_settings(config) -> None:
+    if (_mcp_security_signature(config) != _MCP_INITIAL_SECURITY
+            or _mcp_security_signature(get_settings()) != _MCP_INITIAL_SECURITY):
+        raise ValueError("Application and initialized MCP security settings differ; restart with one configuration")
+
+
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
+    _verify_mcp_security_settings(get_settings())
     return mcp
 
 
@@ -372,7 +391,8 @@ class LocalhostMCPAuthBypassApp:
         await self._app(scope, receive, send)
 
 
-def build_secure_http_mcp_app():
+def build_secure_http_mcp_app(config=None):
+    _verify_mcp_security_settings(config or get_settings())
     app = mcp.streamable_http_app()
     app.state.mcp_session_manager = mcp.session_manager
     return LocalhostMCPAuthBypassApp(app)

@@ -298,6 +298,12 @@ clients consuming those fields from `/health` must migrate. If authentication
 is deliberately disabled, the details endpoint is also unauthenticated, so do
 not expose that configuration outside a trusted isolated environment.
 
+The HTTP app and its process-wide MCP server must use identical authentication
+and MCP transport settings. App startup rejects mismatched settings instead of
+silently using different credentials or bypass policies. Configure these values
+before importing the server and restart the process after changing them. The app
+copies and revalidates supplied settings, including production requirements.
+
 ## Single-Client Model
 
 The trading app should own the broker session.
