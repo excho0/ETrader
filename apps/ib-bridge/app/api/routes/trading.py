@@ -3,6 +3,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.deps import get_trading_service
+from app.services.products.capabilities import contract_capabilities
 from app.core.instrument_types import InstrumentType
 from app.core.security import (
     DIAGNOSTICS_SCOPE,
@@ -26,6 +27,7 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    ContractCapabilitiesResponse,
     GenericPortfolioResponse,
     GenericOpenOrdersResponse,
     MarketRuleResponse,
@@ -209,6 +211,11 @@ async def generic_portfolio(account: str | None = None, trading_service: Trading
 async def generic_open_orders(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
                               _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericOpenOrdersResponse:
     return await trading_service.get_generic_open_orders(account)
+
+
+@router.get("/contracts/capabilities", response_model=ContractCapabilitiesResponse)
+async def generic_contract_capabilities(_: object = Depends(require_http_scopes(READ_SCOPE))) -> ContractCapabilitiesResponse:
+    return contract_capabilities()
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)

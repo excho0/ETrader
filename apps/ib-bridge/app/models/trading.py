@@ -369,6 +369,27 @@ class GenericOpenOrdersResponse(BaseModel):
     notice: str = "Only open orders visible to this broker session are reported; other sessions may have additional orders."
 
 
+class ContractCapability(BaseModel):
+    sec_type: str
+    description: str
+    discovery: str = "conditional"
+    generic_quote: str = "conditional"
+    generic_history: str = "conditional"
+    portfolio_read: str = "conditional"
+    open_orders_read: str = "conditional"
+    explicit_combo_quote: str = "unsupported"
+    option_greeks: str = "unsupported"
+    guarded_paper_execution: str = "unsupported"
+    live_execution: str = "blocked"
+    notes: list[str] = Field(default_factory=list)
+
+
+class ContractCapabilitiesResponse(BaseModel):
+    products: list[ContractCapability]
+    notice: str = ("Conditional means a software path exists; broker availability, account entitlements, "
+                   "data completeness and execution permission are not established. Unlisted types are not guaranteed.")
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType

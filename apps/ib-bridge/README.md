@@ -266,6 +266,10 @@ therefore always reported incomplete. Multi-account sessions require an account.
 show account-scoped orders visible in the current broker session, including
 contract identity and explicit legs. Orders from other sessions may be absent;
 an order without a broker-reported account is rejected as ambiguous.
+`GET /api/v1/trading/contracts/capabilities` and MCP
+`trading_contract_capabilities` list implemented paths by security type.
+Conditional paths do not establish broker availability, permissions, complete
+data or readiness for execution. LIVE execution remains blocked.
 
 Examples:
 
