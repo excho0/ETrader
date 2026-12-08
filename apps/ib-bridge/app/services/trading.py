@@ -1198,7 +1198,7 @@ class TradingService:
                 raise TradingValidationError("P&L requires one unique non-combination position contract")
             contract = matches[0]
             await self._verify_risk_session(generation, accounts, "Broker session changed before contract P&L observation")
-            pnl, observed_at = await self._client.symbol_pnl_single(account=account, model_code=query.model_code,
+            pnl, observed_at = await self._client.observe_generic_pnl_single(account=account, model_code=query.model_code,
                                                                     con_id=query.con_id)
             await self._verify_risk_session(generation, accounts, "Broker session changed during contract P&L observation")
             if (pnl is None) != (observed_at is None):

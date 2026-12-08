@@ -16,7 +16,7 @@ def client_for(sec_type, *, observe=None):
     async def discover(query):
         return [ContractDetails(contract=Contract(conId=123, secType=sec_type, symbol='ABC', currency='USD'))]
     async def pnl(**kwargs): return observe
-    client.managed_accounts, client.discover_contracts, client.symbol_pnl_single = accounts, discover, pnl
+    client.managed_accounts, client.discover_contracts, client.observe_generic_pnl_single = accounts, discover, pnl
     client.is_connected = lambda: client.connected
     return client
 
@@ -68,11 +68,11 @@ async def test_generic_pnl_rejects_identity_or_session_mismatch(failure):
         async def pnl(**kwargs):
             client._session_generation += 1
             return None, None
-        client.symbol_pnl_single = pnl
+        client.observe_generic_pnl_single = pnl
     if failure == 'wrong_callback':
         async def pnl(**kwargs):
             return SimpleNamespace(account='DU123', modelCode='', conId=999), datetime.now(UTC)
-        client.symbol_pnl_single = pnl
+        client.observe_generic_pnl_single = pnl
     with pytest.raises(TradingValidationError):
         await service.get_generic_contract_pnl(query)
 

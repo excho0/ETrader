@@ -66,6 +66,7 @@ class IBGatewayClient:
         self._execution_snapshot_poisoned_generation: int | None = None
         self._execution_snapshot_last_request: float | None = None
         self._pnl_lock = asyncio.Lock()
+        self._generic_pnl_poisoned_generation: int | None = None
         self._account_summary_observer = None
         self._account_multi_observer = None
         self._market_rule_observer = None
@@ -455,6 +456,65 @@ class IBGatewayClient:
                 raise TradingConnectionError("Broker execution snapshot failed; reconnect before retrying") from None
             finally:
                 self._ib.errorEvent.disconnect(on_error)
+
+    async def observe_generic_pnl_single(self, *, account: str, model_code: str, con_id: int):
+        """Wait for a new callback and retire only a subscription created here."""
+        async with self._pnl_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            if self._generic_pnl_poisoned_generation == generation:
+                raise TradingValidationError("P&L observation requires reconnect")
+            key = (account, model_code, con_id)
+            existing = [p for p in self._ib.pnlSingle(account, conId=con_id)
+                        if p.account == account and p.modelCode == model_code and p.conId == con_id]
+            if len(existing) > 1:
+                raise TradingValidationError("Ambiguous P&L subscription")
+            changed = asyncio.Event()
+            target = None
+            observed = None
+            received = None
+            created = False
+            def on_update(value):
+                nonlocal observed, received
+                if value is target:
+                    observed = copy.copy(value)
+                    received = datetime.now(UTC)
+                    changed.set()
+            self._ib.pnlSingleEvent.connect(on_update)
+            try:
+                if existing:
+                    target = existing[0]
+                else:
+                    if len(self._ib.pnl()) + len(self._ib.pnlSingle()) >= self._settings.pnl_max_active_subscriptions:
+                        raise TradingValidationError("P&L subscription limit reached")
+                    created = True
+                    request_failed = False
+                    try:
+                        target = self._ib.reqPnLSingle(account, model_code, con_id)
+                    except Exception:
+                        request_failed = True
+                    if request_failed:
+                        raise TradingValidationError("P&L subscription request failed")
+                try:
+                    await asyncio.wait_for(changed.wait(), timeout=self._settings.ib_market_data_timeout_seconds)
+                except TimeoutError:
+                    pass
+                if not self.is_connected() or self._session_generation != generation:
+                    raise TradingValidationError("Broker session changed during P&L observation")
+                return observed, received
+            finally:
+                self._ib.pnlSingleEvent.disconnect(on_update)
+                if created and self.is_connected() and self._session_generation == generation:
+                    try:
+                        req_id = self._ib.wrapper.pnlSingleKey2ReqId.get(key)
+                        if req_id is not None:
+                            if target is not None and self._ib.wrapper.reqId2PnlSingle.get(req_id) is not target:
+                                raise RuntimeError("Subscription identity changed")
+                            self._ib.cancelPnLSingle(account, model_code, con_id)
+                    except Exception:
+                        self._generic_pnl_poisoned_generation = generation
+                    if self._generic_pnl_poisoned_generation == generation:
+                        raise TradingValidationError("P&L subscription cleanup failed; reconnect before retrying")
 
     async def _observe_pnl(self, *, account: str, model_code: str, con_id: int | None):
         async with self._pnl_lock:
