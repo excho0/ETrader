@@ -413,8 +413,10 @@ class QualifiedContractResponse(InstrumentTypeAwareModel):
 class PositionResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     account: str
+    con_id: int | None = Field(default=None, gt=0)
     symbol: str
     exchange: str
+    primary_exchange: str | None = None
     currency: str
     position: float
     average_cost: float
