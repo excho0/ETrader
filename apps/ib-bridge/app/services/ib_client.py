@@ -9,7 +9,7 @@ from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeu
 from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import ContractDiscoveryRequest, InstrumentContractSpec
+from app.models.trading import ComboQuoteRequest, ContractDiscoveryRequest, InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
 from app.services.products.quote_values import generic_quote_values
 
@@ -434,6 +434,34 @@ class IBGatewayClient:
             raise TradingValidationError("Broker session changed during contract quote")
         return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
 
+    async def combo_contract_quote(self, query: ComboQuoteRequest) -> tuple[Contract, Ticker, str, str | None]:
+        await self.ensure_connected()
+        generation = self._session_generation
+        # A BAG conId alone does not identify its legs. Preserve the explicit
+        # ordered leg definition instead of qualifying by a shared combo ID.
+        contract = Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
+                            exchange=query.exchange.upper(), comboLegs=[
+            ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action, exchange=leg.exchange.upper(),
+                     openClose=leg.open_close, shortSaleSlot=leg.short_sale_slot,
+                     designatedLocation=leg.designated_location, exemptCode=leg.exempt_code)
+            for leg in query.legs])
+        errors = []
+        ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True, require_sized_sides=True)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during combination quote")
+        errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
+        if not self.combo_ticker_has_value(ticker):
+            ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True, require_sized_sides=True)
+            if not self.is_connected() or self._session_generation != generation:
+                raise TradingValidationError("Broker session changed during combination quote")
+            errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
+        if self.combo_ticker_has_value(ticker):
+            return contract, ticker, self.ticker_data_mode(ticker), None
+        note = (f"IB market data error code {errors[-1][0]}" if errors
+                else "IB did not return a sized combination bid or ask before timeout")
+        return contract, ticker, "unavailable", note
+
+
     async def request_historical_bars(
         self,
         contract: Contract,
@@ -672,11 +700,14 @@ class IBGatewayClient:
     ) -> Trade:
         raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
-    async def request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False) -> Ticker:
+    async def request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False,
+                                  require_sized_sides: bool = False) -> Ticker:
         async with self._market_data_lock:
-            return await self._request_market_data(contract, market_data_type=market_data_type, signed_quotes=signed_quotes)
+            return await self._request_market_data(contract, market_data_type=market_data_type, signed_quotes=signed_quotes,
+                                                   require_sized_sides=require_sized_sides)
 
-    async def _request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False) -> Ticker:
+    async def _request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False,
+                                   require_sized_sides: bool = False) -> Ticker:
         await self.ensure_connected()
         symbol = getattr(contract, "symbol", None) or "?"
         exchange = getattr(contract, "exchange", None) or "?"
@@ -756,7 +787,8 @@ class IBGatewayClient:
         deadline = asyncio.get_running_loop().time() + self._settings.ib_market_data_timeout_seconds
         try:
             while True:
-                if ((any(generic_quote_values(ticker)[name] is not None for name in ("bid", "ask", "last", "close")) if signed_quotes else self.ticker_has_value(ticker)) and
+                if ((self.combo_ticker_has_value(ticker) if require_sized_sides else
+                     any(generic_quote_values(ticker)[name] is not None for name in ("bid", "ask", "last", "close")) if signed_quotes else self.ticker_has_value(ticker)) and
                     (market_data_type != 1 or (ticker._etrader_bid_received_at is not None
                                                and ticker._etrader_ask_received_at is not None))):
                     self._logger.info(
@@ -877,6 +909,14 @@ class IBGatewayClient:
             if isinstance(value, (int, float)) and math.isfinite(float(value)):
                 return True
         return False
+
+    @staticmethod
+    def combo_ticker_has_value(ticker: Ticker) -> bool:
+        return any(isinstance(price, (int, float)) and not isinstance(price, bool)
+                   and math.isfinite(float(price)) and abs(price) < 1e100
+                   and isinstance(size, (int, float)) and not isinstance(size, bool)
+                   and math.isfinite(float(size)) and 0 < size < 1e100
+                   for price, size in ((ticker.bid, ticker.bidSize), (ticker.ask, ticker.askSize)))
 
     @staticmethod
     def ticker_data_mode(ticker: Ticker) -> str:
