@@ -12,6 +12,13 @@ from app.services.products.forex import ForexProductAdapter
 from app.services.products.stocks import StockProductAdapter
 
 
+@pytest.fixture(autouse=True)
+def isolate_quote_boundary(monkeypatch):
+    from app.services import execution_guard
+    monkeypatch.setattr(execution_guard, 'assert_owned', lambda: None)
+    monkeypatch.setattr(execution_guard, 'mark_effect_possible', lambda: None)
+
+
 class FakeIB:
     def __init__(self):
         self.sent = []
@@ -44,7 +51,7 @@ async def test_market_quote_expiring_during_qualification_prevents_broker_side_e
         await broker.place_order(instrument_type=kind, symbol='AAPL', action='BUY', quantity=1, exchange='SMART',
                                  currency='USD', primary_exchange=None, order_type='MKT', limit_price=None,
                                  stop_price=None, time_in_force='DAY', expected_binding=(1, 'DU123'),
-                                 expected_con_id=10, market_quote_times=(now, now))
+                                 expected_con_id=10, broker_reference='test-ref', market_quote_times=(now, now))
     assert broker._ib.sent == []
 
 
