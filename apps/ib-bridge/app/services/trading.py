@@ -3751,17 +3751,14 @@ class TradingService:
                 if ApprovalMandateStore.get_or_none(ApprovalMandateStore.mandate_id == mandate.mandate_id):
                     raise TradingValidationError("Approval mandate ID already exists")
                 self._persist_approval_mandate(mandate)
+                self._insert_audit_event("approval_mandate_created", {
+                    **mandate.request_context,
+                    "mandate_id": mandate.mandate_id,
+                    "target_mode": mandate.target_mode,
+                    "max_order_notional": mandate.max_order_notional,
+                    "max_uses": mandate.max_uses,
+                })
             self._runtime.approval_mandates[mandate.mandate_id] = mandate
-        await self._write_audit_event(
-            "approval_mandate_created",
-            {
-                **mandate.request_context,
-                "mandate_id": mandate.mandate_id,
-                "target_mode": mandate.target_mode,
-                "max_order_notional": mandate.max_order_notional,
-                "max_uses": mandate.max_uses,
-            },
-        )
         return self._approval_mandate_response(mandate)
 
     async def get_approval_mandate(self, mandate_id: str) -> ApprovalMandateResponse:
@@ -3776,11 +3773,10 @@ class TradingService:
                 mandate.note = decision.note
                 mandate.approved_by = decision.actor
                 self._persist_approval_mandate(mandate)
+                self._insert_audit_event("approval_mandate_approved", {
+                    "mandate_id": mandate_id, "actor": decision.actor, "note": decision.note,
+                })
             self._runtime.approval_mandates[mandate_id] = mandate
-        await self._write_audit_event(
-            "approval_mandate_approved",
-            {"mandate_id": mandate_id, "actor": decision.actor, "note": decision.note},
-        )
         return self._approval_mandate_response(mandate)
 
     async def reject_mandate(self, mandate_id: str, decision: ApprovalDecisionRequest) -> ApprovalMandateResponse:
@@ -3792,11 +3788,10 @@ class TradingService:
                 mandate.note = decision.note
                 mandate.approved_by = decision.actor
                 self._persist_approval_mandate(mandate)
+                self._insert_audit_event("approval_mandate_rejected", {
+                    "mandate_id": mandate_id, "actor": decision.actor, "note": decision.note,
+                })
             self._runtime.approval_mandates[mandate_id] = mandate
-        await self._write_audit_event(
-            "approval_mandate_rejected",
-            {"mandate_id": mandate_id, "actor": decision.actor, "note": decision.note},
-        )
         return self._approval_mandate_response(mandate)
 
     async def revoke_mandate(self, mandate_id: str, decision: ApprovalDecisionRequest) -> ApprovalMandateResponse:
@@ -3809,11 +3804,10 @@ class TradingService:
                 mandate.note = decision.note
                 mandate.approved_by = decision.actor
                 self._persist_approval_mandate(mandate)
+                self._insert_audit_event("approval_mandate_revoked", {
+                    "mandate_id": mandate_id, "actor": decision.actor, "note": decision.note,
+                })
             self._runtime.approval_mandates[mandate_id] = mandate
-        await self._write_audit_event(
-            "approval_mandate_revoked",
-            {"mandate_id": mandate_id, "actor": decision.actor, "note": decision.note},
-        )
         return self._approval_mandate_response(mandate)
 
     async def cancel_order(self, order_id: str) -> OrderCancellationResponse:
@@ -4430,29 +4424,31 @@ class TradingService:
             },
         ).execute()
 
-    async def _write_audit_event(self, event_type: str, payload: dict[str, object]) -> None:
-        event_id = str(uuid4())
-        created_at = datetime.now(UTC)
+    def _insert_audit_event(self, event_type: str, payload: dict[str, object]) -> None:
+        """Synchronously insert into the caller's transaction, if one exists."""
         audit_fields = self._extract_audit_fields(event_type, payload)
+        AuditEventRecord.insert(
+            event_id=str(uuid4()),
+            event_type=event_type,
+            created_at=datetime.now(UTC),
+            actor=audit_fields["actor"],
+            requester=audit_fields["requester"],
+            request_source=audit_fields["request_source"],
+            agent_id=audit_fields["agent_id"],
+            run_id=audit_fields["run_id"],
+            strategy_id=audit_fields["strategy_id"],
+            symbol=audit_fields["symbol"],
+            order_id=audit_fields["order_id"],
+            client_request_id=audit_fields["client_request_id"],
+            approval_id=audit_fields["approval_id"],
+            status=audit_fields["status"],
+            policy_decision=audit_fields["policy_decision"],
+            payload_json=dump_json(payload),
+        ).execute()
+
+    async def _write_audit_event(self, event_type: str, payload: dict[str, object]) -> None:
         async with self._runtime.audit_lock:
-            AuditEventRecord.insert(
-                event_id=event_id,
-                event_type=event_type,
-                created_at=created_at,
-                actor=audit_fields["actor"],
-                requester=audit_fields["requester"],
-                request_source=audit_fields["request_source"],
-                agent_id=audit_fields["agent_id"],
-                run_id=audit_fields["run_id"],
-                strategy_id=audit_fields["strategy_id"],
-                symbol=audit_fields["symbol"],
-                order_id=audit_fields["order_id"],
-                client_request_id=audit_fields["client_request_id"],
-                approval_id=audit_fields["approval_id"],
-                status=audit_fields["status"],
-                policy_decision=audit_fields["policy_decision"],
-                payload_json=dump_json(payload),
-            ).execute()
+            self._insert_audit_event(event_type, payload)
 
     async def _consume_matching_approval_mandate(
         self,
@@ -4480,22 +4476,19 @@ class TradingService:
                     if candidate.uses_consumed >= candidate.max_uses:
                         candidate.status = "consumed"
                     self._persist_approval_mandate(candidate)
+                    self._insert_audit_event("approval_mandate_consumed", {
+                        **candidate.request_context,
+                        **self._audit_context_from_request(request),
+                        "mandate_id": candidate.mandate_id,
+                        "symbol": request.symbol,
+                        "client_request_id": request.client_request_id,
+                        "policy_decision": guardrails.policy_decision,
+                        "status": candidate.status,
+                    })
                     mandate = candidate
                     break
             if mandate is not None:
                 self._runtime.approval_mandates[mandate.mandate_id] = mandate
-                await self._write_audit_event(
-                    "approval_mandate_consumed",
-                    {
-                        **mandate.request_context,
-                        **self._audit_context_from_request(request),
-                        "mandate_id": mandate.mandate_id,
-                        "symbol": request.symbol,
-                        "client_request_id": request.client_request_id,
-                        "policy_decision": guardrails.policy_decision,
-                        "status": mandate.status,
-                    },
-                )
                 return mandate
         return None
 

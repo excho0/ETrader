@@ -5,11 +5,12 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from peewee import IntegrityError
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.db import ApprovalMandateStore, database, initialize_database
+from app.db import ApprovalMandateStore, AuditEventRecord, database, initialize_database
 from app.models.trading import ApprovalDecisionRequest, ApprovalMandateRequest, OrderPreviewRequest
 from app.services.trading import ApprovalMandate, TradingRuntime, TradingService
 
@@ -65,6 +66,7 @@ def test_independent_connections_cannot_exceed_approval_uses(db, maximum):
         results = list(pool.map(lambda _: worker(), range(8)))
     row = ApprovalMandateStore.get_by_id('m-1')
     assert sum(results) == maximum and row.status == 'consumed' and int(row.uses_consumed) == maximum
+    assert AuditEventRecord.select().where(AuditEventRecord.event_type == 'approval_mandate_consumed').count() == maximum
 
 
 async def test_stale_process_cannot_resurrect_revoked_or_consumed_mandate(db):
@@ -159,3 +161,52 @@ async def test_mandate_creation_rejects_session_change_during_final_account_read
     with pytest.raises(TradingValidationError, match='session changed'):
         await service.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, contract_ids=[123], target_mode='paper'))
     assert ApprovalMandateStore.select().count() == 0
+
+
+def fail_audit_in_database():
+    database.execute_sql("""CREATE TRIGGER fail_approval_audit BEFORE INSERT ON audit_event_record
+        BEGIN SELECT RAISE(ABORT, 'audit storage unavailable'); END""")
+
+
+@pytest.mark.parametrize(('operation', 'initial'), [
+    ('approve', 'pending'), ('reject', 'pending'), ('revoke', 'approved'), ('consume', 'approved'),
+])
+async def test_mandate_transition_rolls_back_if_audit_insert_fails(db, operation, initial):
+    TradingService._persist_approval_mandate(mandate(status=initial))
+    s = service()
+    s._load_persistent_state()
+    fail_audit_in_database()
+    with pytest.raises(IntegrityError, match='audit storage unavailable'):
+        if operation == 'consume':
+            await s._consume_matching_approval_mandate(request(), guards())
+        else:
+            await getattr(s, f'{operation}_mandate')('m-1', ApprovalDecisionRequest(actor='operator'))
+    row = ApprovalMandateStore.get_by_id('m-1')
+    assert row.status == initial and int(row.uses_consumed) == 0
+    assert s._runtime.approval_mandates['m-1'].status == initial
+    assert AuditEventRecord.select().count() == 0
+
+
+async def test_creation_rolls_back_if_audit_insert_fails(db):
+    s = service()
+    async def ensure(): pass
+    async def accounts(): return ['DU123']
+    async def risk(): return SimpleNamespace(account='DU123', base_currency='USD')
+    s._client = SimpleNamespace(connected_mode='paper', _session_generation=1,
+        ensure_connected=ensure, managed_accounts=accounts, is_connected=lambda: True)
+    s.get_account_risk_snapshot = risk
+    fail_audit_in_database()
+    with pytest.raises(IntegrityError, match='audit storage unavailable'):
+        await s.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, contract_ids=[123]))
+    assert ApprovalMandateStore.select().count() == 0
+    assert AuditEventRecord.select().count() == 0
+    assert not s._runtime.approval_mandates
+
+
+async def test_approval_and_audit_commit_together(db):
+    TradingService._persist_approval_mandate(mandate(status='pending'))
+    s = service()
+    result = await s.approve_mandate('m-1', ApprovalDecisionRequest(actor='operator', note='reviewed'))
+    assert result.status == 'approved' and ApprovalMandateStore.get_by_id('m-1').status == 'approved'
+    event = AuditEventRecord.get(AuditEventRecord.event_type == 'approval_mandate_approved')
+    assert event.approval_id == 'm-1' and event.actor == 'operator'
