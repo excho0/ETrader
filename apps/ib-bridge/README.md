@@ -396,15 +396,6 @@ use. The broker caps matches at 16; pacing applies to this connection only.
 explicit combination legs. Availability depends on the broker and entitlements;
 the returned data mode is unknown and the data does not approve execution.
 
-`GET /api/v1/trading/contracts/portfolio` and MCP `trading_generic_portfolio`
-preserve broker security types, contract IDs, derivative fields and combination
-legs for an account-scoped cached portfolio observation. An explicit account is
-required when multiple accounts are visible. Cache completeness and freshness
-are unverified, so reconciliation is always reported incomplete. The legacy
-positions endpoint rejects unsupported security types instead of treating them
-as stocks; use the generic view for inspection. This is not product-specific
-risk or execution support.
-
 Examples:
 
 - `GET /api/v1/`
