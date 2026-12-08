@@ -6,6 +6,7 @@ from ib_async import Contract, Forex, Order
 
 from app.models.trading import InstrumentContractSpec
 from app.services.products.base import ProductAdapter
+from app.services.products.qualification_session import capture_qualification_session, require_qualification_session
 
 
 class ForexProductAdapter(ProductAdapter):
@@ -37,8 +38,15 @@ class ForexProductAdapter(ProductAdapter):
         spec: InstrumentContractSpec,
     ) -> Contract:
         await client.ensure_connected()
+        broker, generation = capture_qualification_session(client)
         contract = self._build_contract(spec)
-        qualified = await client.ib.qualifyContractsAsync(contract)
+        require_qualification_session(client, broker, generation)
+        try:
+            qualified = await broker.qualifyContractsAsync(contract)
+        except Exception:
+            require_qualification_session(client, broker, generation)
+            raise
+        require_qualification_session(client, broker, generation)
         qualified_contracts = [item for item in qualified if item is not None]
         if not qualified_contracts:
             raise ValueError(
