@@ -50,10 +50,12 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
         if health is not None and health != "healthy":
             add("blocker", f"{name}_unhealthy", f"{name}: container health is not healthy.")
         network_mode = container.get("HostConfig", {}).get("NetworkMode")
-        if not network_mode:
+        if not isinstance(network_mode, str) or not network_mode.strip():
             add("blocker", f"{name}_network_unknown", f"{name}: container network mode is unavailable.")
         elif network_mode == "host":
             add("blocker", f"{name}_host_network", f"{name}: host networking bypasses Docker port isolation.")
+        elif network_mode.startswith("container:"):
+            add("blocker", f"{name}_shared_network", f"{name}: shared container networking requires separate namespace and port inspection.")
         mappings = container.get("NetworkSettings", {}).get("Ports")
         if mappings is None:
             add("blocker", f"{name}_ports_unknown", f"{name}: published port information is unavailable.")
@@ -98,7 +100,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
 
     return {"blocker_count": sum(item["severity"] == "blocker" for item in findings),
             "findings": findings,
-            "notice": "Configuration inspection only; it does not verify firewall rules, tokens, broker identity, order safety, or production readiness."}
+            "notice": "Configuration inspection only; it does not verify firewall rules, access from container networks, tokens, broker identity, order safety, or production readiness."}
 
 
 def _inspect(name: str) -> dict[str, Any]:
