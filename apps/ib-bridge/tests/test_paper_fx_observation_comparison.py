@@ -38,6 +38,8 @@ class Gateway:
         self.account_calls += 1
         if self.scenario == 'account_change' and self.account_calls >= 6:
             return ['DUOTHER']
+        if self.scenario == 'client_replaced' and self.account_calls >= 6:
+            self.ib = IB()
         return ['DUSECRET']
 
     async def observe_account_multi(self, *, account, ledger_only):
@@ -69,8 +71,9 @@ async def test_probe_compares_redacted_values_in_same_disposable_session(scenari
     assert client.cancelled == [121, 122] and not client.connected and not client.ib.wrapper.accountValues
 
 
-async def test_account_change_after_both_requests_refuses_to_report_comparison():
-    client = Gateway(settings(), scenario='account_change')
+@pytest.mark.parametrize('scenario', ['account_change', 'client_replaced'])
+async def test_account_change_after_both_requests_refuses_to_report_comparison(scenario):
+    client = Gateway(settings(), scenario=scenario)
     with pytest.raises(TradingValidationError, match='session changed'):
         await compare_paper_account_multi_modes(settings(), explicit_client_id='47991', client_factory=lambda _: client)
     assert client.cancelled == [121, 122] and not client.connected
