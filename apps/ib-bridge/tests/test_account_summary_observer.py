@@ -112,3 +112,99 @@ async def test_reused_request_id_after_reconnect_is_forwarded_to_regular_cache()
     fake.bridge._session_generation += 1
     fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'new-session', 'USD')
     assert fake.ib.wrapper.acctSummary[('DUSECRET', 'NetLiquidation', 'USD')].value == 'new-session'
+
+
+async def test_foreign_request_id_is_never_overwritten_or_cancelled():
+    fake = FakeBroker()
+    foreign_future = asyncio.get_running_loop().create_future()
+    fake.ib.wrapper._futures[101] = foreign_future
+    foreign_rows = ['foreign']
+    fake.ib.wrapper._results[101] = foreign_rows
+    with pytest.raises(TradingConnectionError, match='identity'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert fake.ib.wrapper._futures[101] is foreign_future
+    assert fake.ib.wrapper._results[101] is foreign_rows
+    assert not fake.cancelled and not foreign_future.done()
+    fake.ib.wrapper._futures.pop(101)
+    fake.ib.wrapper._results.pop(101)
+    foreign_future.cancel()
+
+
+async def test_rows_after_end_are_not_included_even_during_account_revalidation():
+    fake = FakeBroker()
+    calls = 0
+    async def managed():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'late-private', 'USD')
+        return list(fake.accounts)
+    fake.bridge.managed_accounts = managed
+    rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert [row.value for row in rows] == ['private']
+
+
+async def test_cancelled_request_retires_its_own_future():
+    fake = FakeBroker('timeout')
+    task = asyncio.create_task(fake.bridge.observe_account_summary(account='DUSECRET'))
+    await asyncio.sleep(0)
+    assert 101 in fake.ib.wrapper._futures
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert 101 not in fake.ib.wrapper._futures and 101 not in fake.ib.wrapper._results
+
+
+async def test_replaced_callback_hook_fails_closed():
+    fake = FakeBroker()
+    observer = fake.bridge._account_summary_observer
+    if observer is None:
+        from app.services.account_summary_observer import AccountSummaryObserver
+        observer = AccountSummaryObserver(fake.bridge)
+        fake.bridge._account_summary_observer = observer
+    fake.ib.wrapper.accountSummaryEnd = lambda *_: None
+    with pytest.raises(TradingConnectionError, match='callbacks changed'):
+        await observer.observe('DUSECRET')
+    assert not fake.cancelled
+
+
+async def test_completion_never_finishes_a_replaced_foreign_future():
+    fake = FakeBroker()
+    foreign_future = asyncio.get_running_loop().create_future()
+    def request(req_id, group, tags):
+        fake.ib.wrapper._futures[req_id] = foreign_future
+        fake.ib.wrapper.accountSummaryEnd(req_id)
+    fake.ib.client.reqAccountSummary = request
+    with pytest.raises(TradingConnectionError):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert fake.ib.wrapper._futures[101] is foreign_future and not foreign_future.done()
+    with pytest.raises(TradingConnectionError, match='reconnect'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+    fake.ib.wrapper._futures.pop(101)
+    fake.ib.wrapper._results.pop(101, None)
+    foreign_future.cancel()
+
+
+async def test_late_owned_end_cannot_complete_a_new_foreign_future():
+    fake = FakeBroker()
+    await fake.bridge.observe_account_summary(account='DUSECRET')
+    foreign_future = asyncio.get_running_loop().create_future()
+    fake.ib.wrapper._futures[101] = foreign_future
+    fake.ib.wrapper.accountSummaryEnd(101)
+    assert not foreign_future.done() and fake.ib.wrapper._futures[101] is foreign_future
+    fake.ib.wrapper._futures.pop(101)
+    foreign_future.cancel()
+
+
+async def test_error_during_account_revalidation_invalidates_observation():
+    fake = FakeBroker()
+    calls = 0
+    async def managed():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            fake.ib.errorEvent.emit(101, 999, 'private error', None)
+        return list(fake.accounts)
+    fake.bridge.managed_accounts = managed
+    with pytest.raises(TradingConnectionError):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
