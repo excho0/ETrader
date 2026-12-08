@@ -21,8 +21,8 @@ async def test_policy_distinguishes_configuration_from_current_binding_and_live_
     assert result.daily_exposure_accounting_available is False
     assert "not cumulative daily exposure" in result.daily_exposure_notice
     assert result.paper_order_submission_configured and result.live_order_submission_configured
-    assert result.paper_order_submission_enabled and not result.live_order_submission_enabled
-    assert 'not per-order approval' in result.submission_status_notice
+    assert not result.paper_order_submission_enabled and not result.live_order_submission_enabled
+    assert 'account-value and FX verification' in result.submission_status_notice
     client._ib = SimpleNamespace(isConnected=lambda: False, managedAccounts=lambda: ['DU_TEST'])
     assert not (await service.get_policy_profile()).paper_order_submission_enabled
     client._ib = SimpleNamespace(isConnected=lambda: True, managedAccounts=lambda: ['DU_OTHER'])

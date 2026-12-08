@@ -119,3 +119,10 @@ async def test_close_rejects_requalified_contract_or_account_before_quote():
         await service._close_symbol_position_locked(request, expected_contract_id=123, expected_account='DU999')
     with pytest.raises(TradingValidationError, match='contract differs'):
         await service._close_symbol_position_locked(request, expected_contract_id=123, expected_account='DU123')
+
+
+@pytest.fixture(autouse=True)
+def isolate_other_controls_from_temporary_account_gate(monkeypatch):
+    """Exercise existing controls independently; the real gate has dedicated tests."""
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)

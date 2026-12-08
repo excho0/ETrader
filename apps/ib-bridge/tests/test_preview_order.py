@@ -1047,3 +1047,10 @@ async def test_cross_currency_order_never_reaches_submission_with_cached_rate():
                                                        order_type='LMT', limit_price=100, client_request_id='fx-risk'))
     from app.db import SubmissionIntent
     assert sent == [] and SubmissionIntent.select().count() == 0
+
+
+@pytest.fixture(autouse=True)
+def isolate_other_controls_from_temporary_account_gate(monkeypatch):
+    """Exercise existing controls independently; the real gate has dedicated tests."""
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)

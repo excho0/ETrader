@@ -149,6 +149,7 @@ from app.models.trading import (
 )
 from app.services.news.registry import get_news_adapter
 from app.services import execution_guard, submission_journal
+from app.services.risk import account_value_execution_gate
 from app.services.paper_ack import PaperAcknowledgements
 from app.services.products.registry import list_supported_instrument_types
 if TYPE_CHECKING:
@@ -1314,16 +1315,9 @@ class TradingService:
         return cast(NewsArticleResponse, await self._cached_read(cache_key, 300.0, factory))
 
     def _paper_submission_binding_ready(self) -> bool:
-        # Inspect the existing local binding without connecting or sending orders.
-        # Per-order risk, approvals and broker acceptance remain separate checks.
-        binding = getattr(self._client, "_paper_order_binding", None)
-        if not callable(binding):
-            return False
-        try:
-            binding()
-        except Exception:
-            return False
-        return True
+        # No account-wide freshness and FX-completeness proof exists yet.
+        # Configuration and a broker binding alone cannot enable submission.
+        return False
 
     async def get_policy_profile(self) -> PolicyProfileResponse:
         profile = self._policy_profile()
@@ -3327,6 +3321,11 @@ class TradingService:
         if self._settings.ib_read_only:
             blockers.append("Broker connection is configured read-only; side-effecting order submission is blocked")
 
+        try:
+            account_value_execution_gate.require_verified_account_values()
+        except TradingValidationError as exc:
+            blockers.append(exc.message)
+
         from app.services.risk.account_observation_deadline import require_recent_account_observation
         if account_risk.summary_source != "request_scoped":
             blockers.append("Request-scoped account observation is required for submission")
@@ -3597,6 +3596,7 @@ class TradingService:
             raise TradingValidationError("OCA submission requires an explicit paper target until broker session and account verification is implemented; use the broker UI to manage live positions")
         from app.services.oca_safety import require_verified_oca_controls
         require_verified_oca_controls()
+        account_value_execution_gate.require_verified_account_values()
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
         self._assert_live_order_submission_allowed()
@@ -3739,6 +3739,9 @@ class TradingService:
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
         self._assert_live_order_submission_allowed()
+        # Independent defense at the order boundary, before approval or journal
+        # writes, even if an upstream guardrail implementation is bypassed.
+        account_value_execution_gate.require_verified_account_values()
 
         async with self._runtime.idempotency_lock:
             if request.client_request_id and request.client_request_id in self._runtime.pending_request_ids:
