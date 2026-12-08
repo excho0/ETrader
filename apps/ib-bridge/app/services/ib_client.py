@@ -874,6 +874,7 @@ class IBGatewayClient:
         if (not self._settings.enable_paper_margin_preview or self._settings.ib_target_mode != "paper"
                 or not self._settings.ib_read_only or self._settings.allow_paper_orders or self._settings.allow_live_orders
                 or self._connected_mode != "paper" or not self.is_connected()
+                or type(self._session_generation) is not int or self._session_generation <= 0
                 or not isinstance(configured, str) or not configured.startswith("DU") or configured != account):
             raise TradingValidationError("Paper margin preview requires opt-in, disabled order submission, a read-only Paper session and configured DU account")
         if list(self._ib.managedAccounts()) != [account]:
@@ -890,16 +891,20 @@ class IBGatewayClient:
         query = PaperMarginPreviewRequest.model_validate(query.model_dump(mode="python"))
         async with self._paper_whatif_lock:
             await self.ensure_connected()
+            broker = self._ib
             binding = self._paper_whatif_binding(query.account)
+            if self._ib is not broker:
+                raise TradingValidationError("Broker session changed during Paper preview preparation")
             generation = binding[0]
             if self._paper_whatif_poisoned_generation == generation:
                 raise TradingConnectionError("Paper margin preview requires a broker reconnect before retrying")
             if query.quantity > self._settings.max_order_quantity or abs(query.limit_price) >= 1e100:
                 raise TradingValidationError("Paper preview quantity or price is outside configured bounds")
             details = await self.discover_contracts(ContractDiscoveryRequest(con_id=query.con_id, exchange=query.exchange))
-            if self._paper_whatif_binding(query.account) != binding:
+            if self._ib is not broker or self._paper_whatif_binding(query.account) != binding or self._ib is not broker:
                 raise TradingValidationError("Broker session changed during Paper preview preparation")
-            matches = [item for item in details if item.contract is not None and item.contract.conId == query.con_id]
+            matches = [item for item in details if item.contract is not None
+                       and type(item.contract.conId) is int and item.contract.conId == query.con_id]
             if len(matches) != 1:
                 raise TradingValidationError("Contract ID did not resolve to exactly one broker contract")
             detail = matches[0]
@@ -919,28 +924,29 @@ class IBGatewayClient:
                 raise TradingValidationError("Paper margin previews are rate limited; retry later")
             order = Order(action=query.action, totalQuantity=query.quantity, orderType="LMT", lmtPrice=query.limit_price,
                           account=query.account, whatIf=True, transmit=True, tif="DAY")
-            req_id = self._ib.client.getReqId()
-            future = self._ib.wrapper.startReq(req_id, contract)
+            req_id = broker.client.getReqId()
+            future = broker.wrapper.startReq(req_id, contract)
             errors: list[int] = []
             def on_error(event_req_id, code, _message, _contract):
                 if event_req_id == req_id:
                     errors.append(code)
-            self._ib.errorEvent.connect(on_error)
+            broker.errorEvent.connect(on_error)
             try:
-                if (self._paper_whatif_binding(query.account) != binding or order.whatIf is not True
+                if (self._ib is not broker or self._paper_whatif_binding(query.account) != binding
+                        or self._ib is not broker or order.whatIf is not True
                         or order.transmit is not True or order.account != binding[1] or order.orderType != "LMT"
                         or order.action != query.action or order.totalQuantity != query.quantity
                         or order.lmtPrice != query.limit_price or order.tif != "DAY"
-                        or contract.conId != query.con_id or contract.exchange != venue):
+                        or type(contract.conId) is not int or contract.conId != query.con_id or contract.exchange != venue):
                     raise TradingValidationError("Paper preview binding, contract or what-if order changed")
                 self._paper_whatif_last_request = now
                 # This call mirrors ib_async's whatIfOrderAsync implementation;
                 # whatIf=True is mandatory on the actual object sent to IBKR.
-                self._ib.client.placeOrder(req_id, contract, order)
+                broker.client.placeOrder(req_id, contract, order)
                 state = await asyncio.wait_for(future, timeout=self._settings.ib_request_timeout_seconds)
                 if errors or not isinstance(state, OrderState):
                     raise TradingConnectionError("Broker did not return a valid Paper margin preview")
-                if self._paper_whatif_binding(query.account) != binding:
+                if self._ib is not broker or self._paper_whatif_binding(query.account) != binding or self._ib is not broker:
                     raise TradingValidationError("Broker session changed during Paper margin preview")
                 return contract, copy.deepcopy(state)
             except (asyncio.CancelledError, asyncio.TimeoutError, TradingConnectionError, TradingValidationError):
@@ -952,7 +958,7 @@ class IBGatewayClient:
                 self._paper_whatif_poisoned_generation = generation
                 raise TradingConnectionError("Paper margin preview failed; reconnect before retrying") from None
             finally:
-                self._ib.errorEvent.disconnect(on_error)
+                broker.errorEvent.disconnect(on_error)
 
     async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
         await self.ensure_connected()
