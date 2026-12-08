@@ -1565,14 +1565,20 @@ class OcaPairRiskPreviewResponse(BaseModel):
     quantity_per_leg: float
     both_legs_and_observed_sells_position: float
     potential_short_quantity: float
+    combined_estimated_notional_base: float | None = None
+    estimate_base_currency: str | None = None
+    pair_approval_may_be_required: bool | None = None
+    partial_pair_policy_blockers: list[str] = Field(default_factory=list)
     take_profit_guardrails: ExecutionGuardrailsResponse
     stop_loss_guardrails: ExecutionGuardrailsResponse
     observed_at: datetime
-    pair_approval_verified: bool = False
-    authorizes_execution: bool = False
+    pair_approval_verified: Literal[False] = False
+    authorizes_execution: Literal[False] = False
     notice: str = ("Independent full fills of both OCA legs and observed pending sells are a scenario, "
                    "not a bound on execution, broker visibility, price or future position. Observations are not atomic. Per-leg guardrails "
-                   "do not evaluate combined pair limits or approve either leg. OCA submission remains blocked.")
+                   "and combined estimates do not establish full pair limits or approval. Aggregate notional "
+                   "is twice the larger observed leg estimate, not a price bound or cumulative daily exposure. "
+                   "OCA submission remains blocked.")
 
 
 class PositionActionPlanResponse(BaseModel):

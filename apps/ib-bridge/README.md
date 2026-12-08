@@ -133,9 +133,13 @@ distributed risk decisions atomic or make partial multi-leg submissions recovera
 `POST /api/v1/trading/positions/exit/oca/preview` and the MCP tool
 `trading_preview_position_exit_oca` require preview scope and return individual
 leg guardrails plus a hypothetical position if both legs and observed pending
-sells fill. The observations are non-atomic and may omit broker activity;
-the scenario is not an execution-price bound, pair approval or permission to
-submit. New OCA exits are blocked pending pair-aware risk, approval and recovery controls.
+sells fill. It compares twice the larger observed leg notional estimate with the
+configured per-trade and approval thresholds and counts both new orders. These
+partial checks are deliberately conservative comparisons, not a price bound,
+a complete pair-risk assessment, cumulative daily exposure or pair approval.
+Observations are non-atomic and may omit broker activity; the preview never
+authorizes submission. New OCA exits are blocked pending pair-aware risk,
+approval and recovery controls.
 Use TWS or Gateway to inspect and manage existing broker orders; completed
 idempotent responses can still be replayed without submitting new orders.
 Order replacement is blocked in all modes until modification acknowledgement and
