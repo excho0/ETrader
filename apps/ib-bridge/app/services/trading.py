@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -126,6 +126,7 @@ from app.models.trading import (
     CancelPnLSubscriptionRequest,
     CancelPnLSubscriptionResponse,
     PositionExitOcaRequest,
+    OcaPairRiskPreviewResponse,
     PositionSnapshotResponse,
     PositionActionPlanResponse,
     PositionResponse,
@@ -3402,6 +3403,65 @@ class TradingService:
                 normalized, con_id = await self._normalize_reduce_position_request(request)
                 return await self._submit_order_locked(normalized, _binding=binding, _expected_con_id=con_id,
                                                        _journal_operation="reduce", _journal_request=request)
+
+    async def preview_position_exit_oca(self, request: PositionExitOcaRequest) -> OcaPairRiskPreviewResponse:
+        """Observe each leg and a both-fill scenario; never authorize submission."""
+        if request.take_profit_price <= request.stop_loss_price:
+            raise TradingValidationError("Long OCA exit requires take_profit_price above stop_loss_price")
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
+                raise TradingValidationError("OCA preview requires exactly one managed account")
+            generation = self._client._session_generation
+            await self._verify_risk_session(generation, accounts, "Broker session changed during OCA preview")
+        exposure = await self.get_symbol_exposure(instrument_type=request.instrument_type, symbol=request.symbol,
+            exchange=request.exchange, currency=request.currency, primary_exchange=request.primary_exchange)
+        if not exposure.con_id:
+            raise TradingValidationError("OCA preview requires a qualified contract ID")
+        position, open_sells = exposure.current_position, exposure.open_sell_quantity
+        if not math.isfinite(position) or not math.isfinite(open_sells) or open_sells < 0:
+            raise TradingValidationError("OCA preview position or pending sell quantity is invalid")
+        if position <= 0:
+            raise TradingValidationError("OCA exit preview requires an existing long position")
+        common = dict(instrument_type=request.instrument_type, symbol=request.symbol, action="SELL",
+            quantity=request.quantity, position_intent="reduce", exchange=request.exchange,
+            currency=request.currency, primary_exchange=request.primary_exchange, time_in_force=request.time_in_force,
+            requester=request.requester, request_source=request.request_source, agent_id=request.agent_id,
+            run_id=request.run_id, strategy_id=request.strategy_id)
+        take_profit = await self.get_execution_guardrails(
+            OrderPreviewRequest(**common, order_type="LMT", limit_price=request.take_profit_price),
+            expected_account=accounts[0])
+        stop_loss = await self.get_execution_guardrails(
+            OrderPreviewRequest(**common, order_type="STP", stop_price=request.stop_loss_price),
+            expected_account=accounts[0])
+        final_exposure = await self.get_symbol_exposure(instrument_type=request.instrument_type, symbol=request.symbol,
+            exchange=request.exchange, currency=request.currency, primary_exchange=request.primary_exchange)
+        async with self._request_lock:
+            await self._verify_risk_session(generation, accounts, "Broker session changed during OCA preview")
+        fields = ("con_id", "current_position", "open_sell_quantity", "open_buy_quantity", "open_order_count")
+        if any(getattr(exposure, field) != getattr(final_exposure, field) for field in fields):
+            raise TradingValidationError("OCA preview exposure changed during observation")
+        if any(leg.account != accounts[0] or leg.con_id != exposure.con_id or leg.action != "SELL"
+               or leg.quantity != request.quantity or leg.order_type != expected_type
+               for leg, expected_type in ((take_profit, "LMT"), (stop_loss, "STP"))):
+            raise TradingValidationError("OCA preview legs do not match the selected account, contract or order")
+        # Decimal.from_float preserves the exact represented input for this
+        # hypothetical; it does not make the broker observations complete.
+        with localcontext() as context:
+            context.prec = 1600
+            both = (Decimal.from_float(position) - Decimal.from_float(open_sells)
+                    - Decimal.from_float(request.quantity) * 2)
+        try:
+            projected = float(both)
+            short = float(max(Decimal(0), -both))
+        except (OverflowError, ValueError) as exc:
+            raise TradingValidationError("OCA preview scenario exceeds supported range") from exc
+        if not math.isfinite(projected) or not math.isfinite(short):
+            raise TradingValidationError("OCA preview scenario exceeds supported range")
+        return OcaPairRiskPreviewResponse(account=accounts[0], con_id=exposure.con_id,
+            observed_position=position, observed_open_sell_quantity=open_sells, quantity_per_leg=request.quantity,
+            both_legs_and_observed_sells_position=projected, potential_short_quantity=short,
+            take_profit_guardrails=take_profit, stop_loss_guardrails=stop_loss, observed_at=datetime.now(UTC))
 
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:

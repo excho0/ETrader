@@ -79,6 +79,7 @@ from app.models.trading import (
     PolicyProfileResponse,
     PortfolioRiskSnapshotResponse,
     PositionExitOcaRequest,
+    OcaPairRiskPreviewResponse,
     PositionActionPlanResponse,
     PositionSnapshotResponse,
     PositionResponse,
@@ -776,6 +777,15 @@ async def submit_reduce_position(
     _: object = Depends(require_http_scopes(EXECUTE_SCOPE)),
 ) -> OrderSubmissionResponse:
     return await trading_service.submit_reduce_position(request)
+
+
+@router.post("/positions/exit/oca/preview", response_model=OcaPairRiskPreviewResponse)
+async def preview_position_exit_oca(
+    request: PositionExitOcaRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
+) -> OcaPairRiskPreviewResponse:
+    return await trading_service.preview_position_exit_oca(request)
 
 
 @router.post("/positions/exit/oca", response_model=OrderSubmissionResponse)
