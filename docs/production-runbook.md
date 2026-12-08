@@ -37,7 +37,13 @@ verified. Configuration flags in isolation are not a live-readiness test.
    reconnection and restart recovery. Reconcile local state with the broker.
 2. Confirm market data permissions and whether quotes are live or delayed. Verify
    portfolio values, currency conversion, position sizing and every configured
-   limit against the broker using representative multi-currency cases.
+   limit against the broker using representative multi-currency cases. IBKR's
+   [account summary definition](https://www.interactivebrokers.com/docs/tws-api/doc/accounts/summary)
+   describes `GrossPositionValue` in terms of stock and equity-option positions;
+   it is not a complete FX exposure measure. Nonzero observed FX positions block
+   the order risk guard. FX cash balances and broker position completeness still
+   require independent valuation and reconciliation, even when no FX position is
+   observed.
 3. Review daily exposure, concurrent submissions, order modifications and all
    bypass paths. Test failure cases, missing data and restart recovery. Establish
    monitoring and alerting for disconnects, errors, orders, fills and risk blocks.

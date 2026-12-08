@@ -50,7 +50,7 @@ async def test_invalid_quantity_in_other_contract_fails_closed():
 
 
 @pytest.mark.parametrize(('sec_type', 'multiplier', 'quantity', 'expected'), [
-    ('STK', '', 2, 0), ('CASH', '1', 2, 0), ('FUT', '50', 2, 1),
+    ('STK', '', 2, 0), ('CASH', '1', 2, 1), ('CASH', '', -2, 1), ('CASH', '', 0, 0), ('FUT', '50', 2, 1),
     ('OPT', '100', -1, 1), ('', '', 2, 1), ('STK', '100', 2, 1), ('FUT', '50', 0, 0),
 ])
 async def test_unmodeled_positions_are_reported(sec_type, multiplier, quantity, expected):
@@ -125,3 +125,11 @@ async def test_pending_order_price_requires_supported_type_and_fields(order_type
             assert result.highest_known_open_order_price == 100
         if priced and order_type == 'STP LMT':
             assert result.highest_known_open_order_price == 110
+
+
+@pytest.mark.parametrize('contract_id', [123, 999])
+async def test_existing_fx_position_is_unmodeled_for_same_or_other_contract(contract_id):
+    fx = Position(account='DU123', contract=Contract(conId=contract_id, secType='CASH', multiplier='1'),
+                  position=20, avgCost=1)
+    result = await exposure_for(positions=[fx])
+    assert result.unmodeled_position_count == 1
