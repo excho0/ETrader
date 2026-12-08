@@ -1184,9 +1184,8 @@ async def multi_timeframe_bars(
     name="trading_level_map",
     title="Level Map",
     description=(
-        "Return factual market structure levels derived from raw bars, such as session high/low, "
-        "prior close, rolling highs/lows, and intraday VWAP. The tool stays descriptive and does "
-        "not classify patterns."
+        "Summarize returned historical bar ranges and prior bars. Session coverage, current "
+        "prices and session VWAP are not verified; the tool does not classify patterns."
     ),
     annotations=READ_ONLY,
     structured_output=True,

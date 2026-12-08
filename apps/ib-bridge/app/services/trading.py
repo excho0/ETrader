@@ -2227,12 +2227,13 @@ class TradingService:
 
             intraday_bars = intraday.bars
             daily_bars = daily.bars
-            current_bar = intraday_bars[-1] if intraday_bars else None
-            prior_daily_bar = daily_bars[-2] if len(daily_bars) >= 2 else None
-            latest_daily_bar = daily_bars[-1] if daily_bars else None
+            intraday_ordered = self._historical_bars_ordered(intraday_bars)
+            daily_ordered = self._historical_bars_ordered(daily_bars)
+            current_bar = intraday_bars[-1] if intraday_bars and intraday_ordered else None
+            prior_daily_bar = daily_bars[-2] if len(daily_bars) >= 2 and daily_ordered else None
             rolling_window = daily_bars[-5:] if daily_bars else []
-
-            intraday_vwap = self._volume_weighted_average_price(intraday_bars)
+            range_average = (self._volume_weighted_average_price(intraday_bars)
+                             if what_to_show.upper() == 'TRADES' else None)
 
             return LevelMapResponse(
                 instrument_type=spec.instrument_type,
@@ -2246,17 +2247,17 @@ class TradingService:
                 daily_duration=daily_duration,
                 what_to_show=what_to_show,
                 use_rth=use_rth,
-                current_price=current_bar.close if current_bar else (latest_daily_bar.close if latest_daily_bar else None),
-                current_time=current_bar.time if current_bar else None,
-                session_open=intraday_bars[0].open if intraday_bars else None,
-                session_high=max((bar.high for bar in intraday_bars), default=None),
-                session_low=min((bar.low for bar in intraday_bars), default=None),
-                prior_close=prior_daily_bar.close if prior_daily_bar else None,
-                prior_day_high=prior_daily_bar.high if prior_daily_bar else None,
-                prior_day_low=prior_daily_bar.low if prior_daily_bar else None,
-                rolling_5d_high=max((bar.high for bar in rolling_window), default=None),
-                rolling_5d_low=min((bar.low for bar in rolling_window), default=None),
-                intraday_vwap=intraday_vwap,
+                range_first_open=intraday_bars[0].open if intraday_bars and intraday_ordered else None,
+                range_high=max((bar.high for bar in intraday_bars), default=None),
+                range_low=min((bar.low for bar in intraday_bars), default=None),
+                last_historical_bar_close=current_bar.close if current_bar else None,
+                last_historical_bar_time=current_bar.time if current_bar else None,
+                previous_daily_bar_close=prior_daily_bar.close if prior_daily_bar else None,
+                previous_daily_bar_high=prior_daily_bar.high if prior_daily_bar else None,
+                previous_daily_bar_low=prior_daily_bar.low if prior_daily_bar else None,
+                last_five_daily_bars_high=max((bar.high for bar in rolling_window), default=None) if daily_ordered else None,
+                last_five_daily_bars_low=min((bar.low for bar in rolling_window), default=None) if daily_ordered else None,
+                range_volume_weighted_average=range_average,
                 intraday_bar_count=len(intraday_bars),
                 daily_bar_count=len(daily_bars),
             )
@@ -4441,20 +4442,38 @@ class TradingService:
     @classmethod
     def _normalize_historical_bar(cls, bar: object) -> HistoricalBarResponse:
         raw_time = getattr(bar, "date", None) or getattr(bar, "time", None)
+        if raw_time is None or not str(raw_time).strip():
+            raise TradingValidationError("Broker historical bar lacks a timestamp")
         if isinstance(raw_time, datetime):
             time_value = raw_time.isoformat()
         else:
             time_value = str(raw_time)
+        values = [getattr(bar, 'open', getattr(bar, 'open_', None)), getattr(bar, 'high', None),
+                  getattr(bar, 'low', None), getattr(bar, 'close', None)]
+        if any(isinstance(value, bool) or cls._normalize_optional_float(value) is None for value in values):
+            raise TradingValidationError("Broker historical bar has invalid or missing OHLC values")
+        opening, high, low, close = (float(value) for value in values)
+        if high < max(opening, close, low) or low > min(opening, close, high):
+            raise TradingValidationError("Broker historical bar has inconsistent OHLC values")
+        volume = cls._normalize_optional_float(getattr(bar, "volume", None))
+        count = getattr(bar, "barCount", getattr(bar, "count", None))
         return HistoricalBarResponse(
             time=time_value,
-            open=float(getattr(bar, "open", getattr(bar, "open_", 0.0))),
-            high=float(getattr(bar, "high", 0.0)),
-            low=float(getattr(bar, "low", 0.0)),
-            close=float(getattr(bar, "close", 0.0)),
-            volume=cls._normalize_optional_float(getattr(bar, "volume", None)),
+            open=opening, high=high, low=low, close=close,
+            volume=volume if volume is not None and volume >= 0 else None,
             average=cls._normalize_optional_float(getattr(bar, "average", getattr(bar, "wap", None))),
-            bar_count=cast(int | None, getattr(bar, "barCount", getattr(bar, "count", None))),
+            bar_count=count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None,
         )
+
+    @staticmethod
+    def _historical_bars_ordered(bars: list[HistoricalBarResponse]) -> bool:
+        if not bars:
+            return False
+        try:
+            timestamps = [datetime.fromisoformat(bar.time) for bar in bars]
+            return all(a < b for a, b in zip(timestamps, timestamps[1:]))
+        except (ValueError, TypeError):
+            return False
 
     @staticmethod
     def _volume_weighted_average_price(bars: list[HistoricalBarResponse]) -> float | None:
@@ -4462,14 +4481,18 @@ class TradingService:
         total_volume = 0.0
         for bar in bars:
             volume = bar.volume
-            if volume is None or volume <= 0:
+            if volume is None or not math.isfinite(volume) or volume < 0:
+                return None
+            if volume == 0:
                 continue
-            typical_price = (bar.high + bar.low + bar.close) / 3
-            weighted_total += typical_price * volume
+            if bar.average is None or not math.isfinite(bar.average):
+                return None
+            weighted_total += bar.average * volume
             total_volume += volume
-        if total_volume <= 0:
+        if total_volume <= 0 or not math.isfinite(weighted_total) or not math.isfinite(total_volume):
             return None
-        return weighted_total / total_volume
+        result = weighted_total / total_volume
+        return result if math.isfinite(result) else None
 
     @staticmethod
     def _mid_price(bid: float | None, ask: float | None) -> float | None:
