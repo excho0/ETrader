@@ -532,11 +532,18 @@ class IBGatewayClient:
         return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
 
     async def generic_contract_history(self, query: GenericHistoryRequest):
+        await self.ensure_connected()
+        generation = self._session_generation
         details = await self.discover_contracts(query.contract)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during historical request")
         contracts = [item.contract for item in details if item.contract is not None]
         if len(contracts) != 1:
             raise ValueError("Historical request must resolve to exactly one broker contract")
         contract = contracts[0]
+        if (not contract.secType or (query.contract.sec_type and contract.secType != query.contract.sec_type.upper())
+                or (query.contract.con_id and contract.conId != query.contract.con_id)):
+            raise TradingValidationError("Resolved contract identity does not match the requested identity")
         if contract.secType == "BAG":
             raise ValueError("Generic history does not yet support combination contracts")
         if contract.secType == "CONTFUT" and query.contract.sec_type.upper() != "CONTFUT":
@@ -545,6 +552,8 @@ class IBGatewayClient:
             contract, symbol=contract.symbol, timeframe=query.timeframe, duration=query.duration,
             what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
         )
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during historical request")
         return contract, bars
 
     async def request_historical_bars(

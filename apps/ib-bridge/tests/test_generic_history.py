@@ -27,6 +27,9 @@ async def test_history_preserves_product_and_returns_latest_bars():
 @pytest.mark.asyncio
 async def test_history_rejects_ambiguous_and_combo_results():
     client = IBGatewayClient(Settings(env="test"))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
     async def ambiguous(query): return [ContractDetails(contract=Contract(conId=1))] * 2
     client.discover_contracts = ambiguous
     query = GenericHistoryRequest(contract=ContractDiscoveryRequest(con_id=1))
@@ -36,3 +39,18 @@ async def test_history_rejects_ambiguous_and_combo_results():
     client.discover_contracts = combo
     with pytest.raises(ValueError, match="combination"):
         await client.generic_contract_history(query)
+
+
+@pytest.mark.asyncio
+async def test_history_rejects_session_change_before_requesting_bars():
+    from app.core.errors import TradingValidationError
+    client = IBGatewayClient(Settings(env="test"))
+    async def connected(): pass
+    async def discover(query):
+        client._session_generation += 1
+        return [ContractDetails(contract=Contract(secType="STK", conId=1))]
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.discover_contracts = discover
+    with pytest.raises(TradingValidationError, match="session changed"):
+        await client.generic_contract_history(GenericHistoryRequest(contract=ContractDiscoveryRequest(con_id=1)))
