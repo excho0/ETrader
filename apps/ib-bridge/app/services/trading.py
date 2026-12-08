@@ -1818,7 +1818,7 @@ class TradingService:
     ) -> SymbolExposureResponse:
         async with self._request_lock:
             accounts = list(await self._client.managed_accounts())
-            if len(accounts) != 1:
+            if len(accounts) != 1 or not accounts[0] or not str(accounts[0]).strip():
                 raise TradingValidationError("Exposure requires exactly one managed account; account selection is not implemented")
             account = accounts[0]
             generation = self._client._session_generation
@@ -1843,6 +1843,8 @@ class TradingService:
         current_position = 0.0
         average_cost: float | None = None
         for position in positions:
+            if not position.account or not str(position.account).strip():
+                raise TradingValidationError("Cannot assess exposure: a position has no account identity")
             if position.account != account:
                 continue
             if not position.contract.conId:
