@@ -330,9 +330,10 @@ prove account-data freshness or completeness and never authorizes an order.
 Configured bridge log handlers suppress routine IB account/portfolio payloads
 and redact sensitive broker, database, transport, trading, audit and framework
 warning/error details; numeric IB error codes are retained when recognizable. Access
-logs omit paths and client addresses. This does not sanitize historical logs,
-the audit database, third-party handlers, or other containers. Restrict access
-and define retention separately before production rollout.
+logs omit paths and client addresses. This applies only to bridge-managed log
+handlers; it does not sanitize historical logs or application databases, or
+cover separately configured third-party handlers and other containers. Restrict
+access and define retention separately before production rollout.
 
 The [experimental daily exposure ledger](docs/daily-exposure-ledger.md) is an
 internal, unreconciled storage prototype; it is not connected to order
