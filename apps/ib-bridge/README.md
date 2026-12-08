@@ -257,6 +257,11 @@ not currently report historical data mode, so it is labeled `unknown`.
 qualified underlying. A reported strike and expiry do not guarantee that their
 combination exists; qualify the individual option before using it. Response
 limits do not limit the upstream broker response.
+`GET /api/v1/trading/contracts/portfolio` and MCP `trading_generic_portfolio`
+expose account-scoped cached portfolio contracts, including derivative identity
+and explicit combination legs. Cached observations cannot prove broker snapshot
+completeness, current valuation or product-specific risk; reconciliation is
+therefore always reported incomplete. Multi-account sessions require an account.
 
 Examples:
 
