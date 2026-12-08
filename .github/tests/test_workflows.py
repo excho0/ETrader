@@ -20,6 +20,38 @@ def test_external_actions_are_pinned_to_full_commit_shas() -> None:
                     assert re.fullmatch(r'[^@]+@[0-9a-f]{40}', action), f'{path.name}: {action}'
 
 
+def test_published_image_changes_only_for_runtime_or_build_inputs() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'publish-image.yml').read_text())
+    job = workflow['jobs']['publish']
+    step = next(item for item in job['steps'] if item.get('id') == 'release_inputs')
+    script = "const script = " + json.dumps(step['with']['script']) + r""";
+      const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+      const run = new AsyncFunction('github', 'context', 'core', script);
+      async function check(files, expected, fail = false) {
+        const outputs = {};
+        const github = {rest: {repos: {
+          getCommit: async () => ({data: {parents: [{sha: 'base'}]}}),
+          compareCommits: async () => {
+            if (fail) throw Error('comparison unavailable');
+            return {data: {files: files.map(filename => ({filename}))}};
+          }
+        }}};
+        const context = {repo: {owner: 'owner', repo: 'repo'},
+          payload: {workflow_run: {head_sha: 'head'}}};
+        const core = {setOutput: (key, value) => outputs[key] = value, info: () => {}, warning: () => {}};
+        await run(github, context, core);
+        if (outputs.publish !== expected) throw Error(`expected ${expected}, got ${outputs.publish}`);
+      }
+      (async () => {
+        await check(['ROADMAP.md', 'apps/ib-bridge/tests/test_example.py'], 'false');
+        await check(['apps/ib-bridge/app/services/trading.py'], 'true');
+        await check(['apps/ib-bridge/uv.lock'], 'true');
+        await check([], 'true', true);
+      })().catch(e => { console.error(e); process.exit(1); });
+    """
+    subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
+
+
 def test_pr_template_explains_default_and_stacked_targets() -> None:
     template = (ROOT / '.github' / 'pull_request_template.md').read_text()
     assert 'Target `dev` for a normal PR' in template
@@ -59,7 +91,7 @@ def test_pr_triage_guides_non_default_base_once() -> None:
         await run(github, context, core, require);
         if (comments.length !== 1) throw Error('default-branch PR received warning');
       })().catch(e => { console.error(e); process.exit(1); });
-    """;
+    """
     subprocess.run(['node', '-e', js], check=True, capture_output=True, text=True)
 
 
