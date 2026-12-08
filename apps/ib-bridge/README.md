@@ -323,3 +323,9 @@ ordered combination legs. Results depend on contract qualification, venue,
 entitlements and broker retention; data mode is unknown, and response limits do
 not cap the upstream broker response. This is not combination execution support
 or order approval.
+
+Contract IDs supplied in JSON requests must be integer numbers from 1 through
+2147483646. Boolean, fractional and string values are rejected rather than
+coerced. Contract discovery also accepts `0` as an unset sentinel when a
+separate explicit identity is provided. This is a compatibility change for
+clients that previously supplied numeric strings or booleans.
