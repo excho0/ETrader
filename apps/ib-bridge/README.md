@@ -223,6 +223,10 @@ IBKR may omit fields or require entitlements; discovery does not validate order
 eligibility, pricing, contract risk or execution. See the [IBKR contract details
 reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
 Venue-to-market-rule mappings are reported only when broker lists can be paired safely; missing or ambiguous mappings carry a warning. This does not validate an order.
+`GET /api/v1/trading/contracts/market-rules/{id}` and MCP `trading_market_rule`
+read broker price-band increments for a rule ID. Select the rule for the
+intended venue from contract discovery. Availability depends on the broker;
+these observations do not validate an order or establish trading permission.
 
 Examples:
 

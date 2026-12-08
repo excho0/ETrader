@@ -185,6 +185,18 @@ class ContractDiscoveryResponse(BaseModel):
     notice: str = "Discovery only; returned contracts are not necessarily supported for trading or market data."
 
 
+class PriceIncrementItem(BaseModel):
+    low_edge: float
+    increment: float
+
+
+class MarketRuleResponse(BaseModel):
+    market_rule_id: int
+    available: bool
+    increments: list[PriceIncrementItem]
+    notice: str = "Use the rule for the intended exchange; it does not validate an order or confer trading permission."
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType

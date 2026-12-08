@@ -38,6 +38,7 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    MarketRuleResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -148,6 +149,15 @@ async def discover_contracts(query: ContractDiscoveryRequest) -> ContractDiscove
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.discover_contracts(query)
+
+
+@mcp.tool(name="trading_market_rule", title="Read broker market rule increments",
+          description="Read price increments for a broker market rule ID; use the ID for the intended exchange.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def market_rule(market_rule_id: int) -> MarketRuleResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_market_rule(market_rule_id)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:

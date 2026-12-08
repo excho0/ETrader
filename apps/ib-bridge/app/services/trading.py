@@ -52,6 +52,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    MarketRuleResponse,
+    PriceIncrementItem,
     ContractComboLeg,
     DeltaNeutralFields,
     SecurityIdentifier,
@@ -267,6 +269,23 @@ class TradingService:
         self._read_cache: dict[str, ReadCacheEntry] = {}
         self._read_inflight: dict[str, asyncio.Task[Any]] = {}
         self._read_cache_lock = asyncio.Lock()
+
+    async def get_market_rule(self, market_rule_id: int) -> MarketRuleResponse:
+        if isinstance(market_rule_id, bool) or not 0 < market_rule_id < 2147483647:
+            raise TradingValidationError("Market rule ID must be a positive broker ID")
+        async with self._request_lock:
+            increments = await self._client.market_rule(market_rule_id)
+        values = []
+        edges = set()
+        for item in increments or []:
+            edge = self._normalize_optional_float(item.lowEdge)
+            increment = self._normalize_optional_float(item.increment)
+            if edge is None or increment is None or increment <= 0 or edge in edges:
+                raise TradingValidationError("Broker returned an invalid market rule increment")
+            edges.add(edge)
+            values.append(PriceIncrementItem(low_edge=edge, increment=increment))
+        return MarketRuleResponse(market_rule_id=market_rule_id, available=bool(values),
+                                  increments=sorted(values, key=lambda item: item.low_edge))
 
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
         async with self._request_lock:

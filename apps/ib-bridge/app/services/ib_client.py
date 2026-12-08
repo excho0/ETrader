@@ -471,6 +471,15 @@ class IBGatewayClient:
             return None
         return details[0]
 
+    async def market_rule(self, market_rule_id: int):
+        await self.ensure_connected()
+        generation = self._session_generation
+        increments = await asyncio.wait_for(self._ib.reqMarketRuleAsync(market_rule_id),
+                                            timeout=self._settings.ib_request_timeout_seconds)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed while reading market rule")
+        return increments
+
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
         await self.ensure_connected()
         generation = self._session_generation

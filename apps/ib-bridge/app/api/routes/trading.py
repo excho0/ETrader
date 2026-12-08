@@ -26,6 +26,7 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    MarketRuleResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -142,6 +143,12 @@ async def discover_contracts(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ContractDiscoveryResponse:
     return await trading_service.discover_contracts(query)
+
+
+@router.get("/contracts/market-rules/{market_rule_id}", response_model=MarketRuleResponse)
+async def market_rule(market_rule_id: int, trading_service: TradingService = Depends(get_trading_service),
+                      _: object = Depends(require_http_scopes(READ_SCOPE))) -> MarketRuleResponse:
+    return await trading_service.get_market_rule(market_rule_id)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
