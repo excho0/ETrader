@@ -32,5 +32,16 @@ jobs:
         run: |
           uv export --locked --no-dev --no-hashes --no-emit-project --format requirements-txt --output-file "$RUNNER_TEMP/etrader-requirements.txt" > /dev/null
           uv run --locked pip-audit --disable-pip --no-deps --progress-spinner off -r "$RUNNER_TEMP/etrader-requirements.txt"
+      - name: Export lock-derived Python dependency SBOM
+        run: |
+          uv export --locked --no-dev --no-emit-project --format cyclonedx1.5 --output-file "$RUNNER_TEMP/etrader-python-lock.cdx.json" > /dev/null
+          python -c 'import json, os; p=os.path.join(os.environ["RUNNER_TEMP"], "etrader-python-lock.cdx.json"); b=json.load(open(p)); assert b["bomFormat"] == "CycloneDX" and b["specVersion"] == "1.5" and b.get("components")'
+      - name: Upload Python dependency SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: etrader-python-lock-sbom
+          path: ${{ runner.temp }}/etrader-python-lock.cdx.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Build container
         run: docker build -t etrader-bridge-ci .
