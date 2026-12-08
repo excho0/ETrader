@@ -3476,7 +3476,8 @@ class TradingService:
         pair = estimate_pair_policy(take_profit=take_profit, stop_loss=stop_loss,
             open_order_count=exposure.open_order_count, position_if_both=both, profile=profile)
         pair_exposure = estimate_pair_exposure(take_profit=take_profit, stop_loss=stop_loss, pair=pair,
-            exposure=exposure, account_risk=account_risk, quantity=request.quantity, position_if_both=both, profile=profile)
+            exposure=exposure, account_risk=account_risk, quantity=request.quantity, position_if_both=both, profile=profile,
+            max_observation_age_seconds=self._settings.risk_account_observation_max_age_seconds)
         return OcaPairRiskPreviewResponse(account=accounts[0], con_id=exposure.con_id,
             combined_estimated_notional_base=pair.combined_notional, estimate_base_currency=pair.base_currency,
             pair_approval_may_be_required=pair.approval_may_be_required,

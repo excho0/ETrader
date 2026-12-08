@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -56,7 +56,8 @@ def service_for(*, position=10, pending_sells=2, scenario='normal'):
         return AccountRiskSnapshotResponse(account='DU999' if scenario == 'risk_account_mismatch' else 'DU123',
             base_currency='EUR' if scenario == 'risk_currency_mismatch' else 'USD',
             summary_source='unavailable' if scenario == 'risk_source_missing' else 'request_scoped',
-            summary_observed_at=None if scenario == 'risk_source_missing' else datetime.now(UTC),
+            summary_observed_at=None if scenario == 'risk_source_missing' else datetime.now(UTC) + timedelta(
+                seconds=-31 if scenario == 'stale_observation' else 60 if scenario == 'future_observation' else 0),
             net_liquidation=None if scenario == 'net_missing' else 1_000_000,
             gross_position_value=None if scenario == 'gross_missing' else 0,
             position_count=1, open_order_count=0, connected_mode='paper', max_order_quantity=1000,
@@ -275,3 +276,19 @@ async def test_other_order_without_positive_valuation_does_not_create_gross_prox
     result = await service.preview_position_exit_oca(request())
     assert result.estimated_pair_gross_proxy_base is None
     assert any('gross exposure proxy is unavailable' in item for item in result.partial_pair_policy_blockers)
+
+
+@pytest.mark.parametrize('scenario', ['stale_observation', 'future_observation'])
+async def test_local_account_observation_age_blocks_pair_exposure_estimates(scenario):
+    service, _ = service_for(scenario=scenario)
+    result = await service.preview_position_exit_oca(request())
+    assert result.combined_estimated_position_base is None and result.estimated_pair_gross_proxy_base is None
+    assert any('stale or in the future' in item for item in result.partial_pair_policy_blockers)
+    assert result.authorizes_execution is False
+
+
+@pytest.mark.parametrize('age', [0, -1, 301, float('inf'), float('nan')])
+def test_account_observation_age_configuration_is_bounded(age):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        Settings(env='test', risk_account_observation_max_age_seconds=age)

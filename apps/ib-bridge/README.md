@@ -138,7 +138,9 @@ configured per-trade and approval thresholds and counts both new orders. These
 partial checks compare an observed-price position estimate, concentration and
 gross-exposure proxy against their configured limits when the required account,
 price, conversion and pending-order data are available. Missing or inconsistent
-data stay unavailable; none of these estimates is a price bound, complete
+data stay unavailable. The local account-observation age must not exceed
+`RISK_ACCOUNT_OBSERVATION_MAX_AGE_SECONDS` (default 30); this does not prove the
+underlying broker values are fresh. None of these estimates is a price bound, complete
 pair-risk assessment, cumulative daily exposure or pair approval.
 Observations are non-atomic and may omit broker activity; the preview never
 authorizes submission. New OCA exits are blocked pending pair-aware risk,

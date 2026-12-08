@@ -1,7 +1,7 @@
 """Partial, non-authorizing policy estimates for an OCA exit pair."""
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal, ROUND_CEILING, localcontext
 
 from app.core.errors import TradingValidationError
@@ -59,7 +59,8 @@ class OcaPairExposureEstimate:
     blockers: list[str]
 
 
-def estimate_pair_exposure(*, take_profit, stop_loss, pair, exposure, account_risk, quantity, position_if_both, profile):
+def estimate_pair_exposure(*, take_profit, stop_loss, pair, exposure, account_risk, quantity, position_if_both, profile,
+                           max_observation_age_seconds):
     """Calculate partial position and gross proxies from observed, non-atomic inputs."""
     blockers = []
     position_base = concentration = gross = None
@@ -69,6 +70,9 @@ def estimate_pair_exposure(*, take_profit, stop_loss, pair, exposure, account_ri
             or account_risk.summary_source != 'request_scoped' or not isinstance(observed, datetime)
             or observed.tzinfo is None or observed.utcoffset() is None):
         return OcaPairExposureEstimate(None, None, None, ['Pair exposure account or base-currency observation is unavailable'])
+    age = (datetime.now(UTC) - observed.astimezone(UTC)).total_seconds()
+    if not math.isfinite(age) or age < 0 or age > max_observation_age_seconds:
+        return OcaPairExposureEstimate(None, None, None, ['Local account observation time is stale or in the future'])
     counts = (exposure.open_order_count, exposure.open_orders_without_known_price,
               exposure.unmodeled_position_count, exposure.other_open_order_count, exposure.other_open_orders_unvalued)
     if any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in counts):
