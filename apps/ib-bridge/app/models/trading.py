@@ -1,3 +1,6 @@
+from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.instrument_types import InstrumentType, ensure_supported_instrument_type
@@ -596,6 +599,9 @@ class LevelMapResponse(InstrumentTypeAwareModel):
 
 class AccountRiskSnapshotResponse(BaseModel):
     account: str | None = None
+    summary_source: Literal["request_scoped", "unavailable"] = "unavailable"
+    summary_observed_at: datetime | None = None
+    broker_value_freshness_verified: bool = False
     base_currency: str | None = None
     net_liquidation: float | None = None
     available_funds: float | None = None
@@ -603,13 +609,15 @@ class AccountRiskSnapshotResponse(BaseModel):
     total_cash_value: float | None = None
     gross_position_value: float | None = None
     cushion: float | None = None
-    position_count: int
-    open_order_count: int
+    position_count: int | None
+    open_order_count: int | None
     connected_mode: str | None = None
     max_order_quantity: float
     paper_order_submission_enabled: bool
     paper_order_submission_configured: bool = False
     policy_mode: str | None = None
+    notice: str = ("The summary observation time is local receipt time, not proof of broker-value freshness. "
+                   "Broker collections may be incomplete; FX valuation and continuous freshness are not established.")
 
 
 class SymbolExposureResponse(InstrumentTypeAwareModel):
