@@ -1344,6 +1344,43 @@ class ExecutionReportResponse(BaseModel):
                    "This does not establish final order status or broker history completeness.")
 
 
+class BrokerExecutionObservation(BaseModel):
+    execution_id: str
+    account: str
+    client_id: int | None = None
+    order_id: int | None = None
+    permanent_id: int | None = None
+    order_reference: str | None = None
+    contract_id: int | None = None
+    security_type: str
+    symbol: str
+    local_symbol: str
+    trading_class: str
+    contract_exchange: str
+    execution_exchange: str
+    expiry: str
+    currency: str
+    multiplier: str
+    side: str
+    quantity: str
+    price: str
+    pending_price_revision: bool | None = None
+    executed_at: str | None = None
+
+
+class BrokerExecutionSnapshot(BaseModel):
+    account: str
+    observed_at: datetime
+    observed_count: int
+    truncated: bool
+    executions: list[BrokerExecutionObservation]
+    history_complete: bool = False
+    authorizes_trading: bool = False
+    notice: str = ("Broker-requested executions are limited by account permissions, API session and TWS/Gateway history settings; "
+                   "an empty result is not proof of complete history. Corrections are separate records. "
+                   "This observation does not reconcile the ledger or establish order status.")
+
+
 class OrderPreviewRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str

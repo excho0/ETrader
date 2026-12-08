@@ -65,6 +65,7 @@ from app.models.trading import (
     OptionChainRequest,
     OptionChainsResponse,
     ExecutionReportResponse,
+    BrokerExecutionSnapshot,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
     HistoricalBarsResponse,
@@ -785,6 +786,20 @@ async def recent_executions(account: str | None = None) -> list[ExecutionReportR
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_recent_executions(requested_account=account)
+
+
+@mcp.tool(
+    name="trading_broker_execution_snapshot",
+    title="Broker Execution Snapshot",
+    description="Request account-scoped broker executions; history may be incomplete and cannot authorize trading.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
+)
+async def broker_execution_snapshot(account: str | None = None) -> BrokerExecutionSnapshot:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_broker_execution_snapshot(requested_account=account)
 
 
 @mcp.tool(

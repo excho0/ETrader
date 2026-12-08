@@ -54,6 +54,7 @@ from app.models.trading import (
     OptionChainRequest,
     OptionChainsResponse,
     ExecutionReportResponse,
+    BrokerExecutionSnapshot,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
     HistoricalBarsResponse,
@@ -319,6 +320,16 @@ async def executions(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> list[ExecutionReportResponse]:
     return await trading_service.get_recent_executions(requested_account=account)
+
+
+@router.get("/orders/executions/broker-snapshot", response_model=BrokerExecutionSnapshot,
+            description="Request account-scoped broker executions; history and visibility can be incomplete.")
+async def broker_execution_snapshot(
+    account: str | None = Query(default=None, min_length=1, max_length=64),
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> BrokerExecutionSnapshot:
+    return await trading_service.get_broker_execution_snapshot(requested_account=account)
 
 
 @router.get("/orders/history", response_model=list[OrderLifecycleEventResponse])
