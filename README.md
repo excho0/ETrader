@@ -157,7 +157,7 @@ The bridge serves both interfaces from one application process:
 - OpenAPI UI: `http://localhost:8040/docs`
 - MCP over HTTP: `http://localhost:8040/mcp/`
 
-Authentication uses separate scoped tokens. `AUTH_AGENT_TOKEN` is for read, diagnostics, and preview operations; `AUTH_EXECUTE_TOKEN` also grants execution authority. Keep both secret. MCP authentication bypasses are disabled by default; enabling them grants trusted local callers the configured privileges and is unsuitable for shared hosts or untrusted proxies.
+Authentication uses separate scoped tokens. `AUTH_AGENT_TOKEN` is for read, diagnostics, and preview operations; `AUTH_EXECUTE_TOKEN` also grants execution authority. Keep both secret. MCP authentication bypasses are disabled by default; enabling them grants trusted local callers the configured privileges and is unsuitable for shared hosts or untrusted proxies. Settings validation errors omit input values and the settings object's normal representation hides tokens. Explicit serialization such as `model_dump()` still contains credentials for internal configuration use; never log or publish it.
 
 Order submission is disabled by default. Paper order submission requires deliberate configuration changes, and live orders have additional mode, permission, token, preview, and approval checks. Keep live trading disabled while evaluating the project. Risk limits are safeguards, not a guarantee against loss.
 
