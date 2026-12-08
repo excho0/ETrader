@@ -1344,6 +1344,17 @@ class ExecutionReportResponse(BaseModel):
                    "This does not establish final order status or broker history completeness.")
 
 
+class BrokerExecutionLegObservation(BaseModel):
+    contract_id: int | None = None
+    ratio: int | None = None
+    action: str
+    exchange: str
+    open_close: int | None = None
+    short_sale_slot: int | None = None
+    designated_location: str
+    exempt_code: int | None = None
+
+
 class BrokerExecutionObservation(BaseModel):
     execution_id: str
     account: str
@@ -1359,8 +1370,14 @@ class BrokerExecutionObservation(BaseModel):
     contract_exchange: str
     execution_exchange: str
     expiry: str
+    strike: str | None = None
+    right: str = ""
+    combo_legs: list[BrokerExecutionLegObservation] = Field(default_factory=list)
+    combo_legs_observed_count: int | None = None
+    combo_legs_truncated: bool = False
     currency: str
     multiplier: str
+    model_code: str = ""
     side: str
     quantity: str
     price: str
@@ -1378,7 +1395,7 @@ class BrokerExecutionSnapshot(BaseModel):
     authorizes_trading: bool = False
     notice: str = ("Broker-requested executions are limited by account permissions, API session and TWS/Gateway history settings; "
                    "an empty result is not proof of complete history. Corrections are separate records. "
-                   "This observation does not reconcile the ledger or establish order status.")
+                   "Contract metadata and combination legs may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
 class OrderPreviewRequest(InstrumentTypeAwareModel):

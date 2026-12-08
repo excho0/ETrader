@@ -165,3 +165,36 @@ async def test_old_protocol_does_not_claim_price_revision_is_final():
     client._ib.client.serverVersion = lambda: 177
     _, supported = await client.request_execution_snapshot(account='DU1')
     assert supported is False
+
+
+async def test_option_and_supplied_combo_leg_metadata_are_observations_only():
+    option = fill(execution_id='opt.01')
+    option.contract.secType = 'OPT'
+    option.contract.strike = 123.5
+    option.contract.right = 'P'
+    option.execution.modelCode = 'model-1'
+    combo = fill(execution_id='combo.01')
+    combo.contract.secType = 'BAG'
+    combo.contract.comboLegs = [SimpleNamespace(conId=i + 1, ratio=1, action='BUY', exchange='SMART',
+        openClose=0, shortSaleSlot=0, designatedLocation='', exemptCode=-1) for i in range(17)]
+    missing = fill(execution_id='missing.01')
+    missing.contract.secType = 'BAG'
+    result = await fake_service([option, combo, missing]).get_broker_execution_snapshot()
+    first, second, third = result.executions
+    assert first.strike == '123.5' and first.right == 'P' and first.model_code == 'model-1'
+    assert second.combo_legs_observed_count == 17 and len(second.combo_legs) == 16 and second.combo_legs_truncated
+    assert second.combo_legs[0].contract_id == 1 and second.combo_legs[0].action == 'BUY'
+    assert third.combo_legs_observed_count is None and third.combo_legs == []
+    assert 'may be missing or incomplete' in result.notice
+    assert not result.history_complete and not result.authorizes_trading
+
+
+@pytest.mark.parametrize(('sec_type','raw','expected'), [
+    ('STK', 0, None), ('OPT', 0, '0'), ('FOP', -2.5, '-2.5'),
+    ('FUT', float('nan'), None), ('OPT', 1.7976931348623157e308, None), ('OPT', True, None),
+])
+async def test_strike_metadata_does_not_turn_defaults_or_sentinels_into_values(sec_type, raw, expected):
+    row = fill()
+    row.contract.secType, row.contract.strike = sec_type, raw
+    result = await fake_service([row]).get_broker_execution_snapshot()
+    assert result.executions[0].strike == expected
