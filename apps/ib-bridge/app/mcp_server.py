@@ -2,11 +2,12 @@ import asyncio
 from contextlib import asynccontextmanager
 import ipaddress
 import logging
-from typing import Literal
+from typing import Annotated, Literal
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import Field
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.services.products.capabilities import contract_capabilities
@@ -1264,7 +1265,7 @@ async def level_map(
     structured_output=True,
     meta={"category": "market_data", "risk_tier": "safe", "side_effects": "none"},
 )
-async def market_session_status(con_id: int | None = None, exchange: str | None = None) -> MarketSessionStatusResponse:
+async def market_session_status(con_id: Annotated[int, Field(strict=True, gt=0, lt=2147483647)] | None = None, exchange: str | None = None) -> MarketSessionStatusResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_market_session_status(con_id=con_id, exchange=exchange)
@@ -1931,7 +1932,7 @@ async def submit_order(
 )
 async def create_approval_mandate(
     max_order_notional: float,
-    contract_ids: list[int],
+    contract_ids: list[Annotated[int, Field(strict=True, gt=0, lt=2147483647)]],
     max_uses: int = 1,
     instrument_type: InstrumentType = InstrumentType.STOCK,
     target_mode: str = "paper",

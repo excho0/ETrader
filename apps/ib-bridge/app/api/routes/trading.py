@@ -1,4 +1,7 @@
 import asyncio
+from typing import Annotated
+
+from pydantic import BeforeValidator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
@@ -636,9 +639,17 @@ async def level_map(
     )
 
 
+def _contract_id_query_input(value):
+    # Query parameters arrive as text; reject floats, booleans and non-ASCII
+    # numerals before Pydantic performs integer conversion.
+    if isinstance(value, str) and (not value.isascii() or not value.isdecimal()):
+        raise ValueError("Contract ID must be an unsigned decimal integer")
+    return value
+
+
 @router.get("/market-session", response_model=MarketSessionStatusResponse)
 async def market_session(
-    con_id: int | None = Query(default=None, gt=0),
+    con_id: Annotated[int | None, BeforeValidator(_contract_id_query_input), Query(gt=0, lt=2147483647)] = None,
     exchange: str | None = Query(default=None, min_length=1, max_length=64),
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
