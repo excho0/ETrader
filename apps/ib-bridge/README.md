@@ -330,3 +330,7 @@ use the highest applicable order field or a matching portfolio mark, but a mark
 cannot make an unsupported or incomplete order type valued; neither proves freshness or
 bounds execution price. It does not prove complete broker visibility or daily
 exposure accounting, and can conservatively block a reducing order.
+
+New orders are also blocked when an observed nonzero position has an unmodeled
+security type or multiplier. Broker gross position value alone is not a verified
+product exposure model. Missing position account identity is an error.
