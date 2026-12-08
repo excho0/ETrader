@@ -153,3 +153,45 @@ def test_account_deadline_is_rechecked_after_guard_persistence(monkeypatch):
         broker._place_bound_paper_order(Contract(conId=10), Order(orderType='LMT'), (1, 'DU123'),
                                         account_observed_at=datetime.now(UTC), require_account_observation=True)
     assert len(checked) == 2 and marked == [True] and broker._ib.sent == []
+
+
+def test_quote_is_rechecked_after_guard_persistence(monkeypatch):
+    from datetime import timedelta
+    from ib_async import Order
+    from app.core.errors import PreSendQuoteRejected
+    from app.services import execution_guard, ib_client
+    broker = client()
+    start = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    class Clock(datetime):
+        current = start
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current if tz is not None else cls.current.replace(tzinfo=None)
+    monkeypatch.setattr(ib_client, 'datetime', Clock)
+    def slow_persistence():
+        Clock.current = start + timedelta(seconds=1)
+    monkeypatch.setattr(execution_guard, 'mark_effect_possible', slow_persistence)
+    with pytest.raises(PreSendQuoteRejected, match='expired before submission'):
+        broker._place_bound_paper_order(Contract(conId=10), Order(orderType='MKT'), (1, 'DU123'),
+                                        market_quote_times=(start, start))
+    assert broker._ib.sent == []
+
+
+@pytest.mark.parametrize('change', ['object', 'generation', 'account'])
+def test_changed_broker_binding_after_guard_persistence_blocks_send(monkeypatch, change):
+    from ib_async import Order
+    from app.services import execution_guard
+    broker = client()
+    original = broker._ib
+    replacement = FakeIB()
+    def change_during_persistence():
+        if change == 'object':
+            broker._ib = replacement
+        elif change == 'generation':
+            broker._session_generation += 1
+        else:
+            original.managedAccounts = lambda: ['DU999']
+    monkeypatch.setattr(execution_guard, 'mark_effect_possible', change_during_persistence)
+    with pytest.raises(TradingValidationError):
+        broker._place_bound_paper_order(Contract(conId=10), Order(orderType='LMT'), (1, 'DU123'))
+    assert original.sent == [] and replacement.sent == []
