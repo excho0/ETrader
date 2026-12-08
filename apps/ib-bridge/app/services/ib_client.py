@@ -1,13 +1,19 @@
 import asyncio
+import copy
 import logging
 import math
 from typing import Literal, TypedDict
-from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
+from datetime import UTC, datetime
+from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, Fill, IB, Order, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
 
 from app.core.config import Settings
+from app.core.error_privacy import connection_failure_category
+from app.core.errors import TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import InstrumentContractSpec
+from app.models.trading import ComboHistoryRequest, OptionChainRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
+from app.services.products.quote_values import generic_quote_values
+from app.services.startup_sync_guard import guard_startup_sync
 
 
 class QuoteResult(TypedDict):
@@ -22,19 +28,49 @@ class ConnectionTarget(TypedDict):
     port: int
 
 
+class HistoricalBarsBrokerError(ValueError):
+    def __init__(self, code: int, *, ip_conflict: bool = False):
+        self.code = code
+        message = f"IBKR historical request failed (code {code})"
+        if ip_conflict:
+            message += "; broker reported a different-IP session conflict"
+        super().__init__(message)
+
+
 class IBGatewayClient:
-    _NONFATAL_MARKET_DATA_ERROR_CODES = frozenset({200, 300, 354, 10089, 10167})
+    _NONFATAL_MARKET_DATA_ERROR_CODES = frozenset({200, 300, 354, 10089})
     _HISTORICAL_IP_CONFLICT_FRAGMENT = "Trading TWS session is connected from a different IP address"
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._ib = IB()
         self._lock = asyncio.Lock()
+        self._market_data_lock = asyncio.Lock()
+        self._symbol_search_lock = asyncio.Lock()
+        self._symbol_search_broker = None
+        self._symbol_search_wrapper = None
+        self._symbol_search_original = None
+        self._last_symbol_search_at: float | None = None
+        self._symbol_search_generation: int | None = None
+        self._symbol_search_pending: dict[int, tuple[object, object]] = {}
+        self._symbol_search_used_ids: set[int] = set()
+        self._generic_pnl_lock = asyncio.Lock()
+        self._generic_pnl_poisoned_generation: int | None = None
+        self._depth_venues_lock = asyncio.Lock()
+        self._depth_venues_broker = None
+        self._depth_venues_poisoned_generation: int | None = None
         self._logger = logging.getLogger("uvicorn.app.ib")
         self._connected_mode: Literal["paper", "live"] | None = None
         self._connected_host: str | None = None
         self._connected_port: int | None = None
+        self._session_generation = 0
+        self._account_summary_observer = None
+        self._account_multi_observer = None
+        self._market_rule_observer = None
+        self._option_chain_observer = None
         self._connect_task: asyncio.Task[None] | None = None
+        self._disconnect_complete = asyncio.Event()
+        self._disconnect_complete.set()
 
     @property
     def ib(self) -> IB:
@@ -45,7 +81,9 @@ class IBGatewayClient:
         return self._logger
 
     def is_connected(self) -> bool:
-        return self._ib.isConnected()
+        task = self._connect_task
+        return (self._disconnect_complete.is_set() and self._ib.isConnected()
+                and (task is None or (task.done() and self._connected_mode is not None)))
 
     @property
     def connected_mode(self) -> Literal["paper", "live"] | None:
@@ -132,6 +170,7 @@ class IBGatewayClient:
         candidates = self.connection_candidates()
         primary_mode = candidates[0]["mode"] if candidates else None
         for candidate in candidates:
+            broker = self._ib
             try:
                 await self.probe_socket(
                     host=candidate["host"],
@@ -145,16 +184,23 @@ class IBGatewayClient:
                     candidate["port"],
                     self._settings.ib_client_id,
                 )
-                await self._ib.connectAsync(
-                    candidate["host"],
-                    candidate["port"],
-                    clientId=self._settings.ib_client_id,
-                    timeout=self._settings.ib_connect_timeout_seconds,
-                    readonly=self._settings.ib_read_only,
-                )
+                if self._ib is not broker:
+                    raise ConnectionError('Broker object changed during startup')
+                with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
+                    await broker.connectAsync(
+                        candidate["host"],
+                        candidate["port"],
+                        clientId=self._settings.ib_client_id,
+                        timeout=self._settings.ib_connect_timeout_seconds,
+                        readonly=self._settings.ib_read_only,
+                        raiseSyncErrors=True,
+                    )
+                    if self._ib is not broker:
+                        raise ConnectionError('Broker object changed during startup')
                 self._connected_host = candidate["host"]
                 self._connected_mode = candidate["mode"]
                 self._connected_port = candidate["port"]
+                self._session_generation += 1
                 self._logger.info(
                     "Connected to IB target backend=%s mode=%s host=%s port=%s",
                     candidate["backend"],
@@ -169,14 +215,11 @@ class IBGatewayClient:
                 self._connected_port = None
                 detail = (
                     f"{candidate['backend']}:{candidate['mode']}"
-                    f"@{candidate['host']}:{candidate['port']} -> {exc.__class__.__name__}"
+                    f"@{candidate['host']}:{candidate['port']} -> {connection_failure_category(exc)}"
                 )
-                message = str(exc).strip()
-                if message:
-                    detail = f"{detail}: {message}"
                 errors.append(detail)
                 try:
-                    self._ib.disconnect()
+                    broker.disconnect()
                 except Exception:
                     pass
                 # In auto mode, a timeout on the primary candidate usually
@@ -194,16 +237,18 @@ class IBGatewayClient:
         raise ConnectionError(" ; ".join(errors))
 
     async def connect(self) -> None:
-        if self._ib.isConnected():
-            return
-
-        async with self._lock:
-            if self._ib.isConnected():
-                return
-            connect_task = self._connect_task
-            if connect_task is None:
-                connect_task = asyncio.create_task(self._connect_once())
-                self._connect_task = connect_task
+        while True:
+            await self._disconnect_complete.wait()
+            async with self._lock:
+                if not self._disconnect_complete.is_set():
+                    continue
+                connect_task = self._connect_task
+                if connect_task is None:
+                    if self._ib.isConnected():
+                        return
+                    connect_task = asyncio.create_task(self._connect_once())
+                    self._connect_task = connect_task
+                break
 
         try:
             await asyncio.shield(connect_task)
@@ -213,26 +258,38 @@ class IBGatewayClient:
                     self._connect_task = None
 
     async def disconnect(self) -> None:
-        async with self._lock:
-            connect_task = self._connect_task
-            self._connect_task = None
-        if connect_task is not None and not connect_task.done():
-            connect_task.cancel()
-            try:
-                await connect_task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                pass
-        async with self._lock:
-            if self._ib.isConnected():
-                self._ib.disconnect()
-            self._connected_host = None
-            self._connected_mode = None
-            self._connected_port = None
+        while True:
+            await self._disconnect_complete.wait()
+            async with self._lock:
+                if not self._disconnect_complete.is_set():
+                    continue
+                self._disconnect_complete.clear()
+                connect_task = self._connect_task
+                break
+        try:
+            if connect_task is not None and not connect_task.done():
+                connect_task.cancel()
+                try:
+                    await connect_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+        finally:
+            async with self._lock:
+                try:
+                    if self._ib.isConnected():
+                        self._ib.disconnect()
+                finally:
+                    if self._connect_task is connect_task:
+                        self._connect_task = None
+                    self._connected_host = None
+                    self._connected_mode = None
+                    self._connected_port = None
+                    self._disconnect_complete.set()
 
     async def ensure_connected(self) -> None:
-        if not self._ib.isConnected():
+        if self._connect_task is not None or not self._ib.isConnected():
             await self.connect()
 
     async def managed_accounts(self) -> list[str]:
@@ -243,9 +300,70 @@ class IBGatewayClient:
         await self.ensure_connected()
         return await self._ib.accountSummaryAsync()
 
+    async def observe_account_multi(self, *, account: str, ledger_only: bool):
+        """Observe Paper account rows without authorizing trades or asserting freshness."""
+        if self._account_multi_observer is None:
+            from app.services.account_multi_observer import AccountMultiObserver
+            self._account_multi_observer = AccountMultiObserver(self)
+        return await self._account_multi_observer.observe(account=account, ledger_only=ledger_only)
+
+    async def option_chains(self, query: OptionChainRequest):
+        timeout = self._settings.ib_request_timeout_seconds
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise TradingValidationError("Option chain requires a finite timeout")
+        try:
+            await asyncio.wait_for(self.ensure_connected(), timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            failure = True
+        else:
+            failure = False
+        if failure:
+            raise TradingConnectionError("Option chain connection failed")
+        generation, broker = self._session_generation, self._ib
+        if type(generation) is not int or generation <= 0 or not self.is_connected():
+            raise TradingValidationError("A stable broker session is required")
+        details = await self.discover_contracts(ContractDiscoveryRequest(
+            con_id=query.underlying_con_id, exchange=query.underlying_exchange))
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during option chain discovery")
+        if (len(details) != 1 or getattr(details[0], "contract", None) is None
+                or type(details[0].contract.conId) is not int or details[0].contract.conId != query.underlying_con_id):
+            raise TradingValidationError("Underlying ID did not resolve to exactly one broker contract")
+        underlying = details[0].contract
+        if not isinstance(underlying.secType, str) or not underlying.secType or not isinstance(underlying.symbol, str) or not underlying.symbol:
+            raise TradingValidationError("Underlying contract identity is incomplete")
+        if underlying.secType.upper() == "FUT" and not query.futures_options_exchange:
+            raise TradingValidationError("Futures options require futures_options_exchange")
+        if self._option_chain_observer is None:
+            from app.services.option_chain_observer import OptionChainObserver
+            self._option_chain_observer = OptionChainObserver(self)
+        chains = await self._option_chain_observer.observe(underlying, query.futures_options_exchange.upper(), generation)
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during option chain discovery")
+        return underlying, chains
+
+    async def market_rule(self, market_rule_id: int):
+        if self._market_rule_observer is None:
+            from app.services.market_rule_observer import MarketRuleObserver
+            self._market_rule_observer = MarketRuleObserver(self)
+        return await self._market_rule_observer.observe(market_rule_id)
+
+    async def observe_account_summary(self, *, account: str) -> tuple[list[AccountValue], datetime]:
+        """Observe request-scoped account fields; not evidence for trade authorization."""
+        if self._account_summary_observer is None:
+            from app.services.account_summary_observer import AccountSummaryObserver
+            self._account_summary_observer = AccountSummaryObserver(self)
+        return await self._account_summary_observer.observe(account)
+
     async def positions(self) -> list[Position]:
         await self.ensure_connected()
         return list(self._ib.positions())
+
+    async def portfolio(self) -> list[PortfolioItem]:
+        await self.ensure_connected()
+        return list(self._ib.portfolio())
 
     async def open_trades(self) -> list[Trade]:
         await self.ensure_connected()
@@ -259,23 +377,129 @@ class IBGatewayClient:
         await self.ensure_connected()
         return list(self._ib.fills())
 
-    async def account_pnl(self, *, account: str, model_code: str = "") -> PnL:
-        await self.ensure_connected()
-        existing = self._ib.pnl(account, model_code)
-        pnl = existing[0] if existing else self._ib.reqPnL(account, model_code)
-        await asyncio.sleep(0.25)
-        return pnl
+    async def _observe_fresh_pnl(self, *, account: str, model_code: str, con_id: int | None):
+        """Wait for a new callback and retire only a subscription created here."""
+        async with self._generic_pnl_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            if self._generic_pnl_poisoned_generation == generation:
+                raise TradingValidationError("P&L observation requires reconnect")
+            key = (account, model_code) if con_id is None else (account, model_code, con_id)
+            candidates = self._ib.pnl(account) if con_id is None else self._ib.pnlSingle(account, conId=con_id)
+            existing = [p for p in candidates if p.account == account and p.modelCode == model_code
+                        and (con_id is None or p.conId == con_id)]
+            event = self._ib.pnlEvent if con_id is None else self._ib.pnlSingleEvent
+            if len(existing) > 1:
+                raise TradingValidationError("Ambiguous P&L subscription")
+            changed = asyncio.Event()
+            target = None
+            observed = None
+            received = None
+            created = False
+            def on_update(value):
+                nonlocal observed, received
+                if value is target:
+                    observed = copy.copy(value)
+                    received = datetime.now(UTC)
+                    changed.set()
+            event.connect(on_update)
+            try:
+                if existing:
+                    target = existing[0]
+                else:
+                    if len(self._ib.pnl()) + len(self._ib.pnlSingle()) >= self._settings.pnl_max_active_subscriptions:
+                        raise TradingValidationError("P&L subscription limit reached")
+                    created = True
+                    request_failed = False
+                    try:
+                        target = (self._ib.reqPnL(account, model_code) if con_id is None
+                                  else self._ib.reqPnLSingle(account, model_code, con_id))
+                    except Exception:
+                        request_failed = True
+                    if request_failed:
+                        raise TradingValidationError("P&L subscription request failed")
+                try:
+                    await asyncio.wait_for(changed.wait(), timeout=self._settings.ib_market_data_timeout_seconds)
+                except TimeoutError:
+                    pass
+                if not self.is_connected() or self._session_generation != generation:
+                    raise TradingValidationError("Broker session changed during P&L observation")
+                return observed, received
+            finally:
+                event.disconnect(on_update)
+                if created and self.is_connected() and self._session_generation == generation:
+                    try:
+                        wrapper = self._ib.wrapper
+                        key_map = wrapper.pnlKey2ReqId if con_id is None else wrapper.pnlSingleKey2ReqId
+                        object_map = wrapper.reqId2PnL if con_id is None else wrapper.reqId2PnlSingle
+                        req_id = key_map.get(key)
+                        if req_id is not None:
+                            if target is not None and object_map.get(req_id) is not target:
+                                raise RuntimeError("Subscription identity changed")
+                            if con_id is None:
+                                self._ib.cancelPnL(account, model_code)
+                            else:
+                                self._ib.cancelPnLSingle(account, model_code, con_id)
+                    except Exception:
+                        self._generic_pnl_poisoned_generation = generation
+                    if self._generic_pnl_poisoned_generation == generation:
+                        raise TradingValidationError("P&L subscription cleanup failed; reconnect before retrying")
 
-    async def symbol_pnl_single(self, *, account: str, model_code: str, con_id: int) -> PnLSingle:
-        await self.ensure_connected()
-        existing = self._ib.pnlSingle(account, model_code, con_id)
-        pnl = existing[0] if existing else self._ib.reqPnLSingle(account, model_code, con_id)
-        await asyncio.sleep(0.25)
-        return pnl
+    async def account_pnl(self, *, account: str, model_code: str = ""):
+        return await self._observe_fresh_pnl(account=account, model_code=model_code, con_id=None)
+
+    async def symbol_pnl_single(self, *, account: str, model_code: str, con_id: int):
+        return await self._observe_fresh_pnl(account=account, model_code=model_code, con_id=con_id)
+
+    async def observe_generic_pnl_single(self, *, account: str, model_code: str, con_id: int):
+        return await self._observe_fresh_pnl(account=account, model_code=model_code, con_id=con_id)
 
     async def pnl_subscriptions(self) -> tuple[list[PnL], list[PnLSingle]]:
-        await self.ensure_connected()
-        return list(self._ib.pnl()), list(self._ib.pnlSingle())
+        async with self._generic_pnl_lock:
+            await self.ensure_connected()
+            return list(self._ib.pnl()), list(self._ib.pnlSingle())
+
+    async def cancel_pnl_subscription(self, *, account: str, model_code: str,
+                                      con_id: int | None, expected_generation: int, expected_accounts: list[str]) -> bool:
+        async with self._generic_pnl_lock:
+            await self.ensure_connected()
+            if not self.is_connected() or self._session_generation != expected_generation:
+                raise TradingValidationError("Broker session changed before P&L cancellation")
+            if self._generic_pnl_poisoned_generation == expected_generation:
+                raise TradingValidationError("P&L observation requires reconnect")
+            accounts = list(await self.managed_accounts())
+            if (not self.is_connected() or self._session_generation != expected_generation
+                    or accounts != expected_accounts or account not in accounts):
+                raise TradingValidationError("Broker session changed before P&L cancellation")
+            candidates = self._ib.pnl(account) if con_id is None else self._ib.pnlSingle(account, conId=con_id)
+            matches = [item for item in candidates if item.account == account and item.modelCode == model_code
+                       and (con_id is None or item.conId == con_id)]
+            if len(matches) > 1:
+                raise TradingValidationError("Ambiguous broker P&L subscription")
+            if not matches:
+                return False
+            key = (account, model_code) if con_id is None else (account, model_code, con_id)
+            wrapper = self._ib.wrapper
+            key_map = wrapper.pnlKey2ReqId if con_id is None else wrapper.pnlSingleKey2ReqId
+            object_map = wrapper.reqId2PnL if con_id is None else wrapper.reqId2PnlSingle
+            req_id = key_map.get(key)
+            if req_id is None or object_map.get(req_id) is not matches[0]:
+                self._generic_pnl_poisoned_generation = expected_generation
+                raise TradingValidationError("P&L subscription identity changed; reconnect before retrying")
+            failed = False
+            try:
+                if con_id is None:
+                    self._ib.cancelPnL(account, model_code)
+                else:
+                    self._ib.cancelPnLSingle(account, model_code, con_id)
+            except Exception:
+                self._generic_pnl_poisoned_generation = expected_generation
+                failed = True
+            if failed:
+                raise TradingValidationError("P&L cancellation failed; reconnect before retrying")
+            if not self.is_connected() or self._session_generation != expected_generation:
+                raise TradingValidationError("Broker session changed during P&L cancellation")
+            return True
 
     async def news_providers(self) -> list[object]:
         await self.ensure_connected()
@@ -369,6 +593,259 @@ class IBGatewayClient:
             return None
         return details[0]
 
+    async def market_depth_venues(self):
+        timeout = self._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not 0 < timeout <= 300 or not math.isfinite(timeout)):
+            raise TradingValidationError("Market-depth venue request requires a finite timeout")
+        # IBKR does not attach a request ID to this response. A late response
+        # after timeout/cancellation must never satisfy a later request.
+        async with self._depth_venues_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            broker = self._ib
+            if self._depth_venues_broker is None:
+                self._depth_venues_broker = broker
+            elif self._depth_venues_broker is not broker:
+                raise TradingValidationError("Market-depth client changed; create a new client")
+            if self._depth_venues_poisoned_generation == generation:
+                raise TradingValidationError("Market-depth venue request unavailable until reconnect")
+            key = "mktDepthExchanges"
+            if key in broker.wrapper._futures or key in broker.wrapper._results:
+                raise TradingValidationError("Market-depth venue request already in progress")
+            try:
+                rows = await asyncio.wait_for(broker.reqMktDepthExchangesAsync(),
+                                              timeout=timeout)
+                if rows is None:
+                    raise ValueError("Broker returned no venue response")
+            except asyncio.CancelledError:
+                self._depth_venues_poisoned_generation = generation
+                raise
+            except Exception:
+                self._depth_venues_poisoned_generation = generation
+            else:
+                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                    raise TradingValidationError("Broker session changed during market-depth venue request")
+                return list(rows)
+            raise TradingValidationError("Market-depth venue request failed; reconnect before retrying")
+
+    def _on_symbol_samples(self, req_id, descriptions):
+        if req_id not in self._symbol_search_used_ids:
+            self._symbol_search_original(req_id, descriptions)
+            return
+        pending = self._symbol_search_pending.get(req_id)
+        if pending is not None and self._symbol_search_wrapper._futures.get(req_id) is pending[0]:
+            self._symbol_search_original(req_id, descriptions)
+        # Owned IDs without our matching pending future are tombstones. In
+        # particular, a late symbol reply must not finish a foreign future.
+
+    async def search_stock_symbols(self, pattern: str):
+        timeout = self._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not 0 < timeout <= 300 or not math.isfinite(timeout)):
+            raise TradingValidationError("Symbol search requires a finite timeout")
+        async with self._symbol_search_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            broker = self._ib
+            if self._symbol_search_broker is None:
+                self._symbol_search_broker = broker
+                self._symbol_search_wrapper = broker.wrapper
+                self._symbol_search_original = broker.wrapper.symbolSamples
+                broker.wrapper.symbolSamples = self._on_symbol_samples
+            elif (self._symbol_search_broker is not broker or self._symbol_search_wrapper is not broker.wrapper
+                    or broker.wrapper.symbolSamples != self._on_symbol_samples):
+                raise TradingValidationError("Symbol search client changed; create a new client")
+            wrapper = broker.wrapper
+            if self._symbol_search_generation != generation:
+                self._symbol_search_generation = generation
+                for old_id, (old_future, old_result) in self._symbol_search_pending.items():
+                    if wrapper._futures.get(old_id) is old_future:
+                        wrapper._endReq(old_id)
+                    elif old_id not in wrapper._futures and wrapper._results.get(old_id) is old_result:
+                        wrapper._results.pop(old_id, None)
+                self._symbol_search_pending.clear()
+                # Late replies can survive reconnect; never reuse an ID for this client object.
+            for old_id, (old_future, old_result) in list(self._symbol_search_pending.items()):
+                if wrapper._futures.get(old_id) is not old_future:
+                    if old_id not in wrapper._futures and wrapper._results.get(old_id) is old_result:
+                        wrapper._results.pop(old_id, None)
+                    self._symbol_search_pending.pop(old_id, None)
+            if len(self._symbol_search_pending) >= 64 or len(self._symbol_search_used_ids) >= 4096:
+                raise TradingConnectionError("Symbol search pending limit or lifetime limit reached; create a new client")
+            loop = asyncio.get_running_loop()
+            if self._last_symbol_search_at is not None:
+                delay = 1.05 - (loop.time() - self._last_symbol_search_at)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+            if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
+                    or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples):
+                raise TradingValidationError("Broker session changed during symbol search")
+            req_id = broker.client.getReqId()
+            if (not isinstance(req_id, int) or isinstance(req_id, bool) or req_id <= 0
+                    or req_id in wrapper._futures or req_id in wrapper._results or req_id in self._symbol_search_used_ids):
+                raise TradingConnectionError("Invalid broker symbol search request identity")
+            self._symbol_search_used_ids.add(req_id)
+            future = wrapper.startReq(req_id)
+            result_slot = wrapper._results[req_id]
+            self._symbol_search_pending[req_id] = (future, result_slot)
+            self._last_symbol_search_at = loop.time()
+            failed = False
+            timed_out = False
+            try:
+                broker.client.reqMatchingSymbols(req_id, pattern)
+                result = await asyncio.wait_for(future, timeout=timeout)
+            except asyncio.CancelledError:
+                raise
+            except TimeoutError:
+                timed_out = True
+            except Exception:
+                failed = True
+            finally:
+                if wrapper._futures.get(req_id) is not future:
+                    if req_id not in wrapper._futures and wrapper._results.get(req_id) is result_slot:
+                        wrapper._results.pop(req_id, None)
+                    self._symbol_search_pending.pop(req_id, None)
+            if timed_out:
+                raise TradingConnectionError("Broker symbol search timed out")
+            if failed:
+                raise TradingConnectionError("Broker symbol search failed")
+            if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
+                    or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples):
+                raise TradingValidationError("Broker session changed during symbol search")
+            if result is None:
+                raise TradingConnectionError("Broker symbol search returned no response")
+            return list(result)
+
+    async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
+        timeout = self._settings.ib_request_timeout_seconds
+        if not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise TradingValidationError("Contract discovery requires a finite timeout between 0 and 300 seconds")
+        await self.ensure_connected()
+        generation = self._session_generation
+        broker = self._ib
+        contract = Contract(
+            secType=query.sec_type.upper(), conId=query.con_id, symbol=query.symbol.upper(),
+            exchange=query.exchange.upper(), currency=query.currency.upper(),
+            primaryExchange=query.primary_exchange.upper(), localSymbol=query.local_symbol,
+            tradingClass=query.trading_class, lastTradeDateOrContractMonth=query.expiry,
+            strike=query.strike, right=query.right.upper(), multiplier=query.multiplier,
+            secIdType=query.sec_id_type.upper(), secId=query.sec_id, includeExpired=query.include_expired,
+            description=query.description, issuerId=query.issuer_id,
+            deltaNeutralContract=(DeltaNeutralContract(conId=query.delta_neutral.con_id, delta=query.delta_neutral.delta,
+                                  price=query.delta_neutral.price) if query.delta_neutral is not None else None),
+            comboLegs=[ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action,
+                                exchange=leg.exchange, openClose=leg.open_close,
+                                shortSaleSlot=leg.short_sale_slot, designatedLocation=leg.designated_location,
+                                exemptCode=leg.exempt_code) for leg in query.combo_legs],
+        )
+        try:
+            details = list(await asyncio.wait_for(self._ib.reqContractDetailsAsync(contract), timeout=timeout))
+        except Exception:
+            raise TradingConnectionError("Broker contract discovery failed or timed out") from None
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during contract discovery")
+        return details
+
+    async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
+        await self.ensure_connected()
+        generation = self._session_generation
+        broker = self._ib
+        details = await self.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during contract quote")
+        contracts = [item.contract for item in details if item.contract is not None and item.contract.conId == con_id]
+        if len(contracts) != 1:
+            raise ValueError("Contract ID did not resolve to exactly one broker contract")
+        contract = contracts[0]
+        if contract.secType in {"BAG", "CONTFUT"}:
+            raise ValueError("Generic quotes do not support BAG or continuous futures by contract ID")
+        contract.exchange = exchange.upper()
+
+        def has_quote(ticker: Ticker) -> bool:
+            values = generic_quote_values(ticker)
+            return any(values[name] is not None for name in ("bid", "ask", "last", "close"))
+
+        ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True)
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during contract quote")
+        if not has_quote(ticker):
+            ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True)
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during contract quote")
+        return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
+
+    async def combo_contract_quote(self, query: ComboQuoteRequest) -> tuple[Contract, Ticker, str, str | None]:
+        await self.ensure_connected()
+        generation = self._session_generation
+        broker = self._ib
+        # A BAG conId alone does not identify its legs. Preserve the explicit
+        # ordered leg definition instead of qualifying by a shared combo ID.
+        contract = Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
+                            exchange=query.exchange.upper(), comboLegs=[
+            ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action, exchange=leg.exchange.upper(),
+                     openClose=leg.open_close, shortSaleSlot=leg.short_sale_slot,
+                     designatedLocation=leg.designated_location, exemptCode=leg.exempt_code)
+            for leg in query.legs])
+        errors = []
+        ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True, require_sized_sides=True)
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during combination quote")
+        errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
+        if not self.combo_ticker_has_value(ticker):
+            ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True, require_sized_sides=True)
+            if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                raise TradingValidationError("Broker session changed during combination quote")
+            errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
+        if self.combo_ticker_has_value(ticker):
+            return contract, ticker, self.ticker_data_mode(ticker), None
+        note = (f"IB market data error code {errors[-1][0]}" if errors
+                else "IB did not return a sized combination bid or ask before timeout")
+        return contract, ticker, "unavailable", note
+
+
+    async def combo_contract_history(self, query: ComboHistoryRequest):
+        await self.ensure_connected()
+        generation = self._session_generation
+        broker = self._ib
+        contract = Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
+                            exchange=query.exchange.upper(), comboLegs=[
+            ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action, exchange=leg.exchange.upper(),
+                     openClose=leg.open_close, shortSaleSlot=leg.short_sale_slot,
+                     designatedLocation=leg.designated_location, exemptCode=leg.exempt_code)
+            for leg in query.legs])
+        bars = await self.request_historical_bars(contract, symbol=contract.symbol, timeframe=query.timeframe,
+                    duration=query.duration, what_to_show=query.what_to_show.upper(), use_rth=query.use_rth)
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during combination history")
+        return contract, bars
+
+    async def generic_contract_history(self, query: GenericHistoryRequest):
+        await self.ensure_connected()
+        generation = self._session_generation
+        broker = self._ib
+        details = await self.discover_contracts(query.contract)
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during historical request")
+        contracts = [item.contract for item in details if item.contract is not None]
+        if len(contracts) != 1:
+            raise ValueError("Historical request must resolve to exactly one broker contract")
+        contract = contracts[0]
+        if (not contract.secType or (query.contract.sec_type and contract.secType != query.contract.sec_type.upper())
+                or (query.contract.con_id and contract.conId != query.contract.con_id)):
+            raise TradingValidationError("Resolved contract identity does not match the requested identity")
+        if contract.secType == "BAG":
+            raise ValueError("Generic history does not yet support combination contracts")
+        if contract.secType == "CONTFUT" and query.contract.sec_type.upper() != "CONTFUT":
+            raise ValueError("Continuous futures history requires explicit CONTFUT security type")
+        bars = await self.request_historical_bars(
+            contract, symbol=contract.symbol, timeframe=query.timeframe, duration=query.duration,
+            what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+        )
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during historical request")
+        return contract, bars
+
     async def request_historical_bars(
         self,
         contract: Contract,
@@ -379,13 +856,22 @@ class IBGatewayClient:
         what_to_show: str,
         use_rth: bool,
     ) -> list[object]:
+        timeout = self._settings.ib_request_timeout_seconds
+        if not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise TradingValidationError("Historical requests require a finite timeout between 0 and 300 seconds")
         await self.ensure_connected()
+        generation, broker = self._session_generation, self._ib
+
+        def check_session():
+            if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                raise TradingValidationError("Broker session changed during historical request")
         symbol = getattr(contract, "symbol", None) or symbol or "?"
         exchange = getattr(contract, "exchange", None) or "?"
         primary_exchange = getattr(contract, "primaryExchange", None)
 
         async def fetch(*, market_data_type: int) -> list[object]:
-            captured_errors: list[tuple[int, str]] = []
+            check_session()
+            captured_errors: list[tuple[int, int, bool]] = []
 
             def on_error(
                 event_req_id: int,
@@ -393,18 +879,18 @@ class IBGatewayClient:
                 error_string: str,
                 _contract: Contract | None,
             ) -> None:
-                if error_code != 162:
+                if error_code not in {162, 200, 354, 10089, 10167}:
                     return
                 self._logger.warning(
-                    "Historical bars event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s message=%s",
+                    "Historical bars event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s",
                     symbol,
                     exchange,
                     primary_exchange,
                     event_req_id,
                     error_code,
-                    error_string,
                 )
-                captured_errors.append((error_code, error_string))
+                captured_errors.append((event_req_id, error_code,
+                                        self._HISTORICAL_IP_CONFLICT_FRAGMENT in error_string))
 
             self._logger.info(
                 "Requesting historical bars symbol=%s exchange=%s primary_exchange=%s market_data_type=%s timeframe=%s duration=%s what_to_show=%s use_rth=%s",
@@ -417,10 +903,10 @@ class IBGatewayClient:
                 what_to_show,
                 use_rth,
             )
-            self._ib.reqMarketDataType(market_data_type)
-            self._ib.errorEvent.connect(on_error)
+            broker.reqMarketDataType(market_data_type)
+            broker.errorEvent.connect(on_error)
             try:
-                bars = await self._ib.reqHistoricalDataAsync(
+                bars = await broker.reqHistoricalDataAsync(
                     contract,
                     endDateTime="",
                     durationStr=duration,
@@ -432,7 +918,8 @@ class IBGatewayClient:
                     timeout=self._settings.ib_request_timeout_seconds,
                 )
             finally:
-                self._ib.errorEvent.disconnect(on_error)
+                broker.errorEvent.disconnect(on_error)
+            check_session()
             normalized = list(bars or [])
             self._logger.info(
                 "Historical bars response symbol=%s exchange=%s primary_exchange=%s market_data_type=%s bar_count=%s",
@@ -443,59 +930,33 @@ class IBGatewayClient:
                 len(normalized),
             )
             if not normalized:
-                for _, error_string in captured_errors:
-                    if self._HISTORICAL_IP_CONFLICT_FRAGMENT in error_string:
-                        raise RuntimeError(error_string)
+                request_id = getattr(bars, 'reqId', None)
+                matching = [(code, ip_conflict) for event_id, code, ip_conflict in captured_errors
+                            if request_id is not None and event_id == request_id]
+                if matching:
+                    code, ip_conflict = matching[-1]
+                    raise HistoricalBarsBrokerError(code, ip_conflict=ip_conflict)
             return normalized
 
-        try:
-            bars = await fetch(market_data_type=1)
-        except Exception as exc:
-            self._logger.warning(
-                "Live historical bars failed symbol=%s exchange=%s primary_exchange=%s timeframe=%s duration=%s error=%s",
-                symbol,
-                exchange,
-                primary_exchange,
-                timeframe,
-                duration,
-                exc,
-            )
+        failures: list[str] = []
+        for mode in (1, 3):
             try:
-                bars = await fetch(market_data_type=3)
-            except Exception as delayed_exc:
-                raise ValueError(
-                    f"Unable to load historical bars for symbol={symbol} "
-                    f"(exchange={exchange}, primaryExchange={primary_exchange}); "
-                    f"live_error={exc}; delayed_error={delayed_exc}"
-                ) from delayed_exc
-
-        if bars:
-            return bars
-
-        self._logger.warning(
-            "Live historical bars returned empty symbol=%s exchange=%s primary_exchange=%s timeframe=%s duration=%s; retrying delayed mode",
-            symbol,
-            exchange,
-            primary_exchange,
-            timeframe,
-            duration,
-        )
-
-        try:
-            delayed_bars = await fetch(market_data_type=3)
-        except Exception as exc:
-            raise ValueError(
-                f"Unable to load delayed historical bars for symbol={symbol} "
-                f"(exchange={exchange}, primaryExchange={primary_exchange}): {exc}"
-            ) from exc
-
-        if delayed_bars:
-            return delayed_bars
-
-        raise ValueError(
-            f"Historical bar request returned no usable bars for symbol={symbol} "
-            f"(exchange={exchange}, primaryExchange={primary_exchange}) in live or delayed mode"
-        )
+                bars = await fetch(market_data_type=mode)
+            except HistoricalBarsBrokerError as exc:
+                check_session()
+                failures.append(str(exc))
+                continue
+            except TradingValidationError:
+                raise
+            except Exception:
+                check_session()
+                # Exceptions may contain broker payloads or account information.
+                failures.append("Historical request failed; broker details withheld")
+                continue
+            if bars:
+                return bars
+            failures.append("Broker returned no historical bars")
+        raise ValueError("Unable to load historical bars: " + "; ".join(failures))
 
     async def place_order(
         self,
@@ -605,23 +1066,16 @@ class IBGatewayClient:
         stop_price: float | None,
         time_in_force: str | None,
     ) -> Trade:
-        await self.ensure_connected()
-        for trade in self._ib.openTrades():
-            if trade.order.orderId != order_id:
-                continue
-            order = trade.order
-            if quantity is not None:
-                order.totalQuantity = quantity
-            if limit_price is not None:
-                order.lmtPrice = limit_price
-            if stop_price is not None:
-                order.auxPrice = stop_price
-            if time_in_force is not None:
-                order.tif = time_in_force
-            return self._ib.placeOrder(trade.contract, order)
-        raise ValueError(f"Unable to find open order_id={order_id}")
+        raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
-    async def request_market_data(self, contract: Contract, *, market_data_type: int) -> Ticker:
+    async def request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False,
+                                  require_sized_sides: bool = False) -> Ticker:
+        async with self._market_data_lock:
+            return await self._request_market_data(contract, market_data_type=market_data_type, signed_quotes=signed_quotes,
+                                                   require_sized_sides=require_sized_sides)
+
+    async def _request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False,
+                                   require_sized_sides: bool = False) -> Ticker:
         await self.ensure_connected()
         symbol = getattr(contract, "symbol", None) or "?"
         exchange = getattr(contract, "exchange", None) or "?"
@@ -633,40 +1087,78 @@ class IBGatewayClient:
             primary_exchange,
             market_data_type,
         )
+        # ib_async caches tickers by contract even after cancellation. Detach the
+        # old object before subscribing so late ticks and stale prices/Greeks from
+        # an earlier request cannot be mistaken for this observation.
+        wrapper = self._ib.wrapper
+        cached = wrapper.tickers.get(hash(contract))
+        if cached is not None:
+            if any(cached in active for active in wrapper.ticker2ReqId.values()):
+                raise TradingValidationError("Market data subscription already active for this contract")
+            wrapper.tickers.pop(hash(contract), None)
         self._ib.reqMarketDataType(market_data_type)
         try:
             ticker = self._ib.reqMktData(contract, "", False, False)
         except Exception:
-            self._logger.exception(
+            self._logger.warning(
                 "reqMktData failed symbol=%s exchange=%s primary_exchange=%s market_data_type=%s",
                 symbol,
                 exchange,
                 primary_exchange,
                 market_data_type,
             )
-            raise
+            raise TradingConnectionError("Broker market data request failed") from None
+        ticker.marketDataType = market_data_type
         req_id = self._ib.wrapper.ticker2ReqId.get("mktData", {}).get(ticker)
         captured_errors: list[tuple[int, str]] = []
+        # A Ticker may be reused by ib_async. Only ticks observed on this
+        # subscription can establish a side's local receipt time.
+        ticker._etrader_bid_received_at = None
+        ticker._etrader_ask_received_at = None
+        ticker._etrader_bid_received_price = None
+        ticker._etrader_ask_received_price = None
+
+        def on_tick(updated):
+            if any(tick.tickType in {66, 67, 68, 75} for tick in updated.ticks):
+                updated.marketDataType = 3
+            if self.ticker_data_mode(updated) != "live":
+                updated._etrader_bid_received_at = None
+                updated._etrader_ask_received_at = None
+                updated._etrader_bid_received_price = None
+                updated._etrader_ask_received_price = None
+                return
+            now = datetime.now(UTC)
+            for tick in updated.ticks:
+                if tick.tickType == 1:
+                    updated._etrader_bid_received_at = now
+                    updated._etrader_bid_received_price = tick.price
+                elif tick.tickType == 2:
+                    updated._etrader_ask_received_at = now
+                    updated._etrader_ask_received_price = tick.price
+
+        ticker.updateEvent.connect(on_tick)
 
         def on_error(event_req_id: int, error_code: int, error_string: str, _contract: Contract | None):
             if event_req_id != req_id:
                 return
             self._logger.warning(
-                "Market data event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s message=%s",
+                "Market data event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s",
                 symbol,
                 exchange,
                 primary_exchange,
                 req_id,
                 error_code,
-                error_string,
             )
-            captured_errors.append((error_code, error_string))
+            captured_errors.append((error_code, "Broker details withheld"))
 
         self._ib.errorEvent.connect(on_error)
         deadline = asyncio.get_running_loop().time() + self._settings.ib_market_data_timeout_seconds
         try:
             while True:
-                if self.ticker_has_value(ticker):
+                if ((self.combo_ticker_has_value(ticker) if require_sized_sides else
+                     any(generic_quote_values(ticker)[name] is not None for name in ("bid", "ask", "last", "close")) if signed_quotes else self.ticker_has_value(ticker)) and
+                    (market_data_type != 1 or (ticker._etrader_bid_received_at is not None
+                                               and ticker._etrader_ask_received_at is not None))):
                     self._logger.info(
                         "Market data resolved symbol=%s exchange=%s primary_exchange=%s req_id=%s market_data_type=%s data_mode=%s bid=%s ask=%s last=%s close=%s",
                         symbol,
@@ -680,7 +1172,7 @@ class IBGatewayClient:
                         ticker.last,
                         ticker.close,
                     )
-                    return ticker
+                    return copy.copy(ticker)
 
                 if captured_errors:
                     setattr(ticker, "_etrader_market_data_errors", list(captured_errors))
@@ -694,7 +1186,7 @@ class IBGatewayClient:
                             market_data_type,
                             captured_errors,
                         )
-                        return ticker
+                        return copy.copy(ticker)
 
                 if asyncio.get_running_loop().time() >= deadline:
                     if captured_errors:
@@ -712,15 +1204,16 @@ class IBGatewayClient:
                         ticker.last,
                         ticker.close,
                     )
-                    return ticker
+                    return copy.copy(ticker)
 
                 await asyncio.sleep(0.2)
         finally:
+            ticker.updateEvent.disconnect(on_tick)
             self._ib.errorEvent.disconnect(on_error)
             try:
                 self._ib.cancelMktData(contract)
             except Exception:
-                self._logger.exception(
+                self._logger.warning(
                     "cancelMktData failed symbol=%s exchange=%s primary_exchange=%s req_id=%s",
                     symbol,
                     exchange,
@@ -758,11 +1251,11 @@ class IBGatewayClient:
                 return last_ticker
             captured_errors = getattr(last_ticker, "_etrader_market_data_errors", [])
             if captured_errors:
-                code, message = captured_errors[-1]
+                code, _ = captured_errors[-1]
                 raise ValueError(
                     f"Market data error {code} for symbol={symbol} "
-                    f"(exchange={contract.exchange}, primaryExchange={getattr(contract, 'primaryExchange', None)}): "
-                    f"{message}"
+                    f"(exchange={contract.exchange}, primaryExchange={getattr(contract, 'primaryExchange', None)}); "
+                    "broker details withheld"
                 )
             if attempt < attempts:
                 self._logger.warning(
@@ -784,6 +1277,14 @@ class IBGatewayClient:
             if isinstance(value, (int, float)) and math.isfinite(float(value)):
                 return True
         return False
+
+    @staticmethod
+    def combo_ticker_has_value(ticker: Ticker) -> bool:
+        return any(isinstance(price, (int, float)) and not isinstance(price, bool)
+                   and math.isfinite(float(price)) and abs(price) < 1e100
+                   and isinstance(size, (int, float)) and not isinstance(size, bool)
+                   and math.isfinite(float(size)) and 0 < size < 1e100
+                   for price, size in ((ticker.bid, ticker.bidSize), (ticker.ask, ticker.askSize)))
 
     @staticmethod
     def ticker_data_mode(ticker: Ticker) -> str:
