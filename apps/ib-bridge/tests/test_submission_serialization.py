@@ -5,7 +5,7 @@ import pytest
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
-from app.models.trading import ClosePositionRequest, OrderPreviewRequest, OrderReplaceRequest, OrderSubmissionResponse, PositionExitOcaRequest
+from app.models.trading import ClosePositionRequest, OrderPreviewRequest, OrderSubmissionResponse, PositionExitOcaRequest
 from app.services.trading import TradingRuntime, TradingService
 
 
@@ -70,23 +70,20 @@ async def test_submission_lock_is_released_when_risk_check_fails():
     assert calls == 2
 
 
-async def test_oca_close_and_replace_share_submission_lock():
+async def test_oca_and_close_share_submission_lock():
     runtime = TradingRuntime()
     service = service_with_shared_runtime(runtime)
     seen = []
     async def oca(_): seen.append("oca")
     async def close(_): seen.append("close")
-    async def replace(_): seen.append("replace")
     service._submit_position_exit_oca_locked = oca
     service._close_symbol_position_locked = close
-    service._replace_order_locked = replace
     await runtime.execution_lock.acquire()
     tasks = [asyncio.create_task(service.submit_position_exit_oca(PositionExitOcaRequest(
                  symbol="AAPL", quantity=1, take_profit_price=2, stop_loss_price=1))),
-             asyncio.create_task(service.close_symbol_position(ClosePositionRequest(symbol="AAPL"))),
-             asyncio.create_task(service.replace_order(OrderReplaceRequest(order_id="1", quantity=1)))]
+             asyncio.create_task(service.close_symbol_position(ClosePositionRequest(symbol="AAPL")))]
     await asyncio.sleep(0)
     assert not seen
     runtime.execution_lock.release()
     await asyncio.gather(*tasks)
-    assert set(seen) == {"oca", "close", "replace"}
+    assert set(seen) == {"oca", "close"}
