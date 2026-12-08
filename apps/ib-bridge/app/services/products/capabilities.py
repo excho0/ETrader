@@ -29,6 +29,7 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
         if sec_type == 'BAG':
             item.generic_quote = item.generic_history = item.generic_position_pnl = 'unsupported'
             item.explicit_combo_quote = 'conditional'
-            item.notes.append('Shared BAG identifiers require explicit combination legs for quotes.')
+            item.explicit_combo_history = 'conditional'
+            item.notes.append('Shared BAG identifiers require explicit combination legs for quotes and history.')
         result.append(item)
     return ContractCapabilitiesResponse(products=result)
