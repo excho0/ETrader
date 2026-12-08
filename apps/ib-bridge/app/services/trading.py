@@ -3212,6 +3212,9 @@ class TradingService:
             potential_long = exposure.current_position + exposure.open_buy_quantity + (request.quantity if request.action == "BUY" else 0)
             potential_short = exposure.current_position - exposure.open_sell_quantity - (request.quantity if request.action == "SELL" else 0)
             estimated_resulting_position_notional = max(abs(potential_long), abs(potential_short)) * position_reference_price
+            if not all(math.isfinite(value) for value in (estimated_notional, potential_long, potential_short,
+                                                           estimated_resulting_position_notional)):
+                raise TradingValidationError("Risk estimate exceeds the supported numeric range")
             if account_risk.account and account_risk.base_currency not in (None, "", "BASE") and quote_currency == account_risk.base_currency:
                 fx_rate = 1.0
             elif account_risk.account and account_risk.base_currency not in (None, "", "BASE"):
@@ -3226,7 +3229,9 @@ class TradingService:
                     estimated_resulting_position_notional_base = converted_position
             if estimated_notional_base is None or estimated_resulting_position_notional_base is None:
                 blockers.append("Cannot compare policy limits: account base-currency valuation is unavailable")
-            if estimated_resulting_position_notional_base is None or account_risk.net_liquidation is None or account_risk.net_liquidation <= 0:
+            if (exposure.open_orders_without_known_price or estimated_resulting_position_notional_base is None
+                    or account_risk.net_liquidation is None or not math.isfinite(account_risk.net_liquidation)
+                    or account_risk.net_liquidation <= 0):
                 blockers.append("Cannot calculate concentration: account currency, exchange rate, or net liquidation is unavailable")
             else:
                 concentration_after_trade_percent = estimated_resulting_position_notional_base / account_risk.net_liquidation * 100
@@ -3243,6 +3248,8 @@ class TradingService:
                     "Estimated resulting position notional "
                     f"{estimated_resulting_position_notional_base:.2f} {account_risk.base_currency} exceeds {profile.name} max_position_notional={profile.max_position_notional:.2f}"
                 )
+            elif exposure.open_orders_without_known_price:
+                blockers.append("Cannot compare position notional: visible order prices are unavailable")
             elif estimated_resulting_position_notional_base is not None:
                 checks.append("Estimated resulting position notional is within policy limit")
 
@@ -3254,8 +3261,10 @@ class TradingService:
                     "Estimated symbol concentration after trade "
                     f"{concentration_after_trade_percent:.2f}% exceeds {profile.name} max_symbol_concentration_pct={profile.max_symbol_concentration_pct:.2f}%"
                 )
-            elif concentration_after_trade_percent is not None:
+            elif concentration_after_trade_percent is not None and math.isfinite(concentration_after_trade_percent):
                 checks.append("Estimated symbol concentration is within policy limit")
+            elif concentration_after_trade_percent is not None:
+                blockers.append("Cannot calculate concentration: numeric range exceeded")
 
             gross_position_value = account_risk.gross_position_value
             pending_notional_base = ((exposure.open_buy_quantity + exposure.open_sell_quantity) * position_reference_price * fx_rate
@@ -5245,12 +5254,14 @@ class TradingService:
             contract_id = getattr(contract, "conId", 0)
             currency = getattr(contract, "currency", "")
             multiplier = str(getattr(contract, "multiplier", "") or "")
-            total = cls._normalize_optional_float(getattr(order, "totalQuantity", None))
-            remaining = cls._normalize_optional_float(getattr(trade.orderStatus, "remaining", None))
+            raw_total = getattr(order, "totalQuantity", None)
+            raw_remaining = getattr(trade.orderStatus, "remaining", None)
+            total = None if isinstance(raw_total, bool) else cls._normalize_optional_float(raw_total)
+            remaining = None if isinstance(raw_remaining, bool) else cls._normalize_optional_float(raw_remaining)
             if (not base_currency or cls._preferred_account(summary) != account or not contract_id
                     or getattr(contract, "secType", "") not in {"STK", "CASH"} or multiplier not in {"", "1"}
                     or not currency or getattr(order, "action", "") not in {"BUY", "SELL"}
-                    or total is None or total <= 0 or (remaining is not None and remaining > total)):
+                    or total is None or total <= 0 or (remaining is not None and (remaining < 0 or remaining > total))):
                 unvalued += 1
                 continue
             matches = [item for item in portfolio if item.account == account and item.contract.conId == contract_id]

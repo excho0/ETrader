@@ -85,3 +85,16 @@ async def test_reconnect_during_observation_is_rejected():
     svc._client.risk_open_trades = changed
     with pytest.raises(TradingValidationError, match='session changed'):
         await exposure(svc)
+
+
+@pytest.mark.parametrize('con_id', [123, 999])
+async def test_existing_fx_position_is_unmodeled(con_id):
+    fx = position(con_id=con_id, quantity=-2)
+    fx.contract.secType = 'CASH'
+    fx.contract.multiplier = '1'
+    assert (await exposure(make_service(positions=[fx]))).unmodeled_position_count == 1
+
+
+async def test_invalid_quantity_on_other_position_is_rejected():
+    with pytest.raises(TradingValidationError, match='position quantity is invalid'):
+        await exposure(make_service(positions=[position(con_id=999, quantity=float('nan'))]))
