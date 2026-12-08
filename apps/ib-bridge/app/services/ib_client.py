@@ -45,6 +45,11 @@ class IBGatewayClient:
         self._ib = IB()
         self._lock = asyncio.Lock()
         self._market_data_lock = asyncio.Lock()
+        self._symbol_search_lock = asyncio.Lock()
+        self._last_symbol_search_at: float | None = None
+        self._symbol_search_generation: int | None = None
+        self._symbol_search_pending: dict[int, tuple[object, object]] = {}
+        self._symbol_search_used_ids: set[int] = set()
         self._generic_pnl_lock = asyncio.Lock()
         self._generic_pnl_poisoned_generation: int | None = None
         self._depth_venues_lock = asyncio.Lock()
@@ -535,6 +540,68 @@ class IBGatewayClient:
                     raise TradingValidationError("Broker session changed during market-depth venue request")
                 return list(rows)
             raise TradingValidationError("Market-depth venue request failed; reconnect before retrying")
+
+    async def search_stock_symbols(self, pattern: str):
+        timeout = self._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not 0 < timeout <= 300 or not math.isfinite(timeout)):
+            raise TradingValidationError("Symbol search requires a finite timeout")
+        async with self._symbol_search_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            wrapper = self._ib.wrapper
+            if self._symbol_search_generation != generation:
+                self._symbol_search_generation = generation
+                self._symbol_search_pending.clear()
+                self._symbol_search_used_ids.clear()
+            for old_id, (old_future, old_result) in list(self._symbol_search_pending.items()):
+                if wrapper._futures.get(old_id) is not old_future:
+                    if old_id not in wrapper._futures and wrapper._results.get(old_id) is old_result:
+                        wrapper._results.pop(old_id, None)
+                    self._symbol_search_pending.pop(old_id, None)
+            if len(self._symbol_search_pending) >= 64 or len(self._symbol_search_used_ids) >= 4096:
+                raise TradingConnectionError("Symbol search pending limit reached; reconnect before retrying")
+            loop = asyncio.get_running_loop()
+            if self._last_symbol_search_at is not None:
+                delay = 1.05 - (loop.time() - self._last_symbol_search_at)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+            if not self.is_connected() or self._session_generation != generation:
+                raise TradingValidationError("Broker session changed during symbol search")
+            req_id = self._ib.client.getReqId()
+            if (not isinstance(req_id, int) or isinstance(req_id, bool) or req_id <= 0
+                    or req_id in wrapper._futures or req_id in wrapper._results or req_id in self._symbol_search_used_ids):
+                raise TradingConnectionError("Invalid broker symbol search request identity")
+            self._symbol_search_used_ids.add(req_id)
+            future = wrapper.startReq(req_id)
+            result_slot = wrapper._results[req_id]
+            self._symbol_search_pending[req_id] = (future, result_slot)
+            self._last_symbol_search_at = loop.time()
+            failed = False
+            timed_out = False
+            try:
+                self._ib.client.reqMatchingSymbols(req_id, pattern)
+                result = await asyncio.wait_for(future, timeout=timeout)
+            except asyncio.CancelledError:
+                raise
+            except TimeoutError:
+                timed_out = True
+            except Exception:
+                failed = True
+            finally:
+                if wrapper._futures.get(req_id) is not future:
+                    if req_id not in wrapper._futures and wrapper._results.get(req_id) is result_slot:
+                        wrapper._results.pop(req_id, None)
+                    self._symbol_search_pending.pop(req_id, None)
+            if timed_out:
+                raise TradingConnectionError("Broker symbol search timed out")
+            if failed:
+                raise TradingConnectionError("Broker symbol search failed")
+            if not self.is_connected() or self._session_generation != generation:
+                raise TradingValidationError("Broker session changed during symbol search")
+            if result is None:
+                raise TradingConnectionError("Broker symbol search returned no response")
+            return list(result)
 
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
         timeout = self._settings.ib_request_timeout_seconds
