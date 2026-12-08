@@ -1842,17 +1842,22 @@ class TradingService:
 
         current_position = 0.0
         average_cost: float | None = None
+        unmodeled_position_count = 0
         for position in positions:
             if not position.account or not str(position.account).strip():
                 raise TradingValidationError("Cannot assess exposure: a position has no account identity")
             if position.account != account:
                 continue
+            position_quantity = self._normalize_optional_float(position.position)
+            if position_quantity is None:
+                raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
+            sec_type = str(getattr(position.contract, "secType", "") or "").upper()
+            multiplier = str(getattr(position.contract, "multiplier", "") or "")
+            if position_quantity and (sec_type not in {"STK", "CASH"} or multiplier not in {"", "1"}):
+                unmodeled_position_count += 1
             if not position.contract.conId:
                 raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
             if position.contract.conId == contract.conId:
-                position_quantity = self._normalize_optional_float(position.position)
-                if position_quantity is None:
-                    raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
                 current_position += position_quantity
                 if not math.isfinite(current_position):
                     raise TradingValidationError("Cannot assess exposure: aggregate position is invalid")
@@ -1921,6 +1926,7 @@ class TradingService:
             open_order_count=open_order_count,
             highest_known_open_order_price=highest_known_open_order_price,
             open_orders_without_known_price=open_orders_without_known_price,
+            unmodeled_position_count=unmodeled_position_count,
             other_open_order_count=len(other_trades),
             other_open_orders_unvalued=other_unvalued,
             other_open_order_base_currency=other_base_currency,
@@ -2147,6 +2153,9 @@ class TradingService:
 
         if exposure.open_orders_without_known_price:
             blockers.append("Cannot assess pending exposure: visible open orders have no usable limit or stop price")
+
+        if exposure.unmodeled_position_count:
+            blockers.append("Cannot assess gross exposure: existing positions include products without a verified exposure model")
 
         if reference_price is None:
             blockers.append("Unable to estimate notional because no reliable reference price is available")
