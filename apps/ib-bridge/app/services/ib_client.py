@@ -566,18 +566,26 @@ class IBGatewayClient:
         return contract, bars
 
     async def option_chains(self, query: OptionChainRequest):
+        await self.ensure_connected()
+        generation = self._session_generation
         details = await self.discover_contracts(ContractDiscoveryRequest(
             con_id=query.underlying_con_id, exchange=query.underlying_exchange))
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during option chain discovery")
         contracts = [item.contract for item in details if item.contract is not None
                      and item.contract.conId == query.underlying_con_id]
         if len(contracts) != 1:
             raise ValueError("Underlying ID did not resolve to exactly one broker contract")
         underlying = contracts[0]
+        if not underlying.secType or not underlying.symbol:
+            raise TradingValidationError("Underlying contract identity is incomplete")
         if underlying.secType == "FUT" and not query.futures_options_exchange:
             raise ValueError("Futures options require futures_options_exchange")
         chains = await asyncio.wait_for(self._ib.reqSecDefOptParamsAsync(
             underlying.symbol, query.futures_options_exchange.upper(),
             underlying.secType, underlying.conId), timeout=self._settings.ib_request_timeout_seconds)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during option chain discovery")
         return underlying, list(chains)
 
     async def request_historical_bars(
