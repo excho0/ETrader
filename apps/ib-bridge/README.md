@@ -114,6 +114,11 @@ MCP_HTTP_ISSUER_URL=http://localhost:8040
 MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 ```
 
+`IB_REQUEST_TIMEOUT_SECONDS` defaults to 30 and must be finite, greater than zero,
+and no more than 300 seconds. Update existing configurations outside this range
+before deploying; invalid values prevent startup. Account-summary observation
+uses this as a per-step timeout, subject to cooperative async cancellation.
+
 ## Live Safety
 
 Real-money order submission is **not ready**. Keep `ALLOW_LIVE_ORDERS=false`

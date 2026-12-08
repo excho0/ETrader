@@ -5,6 +5,7 @@ owns, preserving every other callback and discarding late rows for owned IDs.
 The hook relies on the pinned ib_async callback interface.
 """
 import asyncio
+import math
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
@@ -68,10 +69,18 @@ class AccountSummaryObserver:
         state['ended'] = True
         self.original_end(req_id)
 
+    def _request_timeout(self) -> float:
+        timeout = self.client._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or timeout <= 0 or timeout > 300 or not math.isfinite(timeout)):
+            raise TradingConnectionError('Invalid account summary request timeout')
+        return float(timeout)
+
     @asynccontextmanager
     async def _hold_lock(self):
+        timeout = self._request_timeout()
         try:
-            await asyncio.wait_for(self.lock.acquire(), timeout=self.client._settings.ib_request_timeout_seconds)
+            await asyncio.wait_for(self.lock.acquire(), timeout=timeout)
         except TimeoutError:
             raise TradingConnectionError('Account summary observation queue timed out') from None
         try:
@@ -80,8 +89,9 @@ class AccountSummaryObserver:
             self.lock.release()
 
     async def _bounded_call(self, operation, *, timeout_message: str, failure_message: str):
+        timeout = self._request_timeout()
         try:
-            return await asyncio.wait_for(operation(), timeout=self.client._settings.ib_request_timeout_seconds)
+            return await asyncio.wait_for(operation(), timeout=timeout)
         except asyncio.CancelledError:
             raise
         except TimeoutError:
@@ -133,7 +143,7 @@ class AccountSummaryObserver:
                 state['future'] = future
                 sent = True
                 self.ib.client.reqAccountSummary(req_id, 'All', TAGS)
-                await asyncio.wait_for(future, timeout=self.client._settings.ib_request_timeout_seconds)
+                await asyncio.wait_for(future, timeout=self._request_timeout())
                 if errors or state['overflow'] or state['invalid'] or not state['ended'] or not self._hooks_intact():
                     raise TradingConnectionError('Broker account summary failed or exceeded the observation limit')
                 accounts_after = list(await self._bounded_call(self.client.managed_accounts,
