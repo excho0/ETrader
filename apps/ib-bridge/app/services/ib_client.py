@@ -5,6 +5,7 @@ from typing import Literal, TypedDict
 from ib_async import AccountValue, Contract, ContractDetails, Fill, IB, Order, PnL, PnLSingle, Position, Ticker, Trade
 
 from app.core.config import Settings
+from app.core.errors import TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import ContractDiscoveryRequest, InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
@@ -624,21 +625,7 @@ class IBGatewayClient:
         stop_price: float | None,
         time_in_force: str | None,
     ) -> Trade:
-        await self.ensure_connected()
-        for trade in self._ib.openTrades():
-            if trade.order.orderId != order_id:
-                continue
-            order = trade.order
-            if quantity is not None:
-                order.totalQuantity = quantity
-            if limit_price is not None:
-                order.lmtPrice = limit_price
-            if stop_price is not None:
-                order.auxPrice = stop_price
-            if time_in_force is not None:
-                order.tif = time_in_force
-            return self._ib.placeOrder(trade.contract, order)
-        raise ValueError(f"Unable to find open order_id={order_id}")
+        raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
     async def request_market_data(self, contract: Contract, *, market_data_type: int) -> Ticker:
         await self.ensure_connected()

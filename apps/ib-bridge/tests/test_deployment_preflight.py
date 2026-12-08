@@ -1,0 +1,66 @@
+import json
+import subprocess
+
+import pytest
+
+from scripts.deployment_preflight import _inspect, assess
+
+
+AGENT_SECRET = "agent-private-token-0123456789abcdef"
+EXEC_SECRET = "execute-private-token-0123456789abcd"
+
+
+def container(environment=None, host="127.0.0.1", mode="bridge"):
+    env = {
+        "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false", "MCP_STDIO_AUTH_BYPASS": "false",
+        "ALLOW_LIVE_ORDERS": "false", "ALLOW_PAPER_ORDERS": "false", "IB_READ_ONLY": "true", "ENV": "prod",
+        "IB_TARGET_MODE": "paper", "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
+    }
+    env.update(environment or {})
+    return {"Config": {"Env": [f"{key}={value}" for key, value in env.items()]},
+            "State": {"Running": True}, "HostConfig": {"NetworkMode": mode},
+            "NetworkSettings": {"Ports": {"8040/tcp": [{"HostIp": host, "HostPort": "8040"}]}}}
+
+
+def test_safe_explicit_configuration_and_no_credential_leak():
+    result = assess(container(), container(host="::1"))
+    assert result["blocker_count"] == 0
+    serialized = json.dumps(result)
+    assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
+    assert "does not verify" in result["notice"]
+
+
+def test_wildcard_ipv4_ipv6_and_auth_bypasses_are_blockers():
+    bridge = container({"AUTH_ENABLED": "false", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "true",
+                        "MCP_STDIO_AUTH_BYPASS": "true", "ALLOW_LIVE_ORDERS": "true"}, host="0.0.0.0")
+    result = assess(bridge, container(host="::"))
+    codes = {item["code"] for item in result["findings"]}
+    assert {"bridge_port_exposed", "broker_port_exposed", "auth_unsafe", "mcp_http_bypass_unsafe",
+            "mcp_stdio_bypass_unsafe", "live_orders_unsafe"} <= codes
+    assert AGENT_SECRET not in json.dumps(result)
+
+
+def test_missing_explicit_settings_and_missing_broker_are_not_reported_safe():
+    bridge = container()
+    bridge["Config"]["Env"] = []
+    result = assess(bridge, None)
+    codes = {item["code"] for item in result["findings"]}
+    assert {"auth_unknown", "mcp_http_bypass_unknown", "mcp_stdio_bypass_unknown", "live_orders_unknown",
+            "tokens_invalid", "environment_not_prod", "target_not_explicit", "broker_not_inspected"} <= codes
+    assert result["blocker_count"] > 0
+
+
+def test_host_network_and_stopped_or_unhealthy_containers_are_blocked():
+    bridge = container(mode="host")
+    bridge["State"] = {"Running": False, "Health": {"Status": "unhealthy"}}
+    codes = {item["code"] for item in assess(bridge, container())["findings"]}
+    assert {"bridge_host_network", "bridge_not_running", "bridge_unhealthy"} <= codes
+
+
+def test_docker_errors_never_include_raw_output(monkeypatch):
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, "docker", output=AGENT_SECRET, stderr=EXEC_SECRET)
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(RuntimeError) as result:
+        _inspect("bridge")
+    assert AGENT_SECRET not in str(result.value) and EXEC_SECRET not in str(result.value)
