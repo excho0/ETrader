@@ -451,3 +451,56 @@ async def test_pair_scope_rejects_requester_column_inconsistency(db):
     ApprovalMandateStore.update(requester='other').where(ApprovalMandateStore.mandate_id == created.mandate_id).execute()
     with pytest.raises(TradingValidationError, match='data is invalid'):
         await svc.get_approval_mandate(created.mandate_id)
+
+
+async def test_leg_markers_are_atomic_ordered_and_never_evidence_of_acceptance(db):
+    from app.services import execution_guard, oca_leg_journal
+    svc, created = await approved_intent_service()
+    with execution_guard.hold('test_oca_legs'):
+        await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+        rows = lambda: database.execute_sql('SELECT leg_index, state FROM oca_leg_journal ORDER BY leg_index').fetchall()
+        assert rows() == [(0, 'planned'), (1, 'planned')]
+        with pytest.raises(TradingValidationError):
+            oca_leg_journal.mark_attempted(order(), account='DU123', leg=1)
+        with pytest.raises(TradingValidationError):
+            oca_leg_journal.mark_attempted(order(quantity=3), account='DU123', leg=0)
+        with pytest.raises(TradingValidationError):
+            oca_leg_journal.mark_attempted(order(), account='DU999', leg=0)
+        assert execution_guard.status()['phase'] == 'pre_effect'
+        oca_leg_journal.mark_attempted(order(), account='DU123', leg=0)
+        assert execution_guard.status()['phase'] == 'effect_possible'
+        assert rows() == [(0, 'attempted'), (1, 'planned')]
+        with pytest.raises(TradingValidationError):
+            oca_leg_journal.mark_attempted(order(), account='DU123', leg=0)
+        oca_leg_journal.mark_attempted(order(), account='DU123', leg=1)
+        assert rows() == [(0, 'attempted'), (1, 'attempted')]
+        events = AuditEventRecord.select().where(AuditEventRecord.event_type == 'oca_leg_send_attempted')
+        assert events.count() == 2 and all(e.status == 'outcome_unknown' for e in events)
+
+
+async def test_failed_leg_audit_rolls_back_effect_marker_and_leg_state(db):
+    from app.services import execution_guard, oca_leg_journal
+    svc, created = await approved_intent_service()
+    with execution_guard.hold('test_oca_legs'):
+        await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+        database.execute_sql("CREATE TRIGGER reject_leg_audit BEFORE INSERT ON audit_event_record "
+                             "WHEN NEW.event_type = 'oca_leg_send_attempted' BEGIN SELECT RAISE(ABORT, 'audit failure'); END")
+        with pytest.raises(IntegrityError):
+            oca_leg_journal.mark_attempted(order(), account='DU123', leg=0)
+        assert execution_guard.status()['phase'] == 'pre_effect'
+        assert database.execute_sql('SELECT state FROM oca_leg_journal ORDER BY leg_index').fetchall() == [('planned',), ('planned',)]
+
+
+async def test_leg_initialization_failure_rolls_back_mandate_and_intent(db):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard
+    svc, created = await approved_intent_service()
+    database.execute_sql("CREATE TRIGGER reject_second_leg BEFORE INSERT ON oca_leg_journal "
+                         "WHEN NEW.leg_index = 1 BEGIN SELECT RAISE(ABORT, 'leg failure'); END")
+    with execution_guard.hold('test_oca_legs'):
+        with pytest.raises(IntegrityError):
+            await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+    assert ApprovalMandateStore.get_by_id(created.mandate_id).status == 'approved'
+    assert SubmissionIntent.select().count() == 0
+    assert database.execute_sql('SELECT COUNT(*) FROM oca_leg_journal').fetchone()[0] == 0
+    assert AuditEventRecord.select().where(AuditEventRecord.event_type == 'oca_pair_approval_mandate_consumed').count() == 0
