@@ -1866,6 +1866,19 @@ class TradingService:
         )
         return f"{venue} is currently closed per IB trading hours"
 
+    @property
+    def quote_request_timeout_seconds(self) -> float:
+        # Qualification plus one live and up to three delayed observations,
+        # including the delayed retry backoff, all share one bounded deadline.
+        return (max(0.0, self._settings.ib_connect_timeout_seconds)
+                + max(0.0, self._settings.ib_request_timeout_seconds)
+                + 4 * self._settings.ib_market_data_timeout_seconds + 3.0)
+
+    @property
+    def quote_total_timeout_seconds(self) -> float:
+        # Include the optional venue lookup and a small response margin.
+        return self.quote_request_timeout_seconds + self._settings.ib_market_data_timeout_seconds + 3.0
+
     async def get_market_quote(
         self,
         spec: InstrumentContractSpec,
@@ -1880,14 +1893,18 @@ class TradingService:
                     spec.primary_exchange,
                     cache_key,
                 )
-                closed_note = await asyncio.wait_for(
-                    self._instrument_closed_note(spec),
-                    timeout=self._settings.ib_market_data_timeout_seconds + 1.0,
-                )
+                try:
+                    closed_note = await asyncio.wait_for(
+                        self._instrument_closed_note(spec),
+                        timeout=self._settings.ib_market_data_timeout_seconds + 1.0,
+                    )
+                except asyncio.TimeoutError:
+                    closed_note = None
+                    self._logger.warning("Venue-hours lookup timed out for symbol=%s", spec.symbol)
                 try:
                     quote = await asyncio.wait_for(
                         self._client.market_quote(spec),
-                        timeout=self._settings.ib_market_data_timeout_seconds + 1.0,
+                        timeout=self.quote_request_timeout_seconds,
                     )
                 except asyncio.TimeoutError:
                     self._logger.warning(

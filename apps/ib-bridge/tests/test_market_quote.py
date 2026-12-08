@@ -86,6 +86,51 @@ async def test_market_snapshot_cache_is_bound_to_connection_generation() -> None
 
 
 @pytest.mark.asyncio
+async def test_quote_can_complete_after_single_request_timeout():
+    import asyncio
+    service = TradingService(Settings(env='test', ib_market_data_timeout_seconds=0.01))
+    async def closed_note(_spec): return None
+    async def delayed_quote(_spec):
+        await asyncio.sleep(1.1)  # Longer than the old outer budget of 1.01 seconds.
+        return {'ticker': SimpleNamespace(bid=100, ask=101, last=100, close=99), 'data_mode': 'delayed'}
+    service._instrument_closed_note = closed_note
+    service._client = SimpleNamespace(market_quote=delayed_quote)
+    result = await service.get_market_quote(InstrumentContractSpec(symbol='AAPL'))
+    assert result.data_mode == 'delayed' and result.quote_available
+
+
+@pytest.mark.asyncio
+async def test_venue_lookup_timeout_does_not_discard_quote():
+    import asyncio
+    service = TradingService(Settings(env='test', ib_market_data_timeout_seconds=0.01))
+    async def closed_note(_spec): await asyncio.sleep(2)
+    async def quote(_spec):
+        return {'ticker': SimpleNamespace(bid=100, ask=101, last=100, close=99), 'data_mode': 'delayed'}
+    service._instrument_closed_note = closed_note
+    service._client = SimpleNamespace(market_quote=quote)
+    result = await service.get_market_quote(InstrumentContractSpec(symbol='AAPL'))
+    assert result.data_mode == 'delayed' and result.quote_available
+
+
+@pytest.mark.asyncio
+async def test_quote_deadline_cancels_hung_broker_request(monkeypatch):
+    import asyncio
+    service = TradingService(Settings(env='test'))
+    monkeypatch.setattr(TradingService, 'quote_request_timeout_seconds', property(lambda self: 0.01))
+    cancelled = []
+    async def closed_note(_spec): return None
+    async def hung_quote(_spec):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+    service._instrument_closed_note = closed_note
+    service._client = SimpleNamespace(market_quote=hung_quote)
+    result = await service.get_market_quote(InstrumentContractSpec(symbol='AAPL'))
+    assert result.data_mode == 'unavailable' and not result.quote_available and cancelled == [True]
+
+
+@pytest.mark.asyncio
 async def test_quote_receipt_times_are_per_side_and_subscription():
     import asyncio
     from eventkit import Event
