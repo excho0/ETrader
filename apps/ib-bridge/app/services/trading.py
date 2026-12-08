@@ -1709,11 +1709,18 @@ class TradingService:
 
     async def get_account_risk_snapshot(self) -> AccountRiskSnapshotResponse:
         async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            if not accounts or any(not isinstance(account, str) or not account for account in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            generation = self._client._session_generation
             summary = await self._client.account_summary()
             positions = await self._client.positions()
             trades = await self._client.open_trades()
+            if (not self._client.is_connected() or self._client._session_generation != generation
+                    or await self._client.managed_accounts() != accounts):
+                raise TradingValidationError("Broker session changed during account risk observation")
 
-        account = self._preferred_account(summary)
+        account = accounts[0] if len(accounts) == 1 and self._preferred_account(summary) == accounts[0] else None
         base_currency = self._account_base_currency(summary, account)
         profile = self._policy_profile()
 
@@ -1726,8 +1733,10 @@ class TradingService:
             total_cash_value=self._base_currency_amount(summary, "TotalCashValue", account, base_currency),
             gross_position_value=self._base_currency_amount(summary, "GrossPositionValue", account, base_currency),
             cushion=self._summary_float(summary, "Cushion", account=account, currency="") if account else None,
-            position_count=len(positions),
-            open_order_count=len(trades),
+            position_count=(sum(item.account == account for item in positions)
+                            if account and all(getattr(item, 'account', None) for item in positions) else None),
+            open_order_count=(sum(item.order.account == account for item in trades)
+                              if account and all(getattr(getattr(item, 'order', None), 'account', None) for item in trades) else None),
             connected_mode=self._client.connected_mode,
             max_order_quantity=self._settings.max_order_quantity,
             paper_order_submission_enabled=self._settings.allow_paper_orders,
@@ -1736,11 +1745,18 @@ class TradingService:
 
     async def get_portfolio_risk_snapshot(self) -> PortfolioRiskSnapshotResponse:
         async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            if not accounts or any(not isinstance(account, str) or not account for account in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            generation = self._client._session_generation
             positions = await self._client.positions()
             summary = await self._client.account_summary()
             portfolio = await self._client.portfolio()
+            if (not self._client.is_connected() or self._client._session_generation != generation
+                    or await self._client.managed_accounts() != accounts):
+                raise TradingValidationError("Broker session changed during portfolio risk observation")
 
-        account = self._preferred_account(summary)
+        account = accounts[0] if len(accounts) == 1 and self._preferred_account(summary) == accounts[0] else None
         base_currency = self._account_base_currency(summary, account)
         net_liquidation = self._base_currency_amount(summary, "NetLiquidation", account, base_currency)
         warnings: list[str] = []

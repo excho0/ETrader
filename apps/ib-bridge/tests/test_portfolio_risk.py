@@ -10,6 +10,12 @@ def value(tag, value, currency, account="DU1"):
     return SimpleNamespace(tag=tag, value=str(value), currency=currency, account=account)
 
 
+class RiskSession:
+    _session_generation = 1
+    def is_connected(self): return True
+    async def managed_accounts(self): return ['DU1']
+
+
 @pytest.mark.asyncio
 async def test_portfolio_uses_broker_value_and_converts_to_base():
     contract = SimpleNamespace(conId=42, symbol="INTC", currency="USD", secType="STK")
@@ -17,7 +23,7 @@ async def test_portfolio_uses_broker_value_and_converts_to_base():
     portfolio = SimpleNamespace(account="DU1", contract=contract, position=4, marketPrice=55.295, marketValue=221.18)
     summary = [value("NetLiquidation", 3380574.43, "ILS"), value("ExchangeRate", 3.3066199, "USD", "All")]
 
-    class Client:
+    class Client(RiskSession):
         async def positions(self): return [position]
         async def portfolio(self): return [portfolio]
         async def account_summary(self): return summary
@@ -55,7 +61,7 @@ async def test_portfolio_discrepancies_do_not_report_complete_valuation():
     item = SimpleNamespace(account='DU1', contract=contract, position=4, marketPrice=11, marketValue=44)
     summary = [value('NetLiquidation', 1000, 'USD')]
 
-    class Client:
+    class Client(RiskSession):
         position_rows = []
         portfolio_rows = [item]
         async def positions(self): return self.position_rows
@@ -104,7 +110,7 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
     position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=10)
     portfolio = SimpleNamespace(account='DU1', contract=contract, position=2, marketPrice=11, marketValue=22)
     summary = [value('NetLiquidation', 1000, 'USD')]
-    class Client:
+    class Client(RiskSession):
         async def positions(self): return [position]
         async def portfolio(self): return [portfolio]
         async def account_summary(self): return summary
