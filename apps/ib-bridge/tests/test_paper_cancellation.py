@@ -94,7 +94,9 @@ async def test_service_uses_execution_lock_and_returns_pending_notice():
 
 @pytest.fixture(autouse=True)
 def isolated_guard_boundary(monkeypatch):
+    from contextlib import nullcontext
     from app.services import execution_guard
+    monkeypatch.setattr(execution_guard, "hold", lambda _: nullcontext())
     monkeypatch.setattr(execution_guard, "assert_owned", lambda: None)
     monkeypatch.setattr(execution_guard, "mark_effect_possible", lambda: None)
 
