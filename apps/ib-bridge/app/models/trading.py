@@ -977,6 +977,8 @@ class PolicyProfileResponse(BaseModel):
     max_position_notional: float
     max_symbol_concentration_pct: float
     max_daily_new_exposure: float
+    daily_exposure_accounting_available: bool = False
+    daily_exposure_notice: str = "The configured daily threshold currently limits an estimated gross exposure, not cumulative daily exposure."
     max_open_orders_per_symbol: int
     block_delayed_market_orders: bool
     max_market_spread_bps: float
