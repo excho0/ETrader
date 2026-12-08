@@ -1182,8 +1182,10 @@ class TradingService:
                     PositionResponse(
                         instrument_type=self._instrument_type_from_contract(item.contract),
                         account=item.account,
+                        con_id=item.contract.conId if item.contract.conId > 0 else None,
                         symbol=item.contract.symbol,
                         exchange=item.contract.exchange,
+                        primary_exchange=getattr(item.contract, 'primaryExchange', None) or None,
                         currency=item.contract.currency,
                         position=float(item.position),
                         average_cost=float(item.avgCost),
@@ -3593,10 +3595,27 @@ class TradingService:
 
     async def flatten_all_positions(self) -> list[OrderSubmissionResponse]:
         positions = await self.get_positions()
-        submissions: list[OrderSubmissionResponse] = []
+        actionable = []
+        identities = set()
         for position in positions:
-            if math.isclose(position.position, 0.0):
+            quantity = self._normalize_optional_float(position.position)
+            if quantity is None:
+                raise TradingValidationError("Cannot flatten: position quantity is invalid")
+            if quantity == 0:
                 continue
+            if not position.account or not position.con_id or position.con_id <= 0:
+                raise TradingValidationError("Cannot flatten: position account or contract ID is missing")
+            identity = (position.account, position.con_id)
+            if identity in identities:
+                raise TradingValidationError("Cannot flatten: duplicate position identity")
+            identities.add(identity)
+            actionable.append(position)
+        if actionable:
+            binding = await self._capture_paper_order_binding()
+            if any(position.account != binding[1] for position in actionable):
+                raise TradingValidationError("Cannot flatten positions outside the verified paper account")
+        submissions: list[OrderSubmissionResponse] = []
+        for position in actionable:
             try:
                 submissions.append(
                     await self.close_symbol_position(
@@ -3605,10 +3624,12 @@ class TradingService:
                             symbol=position.symbol,
                             exchange=position.exchange or "SMART",
                             currency=position.currency,
-                            primary_exchange=None,
+                            primary_exchange=position.primary_exchange,
                             time_in_force="DAY",
                             client_request_id=f"flatten-{position.symbol}-{uuid4()}",
-                        )
+                        ),
+                        expected_contract_id=position.con_id,
+                        expected_account=position.account,
                     )
                 )
             except Exception as exc:
@@ -3628,16 +3649,25 @@ class TradingService:
             ) from exc
         return submissions
 
-    async def close_symbol_position(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
+    async def close_symbol_position(self, request: ClosePositionRequest, *, expected_contract_id: int | None = None,
+                                    expected_account: str | None = None) -> OrderSubmissionResponse:
         async with self._runtime.execution_lock:
             with execution_guard.hold("close_symbol_position"):
                 replay = submission_journal.replay("close", request)
                 if replay is not None:
+                    if expected_contract_id is not None or expected_account is not None:
+                        raise TradingValidationError("Cannot verify a prior close replay against a bulk position identity")
                     return replay
-                return await self._close_symbol_position_locked(request)
+                if expected_contract_id is None and expected_account is None:
+                    return await self._close_symbol_position_locked(request)
+                return await self._close_symbol_position_locked(request, expected_contract_id=expected_contract_id,
+                                                                expected_account=expected_account)
 
-    async def _close_symbol_position_locked(self, request: ClosePositionRequest) -> OrderSubmissionResponse:
+    async def _close_symbol_position_locked(self, request: ClosePositionRequest, *, expected_contract_id: int | None = None,
+                                            expected_account: str | None = None) -> OrderSubmissionResponse:
         binding = await self._capture_paper_order_binding()
+        if expected_account is not None and binding[1] != expected_account:
+            raise TradingValidationError("Position close account differs from the observed position account")
         exposure = await self.get_symbol_exposure(
             instrument_type=request.instrument_type,
             symbol=request.symbol,
@@ -3647,6 +3677,8 @@ class TradingService:
         )
         if not exposure.con_id:
             raise TradingValidationError("Position close requires a qualified broker contract ID")
+        if expected_contract_id is not None and exposure.con_id != expected_contract_id:
+            raise TradingValidationError("Position close contract differs from the observed position contract")
         if math.isclose(exposure.current_position, 0.0):
             raise TradingValidationError("No open position exists for this symbol")
         if exposure.has_open_orders:
