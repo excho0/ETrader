@@ -68,3 +68,15 @@ async def test_connection_exception_does_not_chain_private_broker_error():
     rendered = ''.join(traceback.format_exception(error.value))
     assert SECRET not in rendered
     assert error.value.__cause__ is None and error.value.__context__ is None
+
+
+async def test_readiness_log_does_not_include_broker_error(caplog):
+    service = TradingService(Settings(env='test'))
+    async def accounts(): raise RuntimeError(SECRET)
+    service._client = SimpleNamespace(is_connected=lambda: True, managed_accounts=accounts,
+        _session_generation=1, connected_mode='paper', connected_host='127.0.0.1', connected_port=7497,
+        connection_candidates=lambda: [{'host': '127.0.0.1', 'port': 7497}])
+    result = await service.readiness()
+    assert result.status == 'degraded'
+    assert SECRET not in caplog.text
+    assert caplog.records
