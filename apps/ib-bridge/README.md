@@ -1,5 +1,11 @@
 # IB Bridge
 
+CI audits the locked production Python dependencies with `pip-audit` on its
+Linux/Python 3.12 runner. The check uses an external advisory service and fails
+if the service is unavailable or reports a vulnerability. It does not cover
+other platforms, the base operating system, unknown vulnerabilities, or
+whether a reported advisory is exploitable in this application.
+
 Async-safe IB bridge and MCP layer for ETrader.
 
 This service sits between AI agents and Interactive Brokers API backends. It is responsible for:
