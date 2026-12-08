@@ -186,6 +186,12 @@ selected managed broker account. If no callback arrives before the configured
 market-data timeout, values including position are `null`. `observed_at` is
 the local callback receipt time, not a broker timestamp or a guarantee that the
 data remains current. Requests open or reuse broker P&L subscriptions.
+For other broker position types, `trading_contract_pnl` and
+`POST /api/v1/trading/contracts/pnl` accept a contract ID, exchange and optional
+managed account/model. Combination and continuous-future IDs are excluded;
+missing callbacks return null values, not zero. Value and P&L currency are not
+independently established, and this observation is not derivative risk or
+execution support.
 The connection is limited to `PNL_MAX_ACTIVE_SUBSCRIPTIONS` (default 50).
 Use `trading_pnl_subscriptions` or `GET /api/v1/trading/pnl/subscriptions` to
 inspect local subscriptions, and `trading_cancel_pnl_subscription` or

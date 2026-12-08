@@ -70,6 +70,8 @@ from app.models.trading import (
     DiscoveredContract,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    GenericContractPnLRequest,
+    GenericContractPnLResponse,
     OptionGreeks,
     OptionModelSensitivity,
     GenericHistoryRequest,
@@ -933,6 +935,49 @@ class TradingService:
                 notice=("Timestamp is local receipt time, not broker data time; completeness and ongoing freshness are unverified."
                         if observed_at else "No fresh broker P&L callback arrived before timeout; values are unavailable."),
             )
+
+    async def get_generic_contract_pnl(self, query: GenericContractPnLRequest) -> GenericContractPnLResponse:
+        async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            account = query.account or (accounts[0] if len(accounts) == 1 else None)
+            if not account or account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
+            details = await self._client.discover_contracts(ContractDiscoveryRequest(
+                con_id=query.con_id, exchange=query.exchange))
+            matches = [item.contract for item in details if item.contract is not None
+                       and item.contract.conId == query.con_id]
+            if len(matches) != 1 or not matches[0].secType or matches[0].secType in {'BAG', 'CONTFUT'}:
+                raise TradingValidationError("P&L requires one unique non-combination position contract")
+            contract = matches[0]
+            accounts_after = await self._client.managed_accounts()
+            if (not self._client.is_connected() or self._client._session_generation != generation
+                    or accounts_after != accounts):
+                raise TradingValidationError("Broker session changed before contract P&L observation")
+            pnl, observed_at = await self._client.symbol_pnl_single(account=account, model_code=query.model_code,
+                                                                    con_id=query.con_id)
+            accounts_after = await self._client.managed_accounts()
+            if (not self._client.is_connected() or self._client._session_generation != generation
+                    or accounts_after != accounts):
+                raise TradingValidationError("Broker session changed during contract P&L observation")
+            if (pnl is None) != (observed_at is None):
+                raise TradingValidationError("Broker P&L observation is incomplete")
+            if pnl is not None and (pnl.account != account or pnl.modelCode != query.model_code
+                                    or pnl.conId != query.con_id):
+                raise TradingValidationError("Broker P&L identity does not match the requested position")
+            return GenericContractPnLResponse(account=account, model_code=query.model_code,
+                con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol,
+                exchange=query.exchange.upper(), contract_currency=contract.currency,
+                position=self._normalize_optional_float(getattr(pnl, 'position', None)),
+                value=self._normalize_optional_float(getattr(pnl, 'value', None)),
+                daily_pnl=self._normalize_optional_float(getattr(pnl, 'dailyPnL', None)),
+                unrealized_pnl=self._normalize_optional_float(getattr(pnl, 'unrealizedPnL', None)),
+                realized_pnl=self._normalize_optional_float(getattr(pnl, 'realizedPnL', None)),
+                observed_at=observed_at.isoformat() if observed_at else None,
+                notice=("No new broker callback arrived; values and value currency are unavailable. "
+                        "This is not product risk or trading approval." if observed_at is None else
+                        "Local receipt time is not broker data time; value and P&L currencies, completeness "
+                        "and freshness are not independently verified. This is not product risk or trading approval."))
 
     async def get_pnl_subscriptions(self) -> PnLSubscriptionsResponse:
         async with self._request_lock:
