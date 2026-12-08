@@ -12,7 +12,7 @@ NOW = datetime(2026, 12, 8, 12, tzinfo=UTC)
 
 @pytest.fixture
 def ledger(tmp_path):
-    result = DailyExposureLedger(str(tmp_path / 'ledger.sqlite'))
+    result = DailyExposureLedger(str(tmp_path / 'ledger.sqlite'), broker_mode='paper')
     result.configure('DU1', 'USD', 'America/New_York')
     return result
 
@@ -27,7 +27,7 @@ def execution(execution_id='e.01', **updates):
 
 
 def snapshot(*rows, **updates):
-    values = dict(account='DU1', observed_at=NOW, observed_count=len(rows), truncated=False, executions=list(rows))
+    values = dict(account='DU1', broker_mode='paper', observed_at=NOW, observed_count=len(rows), truncated=False, executions=list(rows))
     values.update(updates)
     return BrokerExecutionSnapshot(**values)
 
@@ -86,7 +86,7 @@ async def test_broker_service_observation_flows_to_ledger_without_authorizing(le
         return [SimpleNamespace(contract=contract, execution=order_fill)], True
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(managed_accounts=managed, request_execution_snapshot=request,
-                                       _session_generation=1, is_connected=lambda: True)
+                                       _session_generation=1, is_connected=lambda: True, connected_mode='paper')
     observed = await service.get_broker_execution_snapshot()
     assert ingest_stock_observations(ledger, observed, account='DU1') == 1
     state = ledger.snapshot('DU1', NOW)
@@ -109,7 +109,7 @@ def test_recorded_evidence_survives_restart_and_legacy_is_not_upgraded_silently(
     import sqlite3
     first = execution('same.01', quantity='2', price='5')
     ingest_stock_observations(ledger, snapshot(first), account='DU1')
-    reopened = DailyExposureLedger(ledger.path)
+    reopened = DailyExposureLedger(ledger.path, broker_mode='paper')
     assert ingest_stock_observations(reopened, snapshot(first), account='DU1') == 1
     with sqlite3.connect(ledger.path) as db:
         stored = db.execute('SELECT evidence_json FROM exposure_fill_evidence WHERE account=? AND execution_id=?',
@@ -130,3 +130,10 @@ def test_invalid_or_downgraded_evidence_cannot_change_ledger(ledger):
     with pytest.raises(LedgerError, match='evidence differs'):
         ledger.record_fill('DU1', 'stored.01', None, '10', NOW)
     assert ledger.snapshot('DU1', NOW)['filled_micros'] == 10_000_000
+
+
+def test_snapshot_mode_must_match_ledger_before_any_write(ledger):
+    for mode in ('live', None):
+        with pytest.raises(LedgerError, match='broker mode'):
+            ingest_stock_observations(ledger, snapshot(execution(), broker_mode=mode), account='DU1')
+    assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0

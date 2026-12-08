@@ -1414,6 +1414,7 @@ class BrokerExecutionObservation(BaseModel):
 
 class BrokerExecutionSnapshot(BaseModel):
     account: str
+    broker_mode: Literal["paper", "live"] | None = None
     observed_at: datetime
     observed_count: int
     truncated: bool
@@ -1421,7 +1422,7 @@ class BrokerExecutionSnapshot(BaseModel):
     history_complete: bool = False
     authorizes_trading: bool = False
     notice: str = ("Broker-requested executions are limited by account permissions, API session and TWS/Gateway history settings; "
-                   "an empty result is not proof of complete history. Corrections are separate records. "
+                   "an empty result is not proof of complete history. Mode reflects the connection target, not independent account verification. Corrections are separate records. "
                    "Contract metadata and combination legs may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 

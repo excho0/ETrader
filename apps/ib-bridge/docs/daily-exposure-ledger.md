@@ -99,3 +99,15 @@ contain sensitive identifiers. The result carries observation and comparison
 timestamps but remains `history_complete=false`, `reconciled=false` and
 `authorizes_live_execution=false` even if every count matches. This internal
 comparison neither updates the ledger nor resolves reservations or intents.
+
+Each ledger now requires explicit `broker_mode="paper"` or `"live"` at
+construction and persists an IBKR/mode/schema identity in the database. A
+mismatched, missing or changed identity fails closed on every transaction.
+Existing databases with any legacy schema and no mode identity are not silently
+labeled; stop writers, preserve a verified backup and perform an explicitly
+reviewed offline migration after independently verifying the account and mode.
+Use separate data paths for Paper and LIVE. The mode is caller-supplied, not
+proof of broker account identity. Execution intake and comparison require the
+snapshot's connection mode to match the ledger; that mode reports the selected
+connection target and still requires independent broker-side verification.
+Neither a match nor a mode label authorizes trading.

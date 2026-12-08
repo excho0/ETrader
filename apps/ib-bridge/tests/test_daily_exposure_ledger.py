@@ -8,7 +8,7 @@ from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
 
 @pytest.fixture
 def ledger(tmp_path):
-    result = DailyExposureLedger(str(tmp_path / "exposure.sqlite"))
+    result = DailyExposureLedger(str(tmp_path / "exposure.sqlite"), broker_mode='paper')
     result.configure("DU1", "USD", "America/New_York")
     return result
 
@@ -18,7 +18,7 @@ def test_partial_fills_are_conservative_and_survive_restart(ledger):
     ledger.reserve("DU1", "request-1", "100.00", "200", now)
     ledger.record_fill("DU1", "exec-1", "request-1", "40", now)
     ledger.record_fill("DU1", "exec-1", "request-1", "40", now)
-    snapshot = DailyExposureLedger(ledger.path).snapshot("DU1", now)
+    snapshot = DailyExposureLedger(ledger.path, broker_mode='paper').snapshot("DU1", now)
     assert snapshot["reserved_micros"] == 100_000_000
     assert snapshot["filled_micros"] == 40_000_000
     assert snapshot["reconciled"] is False and snapshot["authorizes_live_execution"] is False
@@ -37,7 +37,7 @@ def test_atomic_reservations_across_process_style_connections(ledger):
     now = datetime(2026, 12, 7, 17, tzinfo=UTC)
     def reserve(i):
         try:
-            DailyExposureLedger(ledger.path).reserve("DU1", f"request-{i}", "30", "100", now)
+            DailyExposureLedger(ledger.path, broker_mode='paper').reserve("DU1", f"request-{i}", "30", "100", now)
             return True
         except LedgerError:
             return False
@@ -96,7 +96,7 @@ def test_batch_replay_is_idempotent_and_scoped_to_account(ledger):
     now = datetime(2026, 12, 7, 17, tzinfo=UTC)
     batch = [ExposureFill('broker-a.01', None, '12', now), ExposureFill('broker-b.01', 'r1', '8', now)]
     ledger.record_fills('DU1', batch)
-    DailyExposureLedger(ledger.path).record_fills('DU1', batch)
+    DailyExposureLedger(ledger.path, broker_mode='paper').record_fills('DU1', batch)
     assert ledger.snapshot('DU1', now)['filled_micros'] == 20_000_000
     ledger.configure('DU2', 'USD', 'America/New_York')
     ledger.record_fills('DU2', [ExposureFill('broker-a.02', None, '7', now)])
@@ -142,7 +142,7 @@ def test_concurrent_duplicate_batches_are_recorded_once(ledger):
     now = datetime(2026, 12, 7, 17, tzinfo=UTC)
     batch = [ExposureFill('a.01', None, '4', now), ExposureFill('b.01', None, '6', now)]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(lambda _: DailyExposureLedger(ledger.path).record_fills('DU1', batch), range(4)))
+        list(pool.map(lambda _: DailyExposureLedger(ledger.path, broker_mode='paper').record_fills('DU1', batch), range(4)))
     result = ledger.snapshot('DU1', now)
     assert result['filled_micros'] == 10_000_000
     assert result['reconciled'] is False and result['authorizes_live_execution'] is False

@@ -32,3 +32,8 @@ empty combination-leg list does not establish that a combination has no legs;
 when legs are present, at most 16 are returned with the observed count and a
 truncation flag. Strike is omitted for unset sentinels and default-zero
 non-option contracts. This metadata is not order or risk validation.
+
+The snapshot's `broker_mode` reports the selected connection mode; it is not an
+independent verification that the broker account is Paper or LIVE. Internal
+ledger intake rejects snapshots with an unknown mode or a mode different from
+the ledger's persisted identity. An operator must still verify the broker account.
