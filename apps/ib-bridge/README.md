@@ -202,6 +202,11 @@ The service uses a simplified scoped token model:
 
 This avoids managing a separate token per scope while still keeping execution isolated from normal agent access.
 
+`MCP_STDIO_AUTH_BYPASS` is a development-only opt-in for the stdio entrypoint;
+it does not authorize HTTP requests. Production rejects all MCP authentication
+bypasses. Unauthenticated stdio access can call execution-scoped tools and must
+only be enabled for a trusted local process.
+
 Approval tools do not bypass execute-scope protection. Creating or reading a mandate can be preview-scoped, but approving, rejecting, revoking, or submitting still requires execute authority.
 
 ## API Shape
