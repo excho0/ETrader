@@ -43,6 +43,7 @@ from app.models.trading import (
     ComboLegHistoryResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    MarketDepthVenuesResponse,
     GenericContractPnLRequest,
     GenericContractPnLResponse,
     GenericHistoryRequest,
@@ -185,6 +186,15 @@ async def discover_contracts(
 async def market_rule(market_rule_id: int, trading_service: TradingService = Depends(get_trading_service),
                       _: object = Depends(require_http_scopes(READ_SCOPE))) -> MarketRuleResponse:
     return await trading_service.get_market_rule(market_rule_id)
+
+
+@router.get("/contracts/market-depth-venues", response_model=MarketDepthVenuesResponse)
+async def market_depth_venues(
+    limit: int = Query(default=100, ge=1, le=500),
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> MarketDepthVenuesResponse:
+    return await trading_service.get_market_depth_venues(limit)
 
 
 @router.post("/contracts/quote", response_model=GenericContractQuoteResponse)

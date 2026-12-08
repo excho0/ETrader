@@ -278,6 +278,11 @@ resolved contract, including an explicitly identified continuous future.
 Combination history is not implemented in this path. Response limits retain
 the latest bars and do not limit the upstream broker response. The source does
 not currently report historical data mode, so it is labeled `unknown`.
+`GET /api/v1/trading/contracts/market-depth-venues` and MCP
+`trading_market_depth_venues` list the broker's depth venue catalogue. This is
+not a depth subscription or proof of entitlement, contract coverage, complete
+books or execution support. IBKR's response has no request ID; after a timeout
+or cancellation the bridge requires a reconnect before retrying this request.
 
 `POST /api/v1/trading/contracts/option-chains` and MCP
 `trading_discover_option_chains` return IBKR option-chain parameters for a

@@ -72,6 +72,8 @@ from app.models.trading import (
     DiscoveredContract,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    MarketDepthVenue,
+    MarketDepthVenuesResponse,
     GenericContractPnLRequest,
     GenericContractPnLResponse,
     OptionGreeks,
@@ -398,6 +400,18 @@ class TradingService:
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
                                          total_matches=len(details), truncated=len(details) > query.limit)
+
+    async def get_market_depth_venues(self, limit: int = 100) -> MarketDepthVenuesResponse:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise TradingValidationError("Venue limit must be between 1 and 500")
+        async with self._request_lock:
+            rows = await self._client.market_depth_venues()
+        return MarketDepthVenuesResponse(
+            venues=[MarketDepthVenue(exchange=row.exchange, sec_type=row.secType,
+                listing_exchange=row.listingExch, service_data_type=row.serviceDataType,
+                aggregation_group=row.aggGroup) for row in rows[:limit]],
+            total_returned_by_broker=len(rows), truncated=len(rows) > limit,
+        )
 
     async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
         try:
