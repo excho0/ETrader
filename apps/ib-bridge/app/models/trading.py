@@ -794,7 +794,9 @@ class GenericHistoryResponse(BaseModel):
     truncated: bool
     bars: list[HistoricalBarResponse]
     data_mode: str = "unknown"
-    notice: str = "Historical data availability and permissions depend on IBKR and the product."
+    notice: str = ("Data mode is unknown. The latest entries in broker-provided order are returned; "
+                   "chronological order, freshness, entitlement and trading permission are not established. "
+                   "The response limit does not limit the upstream broker response.")
 
 
 class HistoricalBarsResponse(InstrumentTypeAwareModel):

@@ -909,6 +909,9 @@ class IBGatewayClient:
         what_to_show: str,
         use_rth: bool,
     ) -> list[object]:
+        timeout = self._settings.ib_request_timeout_seconds
+        if not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise TradingValidationError("Historical requests require a finite timeout between 0 and 300 seconds")
         await self.ensure_connected()
         symbol = getattr(contract, "symbol", None) or symbol or "?"
         exchange = getattr(contract, "exchange", None) or "?"
