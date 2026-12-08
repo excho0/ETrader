@@ -91,6 +91,7 @@ from app.models.trading import (
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     BrokerExecutionObservation,
+    BrokerExecutionLegObservation,
     BrokerExecutionSnapshot,
     ExecutionQualityResponse,
     HistoricalBarResponse,
@@ -1317,15 +1318,43 @@ class TradingService:
                     value = getattr(execution, name, None)
                     return value if isinstance(value, int) and not isinstance(value, bool) else None
                 timestamp = getattr(execution, "time", None)
+                sec_type = str(getattr(contract, "secType", "") or "")
+                raw_strike = getattr(contract, "strike", None)
+                strike = None
+                try:
+                    value = (Decimal(str(raw_strike)) if isinstance(raw_strike, (int, float, Decimal))
+                             and not isinstance(raw_strike, bool) else None)
+                    # IB's unset sentinel is extremely large. A zero default on
+                    # non-option contracts is not evidence of a strike.
+                    if (value is not None and value.is_finite() and value.copy_abs() < Decimal("1e100")
+                            and (value != 0 or sec_type.upper() in {"OPT", "FOP", "WAR", "IOPT"})):
+                        strike = str(value)
+                except (InvalidOperation, TypeError, ValueError):
+                    pass
+                source_legs = getattr(contract, "comboLegs", None)
+                leg_count = len(source_legs) if isinstance(source_legs, (list, tuple)) else None
+                legs = []
+                for leg in (source_legs[:16] if leg_count is not None else []):
+                    def leg_integer(name):
+                        value = getattr(leg, name, None)
+                        return value if isinstance(value, int) and not isinstance(value, bool) else None
+                    legs.append(BrokerExecutionLegObservation(
+                        contract_id=leg_integer("conId"), ratio=leg_integer("ratio"),
+                        action=str(getattr(leg, "action", "") or ""), exchange=str(getattr(leg, "exchange", "") or ""),
+                        open_close=leg_integer("openClose"), short_sale_slot=leg_integer("shortSaleSlot"),
+                        designated_location=str(getattr(leg, "designatedLocation", "") or ""), exempt_code=leg_integer("exemptCode")))
                 rows.append(BrokerExecutionObservation(
                     execution_id=execution_id, account=account, client_id=identifier("clientId"),
                     order_id=identifier("orderId"), permanent_id=identifier("permId"),
                     order_reference=getattr(execution, "orderRef", None) or None,
                     contract_id=con_id if isinstance(con_id, int) and not isinstance(con_id, bool) and con_id > 0 else None,
-                    security_type=str(getattr(contract, "secType", "") or ""), symbol=str(getattr(contract, "symbol", "") or ""),
+                    security_type=sec_type, symbol=str(getattr(contract, "symbol", "") or ""),
                     local_symbol=str(getattr(contract, "localSymbol", "") or ""), trading_class=str(getattr(contract, "tradingClass", "") or ""),
                     contract_exchange=str(getattr(contract, "exchange", "") or ""), execution_exchange=str(getattr(execution, "exchange", "") or ""),
-                    expiry=str(getattr(contract, "lastTradeDateOrContractMonth", "") or ""),
+                    expiry=str(getattr(contract, "lastTradeDateOrContractMonth", "") or ""), strike=strike,
+                    right=str(getattr(contract, "right", "") or ""), combo_legs=legs, combo_legs_observed_count=leg_count,
+                    combo_legs_truncated=leg_count is not None and leg_count > len(legs),
+                    model_code=str(getattr(execution, "modelCode", "") or ""),
                     pending_price_revision=getattr(execution, "pendingPriceRevision", None) if revision_supported and isinstance(getattr(execution, "pendingPriceRevision", None), bool) else None,
                     currency=str(getattr(contract, "currency", "") or ""), multiplier=str(getattr(contract, "multiplier", "") or ""),
                     side=str(getattr(execution, "side", "") or ""), quantity=str(quantity), price=str(price),
