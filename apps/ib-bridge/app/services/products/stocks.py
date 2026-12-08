@@ -8,6 +8,7 @@ from ib_async import Contract, Order, Stock
 
 from app.models.trading import InstrumentContractSpec
 from app.services.products.base import ProductAdapter
+from app.services.products.qualification_session import capture_qualification_session, require_qualification_session
 
 
 class StockProductAdapter(ProductAdapter):
@@ -53,6 +54,7 @@ class StockProductAdapter(ProductAdapter):
         spec: InstrumentContractSpec,
     ) -> Contract:
         await client.ensure_connected()
+        broker, generation = capture_qualification_session(client)
         candidate_specs = self._candidate_specs(spec)
 
         errors: list[str] = []
@@ -63,9 +65,11 @@ class StockProductAdapter(ProductAdapter):
                 currency=spec.currency,
                 primaryExchange=candidate["primaryExchange"],
             )
+            require_qualification_session(client, broker, generation)
             try:
-                qualified = await client.ib.qualifyContractsAsync(contract)
+                qualified = await broker.qualifyContractsAsync(contract)
             except Exception:
+                require_qualification_session(client, broker, generation)
                 # Broker exception text can contain account or other private data.
                 errors.append(
                     f"{contract.exchange}/{getattr(contract, 'primaryExchange', None) or '-'} -> "
@@ -73,6 +77,7 @@ class StockProductAdapter(ProductAdapter):
                 )
                 continue
 
+            require_qualification_session(client, broker, generation)
             qualified_contracts = [item for item in qualified if item is not None]
             if qualified_contracts:
                 return qualified_contracts[0]
