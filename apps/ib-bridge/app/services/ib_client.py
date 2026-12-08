@@ -544,20 +544,45 @@ class IBGatewayClient:
             await self.ensure_connected()
             return list(self._ib.pnl()), list(self._ib.pnlSingle())
 
-    async def cancel_pnl_subscription(self, *, account: str, model_code: str, con_id: int | None) -> bool:
+    async def cancel_pnl_subscription(self, *, account: str, model_code: str,
+                                      con_id: int | None, expected_generation: int, expected_accounts: list[str]) -> bool:
         async with self._pnl_lock:
             await self.ensure_connected()
-            generation = self._session_generation
-            matches = self._matching_pnl(account=account, model_code=model_code, con_id=con_id)
+            if not self.is_connected() or self._session_generation != expected_generation:
+                raise TradingValidationError("Broker session changed before P&L cancellation")
+            if self._generic_pnl_poisoned_generation == expected_generation:
+                raise TradingValidationError("P&L observation requires reconnect")
+            accounts = list(await self.managed_accounts())
+            if (not self.is_connected() or self._session_generation != expected_generation
+                    or accounts != expected_accounts or account not in accounts):
+                raise TradingValidationError("Broker session changed before P&L cancellation")
+            candidates = self._ib.pnl(account) if con_id is None else self._ib.pnlSingle(account, conId=con_id)
+            matches = [item for item in candidates if item.account == account and item.modelCode == model_code
+                       and (con_id is None or item.conId == con_id)]
             if len(matches) > 1:
                 raise TradingValidationError("Ambiguous broker P&L subscription")
             if not matches:
                 return False
-            if con_id is None:
-                self._ib.cancelPnL(account, model_code)
-            else:
-                self._ib.cancelPnLSingle(account, model_code, con_id)
-            if not self.is_connected() or self._session_generation != generation:
+            key = (account, model_code) if con_id is None else (account, model_code, con_id)
+            wrapper = self._ib.wrapper
+            key_map = wrapper.pnlKey2ReqId if con_id is None else wrapper.pnlSingleKey2ReqId
+            object_map = wrapper.reqId2PnL if con_id is None else wrapper.reqId2PnlSingle
+            req_id = key_map.get(key)
+            if req_id is None or object_map.get(req_id) is not matches[0]:
+                self._generic_pnl_poisoned_generation = expected_generation
+                raise TradingValidationError("P&L subscription identity changed; reconnect before retrying")
+            failed = False
+            try:
+                if con_id is None:
+                    self._ib.cancelPnL(account, model_code)
+                else:
+                    self._ib.cancelPnLSingle(account, model_code, con_id)
+            except Exception:
+                self._generic_pnl_poisoned_generation = expected_generation
+                failed = True
+            if failed:
+                raise TradingValidationError("P&L cancellation failed; reconnect before retrying")
+            if not self.is_connected() or self._session_generation != expected_generation:
                 raise TradingValidationError("Broker session changed during P&L cancellation")
             return True
 
