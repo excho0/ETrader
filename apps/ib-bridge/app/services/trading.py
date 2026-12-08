@@ -63,6 +63,8 @@ from app.models.trading import (
     OptionModelSensitivity,
     GenericOpenOrderItem,
     GenericOpenOrdersResponse,
+    GenericContractPnLRequest,
+    GenericContractPnLResponse,
     GenericPortfolioItem,
     GenericPortfolioResponse,
     ContractComboLeg,
@@ -507,6 +509,45 @@ class TradingService:
         if any(not row.contract.conId or row.contract.secType == "BAG" for row in selected_positions):
             warnings.append("At least one position cannot be uniquely reconciled by contract ID.")
         return GenericPortfolioResponse(account=account, items=items, reconciliation_complete=False, warnings=warnings)
+
+    async def get_generic_contract_pnl(self, query: GenericContractPnLRequest) -> GenericContractPnLResponse:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            account = query.account or (accounts[0] if len(accounts) == 1 else None)
+            if not account or account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
+            details = await self._client.discover_contracts(ContractDiscoveryRequest(
+                con_id=query.con_id, exchange=query.exchange))
+            matches = [item.contract for item in details if item.contract is not None
+                       and item.contract.conId == query.con_id]
+            if len(matches) != 1 or not matches[0].secType or matches[0].secType in {'BAG', 'CONTFUT'}:
+                raise TradingValidationError("P&L requires one unique non-combination position contract")
+            contract = matches[0]
+            await self._verify_risk_session(generation, accounts, "Broker session changed before contract P&L observation")
+            pnl, observed_at = await self._client.observe_generic_pnl_single(account=account, model_code=query.model_code,
+                                                                    con_id=query.con_id)
+            await self._verify_risk_session(generation, accounts, "Broker session changed during contract P&L observation")
+            if (pnl is None) != (observed_at is None):
+                raise TradingValidationError("Broker P&L observation is incomplete")
+            if pnl is not None and (pnl.account != account or pnl.modelCode != query.model_code
+                                    or pnl.conId != query.con_id):
+                raise TradingValidationError("Broker P&L identity does not match the requested position")
+            return GenericContractPnLResponse(account=account, model_code=query.model_code,
+                con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol,
+                exchange=query.exchange.upper(), contract_currency=contract.currency,
+                position=self._normalize_optional_float(getattr(pnl, 'position', None)),
+                value=self._normalize_optional_float(getattr(pnl, 'value', None)),
+                daily_pnl=self._normalize_optional_float(getattr(pnl, 'dailyPnL', None)),
+                unrealized_pnl=self._normalize_optional_float(getattr(pnl, 'unrealizedPnL', None)),
+                realized_pnl=self._normalize_optional_float(getattr(pnl, 'realizedPnL', None)),
+                observed_at=observed_at.isoformat() if observed_at else None,
+                notice=("No new broker callback arrived; values and value currency are unavailable. "
+                        "This is not product risk or trading approval." if observed_at is None else
+                        "Local receipt time is not broker data time; value and P&L currencies, completeness "
+                        "and freshness are not independently verified. This is not product risk or trading approval."))
 
     async def get_generic_open_orders(self, requested_account: str | None = None) -> GenericOpenOrdersResponse:
         async with self._request_lock:

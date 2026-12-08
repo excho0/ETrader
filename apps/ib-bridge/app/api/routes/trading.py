@@ -34,6 +34,8 @@ from app.models.trading import (
     ComboQuoteRequest,
     ComboQuoteResponse,
     GenericOpenOrdersResponse,
+    GenericContractPnLRequest,
+    GenericContractPnLResponse,
     GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -170,6 +172,13 @@ async def generic_contract_history(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> GenericHistoryResponse:
     return await trading_service.get_generic_history(query)
+
+@router.post('/contracts/pnl', response_model=GenericContractPnLResponse)
+async def generic_contract_pnl(query: GenericContractPnLRequest,
+                               trading_service: TradingService = Depends(get_trading_service),
+                               _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericContractPnLResponse:
+    return await trading_service.get_generic_contract_pnl(query)
+
 
 @router.get("/contracts/portfolio", response_model=GenericPortfolioResponse)
 async def generic_portfolio(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
