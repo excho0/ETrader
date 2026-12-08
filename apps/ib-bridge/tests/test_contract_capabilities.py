@@ -1,3 +1,9 @@
+import ast
+import inspect
+import textwrap
+
+from ib_async import Contract
+
 from app.services.products.capabilities import contract_capabilities
 
 
@@ -20,6 +26,26 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['CONTFUT'].generic_quote == rows['CONTFUT'].generic_position_pnl == 'unsupported'
     assert 'not established' in response.notice or 'not verified' in response.notice
     assert 'running deployment may differ' in response.notice
+
+
+def test_capability_inventory_covers_every_ib_async_contract_factory_type():
+    tree = ast.parse(textwrap.dedent(inspect.getsource(Contract.create)))
+    factory_maps = [
+        node.func.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+        and isinstance(node.func.value, ast.Dict)
+    ]
+    assert len(factory_maps) == 1, "ib_async Contract.create mapping changed; review the inventory test"
+    factory_types = {
+        key.value
+        for key in factory_maps[0].keys
+        if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value
+    }
+    matrix_types = {item.sec_type for item in contract_capabilities().products}
+    assert factory_types <= matrix_types, f"Capability matrix missing ib_async types: {sorted(factory_types - matrix_types)}"
 
 
 def test_capability_endpoint_requires_read_access():
