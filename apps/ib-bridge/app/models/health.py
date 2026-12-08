@@ -21,3 +21,4 @@ class ReadinessResponse(BaseModel):
     reconnect_interval_seconds: float | None = None
     approval_queue_count: int = 0
     recent_policy_blocks: list[str] = []
+    notice: str = "Connectivity observation only; this does not establish account reconciliation, order safety or production readiness."
