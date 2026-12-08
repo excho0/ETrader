@@ -116,6 +116,8 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
         ("MCP_STDIO_AUTH_BYPASS", "mcp_stdio_bypass", False),
         ("ALLOW_LIVE_ORDERS", "live_orders", False),
         ("ENABLE_PAPER_MARGIN_PREVIEW", "paper_margin_preview", False),
+        ("IB_READ_ONLY", "broker_read_only", True),
+        ("ALLOW_PAPER_ORDERS", "paper_orders", False),
     ):
         observed = _bool(values.get(key))
         if observed is None:
@@ -132,11 +134,6 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
         add("blocker", "environment_not_prod", "ENV must be explicitly set to prod for production checks.")
     if values.get("IB_TARGET_MODE") not in {"paper", "live"}:
         add("blocker", "target_not_explicit", "IB_TARGET_MODE must explicitly select paper or live.")
-    if _bool(values.get("IB_READ_ONLY")) is not True:
-        add("warning", "broker_not_read_only", "Broker connection is not explicitly read-only; verify order controls before use.")
-    if _bool(values.get("ALLOW_PAPER_ORDERS")) is True:
-        add("warning", "paper_orders_enabled", "Paper order submission is enabled.")
-
     return {"blocker_count": sum(item["severity"] == "blocker" for item in findings),
             "findings": findings,
             "notice": "Configuration inspection only; it does not verify firewall rules, access from container networks, tokens, broker identity, order safety, or production readiness."}
