@@ -1532,6 +1532,7 @@ class TradingService:
                 details = await self._client.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
                 if not self._client.is_connected() or self._client._session_generation != generation:
                     raise TradingValidationError("Broker session changed during schedule lookup")
+            now = datetime.now(UTC)
             matches = [item for item in details if item.contract is not None and item.contract.conId == con_id]
             if len(matches) != 1 or matches[0].contract.secType == "BAG":
                 raise TradingValidationError("Contract schedule requires one unique non-combination contract")
@@ -1827,12 +1828,15 @@ class TradingService:
                 end_at = cls._parse_ib_hours_timestamp(end, day, timezone)
                 if start_at is None or end_at is None or start_at.astimezone(UTC) >= end_at.astimezone(UTC):
                     return None
+                if (start_at.date() not in {date - timedelta(days=1), date}
+                        or end_at.date() not in {date, date + timedelta(days=1)}):
+                    return None
                 windows.append((start_at.astimezone(UTC), end_at.astimezone(UTC)))
         instant = now.astimezone(UTC)
         if any(start <= instant < end for start, end in windows):
             return True
-        # A previous day's overnight window might otherwise be missing.
-        if {local_now.date(), local_now.date() - timedelta(days=1)} <= covered:
+        # Overnight windows can be labeled by either their start or end day.
+        if {local_now.date() - timedelta(days=1), local_now.date(), local_now.date() + timedelta(days=1)} <= covered:
             return False
         return None
 
