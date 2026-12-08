@@ -180,3 +180,100 @@ async def test_used_request_identity_cannot_be_reused_in_same_session():
     client.ib.client.getReqId = lambda: 101
     with pytest.raises(TradingConnectionError, match='identity'):
         await client.search_stock_symbols('ABC')
+
+
+async def test_search_rejects_broker_replacement_during_response():
+    from ib_async import IB
+    from app.core.errors import TradingValidationError
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    broker = client.ib
+    broker.client.getReqId = lambda: 101
+    def matching(req_id, _pattern):
+        client._ib = IB()
+        broker.wrapper.symbolSamples(req_id, [])
+    broker.client.reqMatchingSymbols = matching
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await client.search_stock_symbols('ABC')
+    with pytest.raises(TradingValidationError, match='client changed'):
+        await client.search_stock_symbols('ABC')
+
+
+async def test_used_search_id_remains_reserved_after_reconnect():
+    from app.core.errors import TradingConnectionError
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.getReqId = lambda: 101
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: client.ib.wrapper.symbolSamples(req_id, [])
+    assert await client.search_stock_symbols('ABC') == []
+    client._session_generation += 1
+    client._last_symbol_search_at = None
+    with pytest.raises(TradingConnectionError, match='request identity'):
+        await client.search_stock_symbols('ABC')
+
+
+async def test_late_search_callback_cannot_complete_foreign_future_after_reconnect():
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.getReqId = lambda: 101
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: client.ib.wrapper.symbolSamples(req_id, [])
+    assert await client.search_stock_symbols('ABC') == []
+    client._session_generation += 1
+    foreign = client.ib.wrapper.startReq(101)
+    client.ib.wrapper.symbolSamples(101, [])
+    assert not foreign.done()
+    assert client.ib.wrapper._futures[101] is foreign
+    client.ib.wrapper._endReq(101)
+
+
+async def test_search_rejects_callback_replacement_during_request():
+    from app.core.errors import TradingValidationError
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.getReqId = lambda: 101
+    def matching(req_id, _pattern):
+        client.ib.wrapper.symbolSamples = lambda *_: None
+        client.ib.wrapper._endReq(req_id, [])
+    client.ib.client.reqMatchingSymbols = matching
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await client.search_stock_symbols('ABC')
+
+
+async def test_search_never_claims_broker_results_are_complete():
+    service = TradingService(Settings(env='test'))
+    async def search(_pattern): return descriptions(1)
+    service._client = SimpleNamespace(search_stock_symbols=search)
+    result = await service.search_stock_symbols(StockSymbolSearchRequest(pattern='ABC'))
+    assert result.broker_returned_count == 1 and result.broker_may_have_more
+    assert 'at most 16' not in result.notice
+
+
+async def test_reconnect_retires_owned_timed_out_future_and_discards_late_reply():
+    from app.core.errors import TradingConnectionError
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=.02))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    ids = iter([101, 102])
+    client.ib.client.getReqId = lambda: next(ids)
+    client.ib.client.reqMatchingSymbols = lambda *_: None
+    with pytest.raises(TradingConnectionError, match='timed out'):
+        await client.search_stock_symbols('ABC')
+    assert 101 in client.ib.wrapper._futures
+    client._session_generation += 1
+    client._last_symbol_search_at = None
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: client.ib.wrapper.symbolSamples(req_id, [])
+    assert await client.search_stock_symbols('ABC') == []
+    assert 101 not in client.ib.wrapper._futures and 101 not in client.ib.wrapper._results
+    foreign = client.ib.wrapper.startReq(101)
+    client.ib.wrapper.symbolSamples(101, [])
+    assert not foreign.done()
+    client.ib.wrapper._endReq(101)

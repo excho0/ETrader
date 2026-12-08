@@ -145,3 +145,21 @@ def test_venue_api_requires_read_access():
         assert http.get('/trading/contracts/market-depth-venues').status_code == 401
         response = http.get('/trading/contracts/market-depth-venues', headers={'Authorization': 'Bearer read-only-test-token'})
     assert response.status_code == 200 and response.json()['venues'][0]['exchange'] == 'NYSE'
+
+
+async def test_venue_catalog_rejects_broker_replacement_and_reuse():
+    from ib_async import IB
+    from app.core.errors import TradingValidationError
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    broker = client.ib
+    async def venues():
+        client._ib = IB()
+        return []
+    broker.reqMktDepthExchangesAsync = venues
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await client.market_depth_venues()
+    with pytest.raises(TradingValidationError, match='client changed'):
+        await client.market_depth_venues()
