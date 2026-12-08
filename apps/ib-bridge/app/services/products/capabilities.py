@@ -26,10 +26,12 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
             item.notes.append("Greeks are returned only if supplied by IBKR during the quote request.")
         if sec_type == "CONTFUT":
             item.generic_quote = "unsupported"
+            item.generic_position_pnl = "unsupported"
             item.broker_margin_preview = "unsupported"
             item.notes.append("History requires an explicit continuous-future security type.")
         if sec_type == "BAG":
             item.generic_quote = "unsupported"
+            item.generic_position_pnl = "unsupported"
             item.generic_history = "unsupported"
             item.explicit_combo_quote = "conditional"
             item.explicit_combo_history = "conditional"
