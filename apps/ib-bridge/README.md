@@ -304,6 +304,16 @@ silently using different credentials or bypass policies. Configure these values
 before importing the server and restart the process after changing them. The app
 copies and revalidates supplied settings, including production requirements.
 
+`python scripts/mcp_smoke.py` is strictly read-only. Configure an agent token and
+the independently confirmed expected Paper account via `AUTH_AGENT_TOKEN` and
+`IB_PAPER_ACCOUNT` in the environment or the selected `--env-file`. The script
+requires a loopback MCP URL, checks that anonymous access is rejected, confirms
+the sole connected Paper account, and runs a small read-only contract search.
+It prints counts only, does not accept an execution token and never submits,
+cancels, replaces or flattens orders. The old `--no-execution` flag remains a
+no-op for compatibility; no execution mode exists. A successful smoke is not
+proof of complete reconciliation or authorization to enable LIVE trading.
+
 ## Single-Client Model
 
 The trading app should own the broker session.

@@ -1,0 +1,62 @@
+from types import SimpleNamespace
+
+import pytest
+
+from scripts.mcp_smoke import REQUIRED_TOOLS, SmokeError, check_session, resolve_config, validate_url
+
+
+class Session:
+    def __init__(self, *, mode='paper', account='DU123', connected=True):
+        self.mode, self.account, self.connected = mode, account, connected
+        self.calls = []
+    async def initialize(self): pass
+    async def list_tools(self):
+        return SimpleNamespace(tools=[SimpleNamespace(name=name) for name in REQUIRED_TOOLS])
+    async def call_tool(self, name, arguments):
+        self.calls.append((name, arguments))
+        if name == 'trading_health_ready':
+            data = {'target_mode':self.mode, 'connected_mode':self.mode, 'connected':self.connected,
+                    'managed_accounts':[self.account]}
+        elif name == 'trading_contract_capabilities':
+            data = {'products':[{'sec_type':'STK'}]}
+        elif name == 'trading_search_stock_symbols':
+            data = {'matches':[{'symbol':'IBKR'}]}
+        else:
+            raise AssertionError('Unexpected potentially unsafe tool')
+        return SimpleNamespace(structuredContent=data, isError=False)
+
+
+@pytest.mark.asyncio
+async def test_smoke_calls_only_explicit_read_tools_after_account_check():
+    session = Session()
+    result = await check_session(session, 'DU123')
+    assert result['orders_sent'] == 0 and result['paper_session_verified']
+    assert [name for name, _ in session.calls] == ['trading_health_ready', 'trading_contract_capabilities', 'trading_search_stock_symbols']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('mode','account','connected'), [('live','DU123',True), ('paper','DU999',True), ('paper','DU123',False)])
+async def test_smoke_stops_before_market_calls_on_unverified_session(mode, account, connected):
+    session = Session(mode=mode, account=account, connected=connected)
+    with pytest.raises(SmokeError, match='expected sole Paper account'):
+        await check_session(session, 'DU123')
+    assert [name for name, _ in session.calls] == ['trading_health_ready']
+
+
+@pytest.mark.parametrize('url', ['http://example.com:8040/mcp/', 'http://127.0.0.1:8040/mcp/?token=x',
+                                 'http://user:pass@127.0.0.1:8040/mcp/', 'http://127.0.0.1/mcp/',
+                                 'https://127.0.0.1:8040/mcp/'])
+def test_rejects_remote_or_unsafe_url(url):
+    with pytest.raises(SmokeError):
+        validate_url(url)
+
+
+def test_requires_explicit_agent_token_and_paper_account(monkeypatch):
+    monkeypatch.delenv('AUTH_AGENT_TOKEN', raising=False)
+    monkeypatch.delenv('IB_PAPER_ACCOUNT', raising=False)
+    with pytest.raises(SmokeError, match='agent token'):
+        resolve_config({})
+    with pytest.raises(SmokeError, match='Paper account'):
+        resolve_config({'AUTH_AGENT_TOKEN':'a'})
+    assert resolve_config({'AUTH_AGENT_TOKEN':'a','IB_PAPER_ACCOUNT':'DU123'}) == ('a','DU123')
+    assert validate_url('http://127.0.0.1:8040/mcp/')
