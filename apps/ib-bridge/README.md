@@ -639,6 +639,7 @@ list of explicit legs (contract ID, ratio, action and leg exchange). The bridge
 requests a read-only BAG quote and falls back to delayed data when necessary.
 Signed bid/ask values, including zero and -1, are retained only when their
 reported size is positive; a missing size is not treated as a usable side.
+A previous close or last trade alone does not end the wait for a sized side.
 The result does not establish quote freshness, entitlement, fillability, risk
 limits or permission to trade. Availability depends on IBKR, venue and account
 subscriptions; this path has not been verified with a live broker subscription.
