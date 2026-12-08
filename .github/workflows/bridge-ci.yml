@@ -72,3 +72,15 @@ jobs:
           path: ${{ runner.temp }}/etrader-image.spdx.json
           if-no-files-found: error
           retention-days: 14
+      - name: Package the tested image for publication
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: python scripts/image_artifact.py create --directory "$RUNNER_TEMP/etrader-tested-image" --commit "$GITHUB_SHA" --image etrader-bridge-ci:latest
+      - name: Upload tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: etrader-tested-image
+          path: ${{ runner.temp }}/etrader-tested-image/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
