@@ -13,9 +13,9 @@ def open_order(action='BUY', total=10, remaining=0):
                  orderStatus=OrderStatus(status='PendingSubmit', remaining=remaining))
 
 
-async def exposure_for(*, positions=None, orders=None):
+async def exposure_for(*, positions=None, orders=None, managed_accounts=None):
     service = TradingService(Settings(env='test'))
-    async def accounts(): return ['DU123']
+    async def accounts(): return ['DU123'] if managed_accounts is None else managed_accounts
     async def qualify(_): return Contract(conId=123, symbol='ABC')
     async def positions_fn(): return positions or []
     async def trades(): return orders or []
@@ -41,6 +41,20 @@ async def test_invalid_position_quantity_fails_closed():
     bad = Position(account='DU123', contract=Contract(conId=123), position=float('nan'), avgCost=1)
     with pytest.raises(TradingValidationError, match='position quantity is invalid'):
         await exposure_for(positions=[bad])
+
+
+@pytest.mark.parametrize('con_id', [123, 999])
+@pytest.mark.parametrize('account', ['', ' '])
+async def test_position_without_account_fails_closed(con_id, account):
+    position = Position(account=account, contract=Contract(conId=con_id), position=4, avgCost=1)
+    with pytest.raises(TradingValidationError, match='position has no account identity'):
+        await exposure_for(positions=[position])
+
+
+@pytest.mark.parametrize('account', ['', ' '])
+async def test_exposure_requires_nonempty_managed_account(account):
+    with pytest.raises(TradingValidationError, match='exactly one managed account'):
+        await exposure_for(managed_accounts=[account])
 
 
 async def test_order_price_fields_ignore_sentinels_and_other_contracts():
