@@ -86,7 +86,7 @@ async def test_broker_service_observation_flows_to_ledger_without_authorizing(le
         return [SimpleNamespace(contract=contract, execution=order_fill)], True
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(managed_accounts=managed, request_execution_snapshot=request,
-                                       _session_generation=1, is_connected=lambda: True, connected_mode='paper')
+                                       _session_generation=1, is_connected=lambda: True, connected_mode='paper', ib=object())
     observed = await service.get_broker_execution_snapshot()
     assert ingest_stock_observations(ledger, observed, account='DU1') == 1
     state = ledger.snapshot('DU1', NOW)

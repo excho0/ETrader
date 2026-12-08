@@ -22,7 +22,7 @@ def fake_service(rows, accounts=('DU1',)):
     async def managed(): return list(accounts)
     async def snapshot(*, account): return rows, True
     service._client = SimpleNamespace(managed_accounts=managed, request_execution_snapshot=snapshot,
-                                      _session_generation=1, is_connected=lambda: True, connected_mode='paper')
+                                      _session_generation=1, is_connected=lambda: True, connected_mode='paper', ib=object())
     return service
 
 
@@ -212,3 +212,79 @@ async def test_snapshot_rejects_unknown_or_changing_broker_mode():
     service._client.request_execution_snapshot = snapshot
     with pytest.raises(TradingValidationError, match='mode changed'):
         await service.get_broker_execution_snapshot()
+
+
+async def test_request_rejects_replacement_and_disconnects_original_error_listener():
+    client = wire_client('timeout')
+    client._settings.ib_request_timeout_seconds = 1
+    original = client._ib
+    task = asyncio.create_task(client.request_execution_snapshot(account='DU1'))
+    await asyncio.sleep(0)
+    assert len(original.errorEvent) == 1
+    replacement = SimpleNamespace(errorEvent=Event(), isConnected=lambda: True)
+    client._ib = replacement
+    original.wrapper.futures[88].set_result([fill()])
+    with pytest.raises(TradingConnectionError, match='session changed'):
+        await task
+    assert len(original.errorEvent) == 0 and len(replacement.errorEvent) == 0
+    assert client._execution_snapshot_poisoned_generation == 1
+
+
+async def test_cancel_after_replacement_cleans_original_listener_and_poisoned_request():
+    client = wire_client('timeout')
+    client._settings.ib_request_timeout_seconds = 1
+    original = client._ib
+    task = asyncio.create_task(client.request_execution_snapshot(account='DU1'))
+    await asyncio.sleep(0)
+    replacement = SimpleNamespace(errorEvent=Event(), isConnected=lambda: True)
+    client._ib = replacement
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(original.errorEvent) == 0 and len(replacement.errorEvent) == 0
+    assert 88 in original.wrapper.futures
+    assert client._execution_snapshot_poisoned_generation == 1
+
+
+@pytest.mark.parametrize('phase', ['request', 'account_recheck'])
+async def test_service_rejects_broker_replacement_even_with_same_generation(phase):
+    service = fake_service([])
+    if phase == 'request':
+        async def snapshot(*, account):
+            service._client.ib = object()
+            return [], True
+        service._client.request_execution_snapshot = snapshot
+    else:
+        calls = 0
+        async def managed():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                service._client.ib = object()
+            return ['DU1']
+        service._client.managed_accounts = managed
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await service.get_broker_execution_snapshot()
+
+
+async def test_late_old_connection_error_does_not_poison_reconnected_request():
+    client = wire_client('timeout')
+    client._settings.ib_request_timeout_seconds = 1
+    original = client._ib
+    first = asyncio.create_task(client.request_execution_snapshot(account='DU1'))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    replacement = SimpleNamespace(wrapper=FakeWrapper(), errorEvent=Event(), isConnected=lambda: True)
+    replacement.client = FakeWire(replacement, 'timeout')
+    client._ib = replacement
+    client._session_generation = 2
+    client._execution_snapshot_last_request = None  # Model the elapsed rate-limit interval.
+    second = asyncio.create_task(client.request_execution_snapshot(account='DU1'))
+    await asyncio.sleep(0)
+    original.errorEvent.emit(88, 200, 'late old error', None)
+    replacement.wrapper.futures[88].set_result([fill()])
+    result, revision_supported = await second
+    assert len(result) == 1 and revision_supported
+    assert len(original.errorEvent) == len(replacement.errorEvent) == 0
