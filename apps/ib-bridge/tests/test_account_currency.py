@@ -121,7 +121,9 @@ async def test_percent_sizing_rejects_foreign_only_buying_power():
             row('ExchangeRate', 3.3, 'USD', 'All')]
     service = TradingService(Settings(env='test'))
     async def summary(): return rows
-    service._client = SimpleNamespace(account_summary=summary)
+    async def accounts(): return ['DU123']
+    service._client = SimpleNamespace(account_summary=summary, managed_accounts=accounts,
+                                      _session_generation=1, is_connected=lambda: True)
     with pytest.raises(TradingValidationError, match='Buying power is unavailable'):
         await service.get_cash_sizing(CashSizingRequest(symbol='AAPL', currency='USD', reference_price=10,
                                                         budget_type='buying_power_percent', budget_value=10))

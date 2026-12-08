@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -931,10 +931,15 @@ class CashSizingResponse(InstrumentTypeAwareModel):
     budget_type: str
     budget_value: float
     notional_budget: float
+    budget_currency: str
+    account: str | None = None
+    quantity_unit: Literal['shares', 'base_currency_units']
     max_whole_shares: int
     current_position: float
     projected_position: float
     warnings: list[str] = []
+    notice: str = ("Theoretical sizing based on supplied price and position; not a risk approval, "
+                   "broker buying-power guarantee, or check of lot sizes, fees, and execution price.")
 
 
 class PolicyProfileResponse(BaseModel):

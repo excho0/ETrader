@@ -189,6 +189,12 @@ partial summary when multiple accounts are managed. Account position and order
 counts are account-scoped and become `null` when identity is unavailable. These
 checks do not prove that cached broker collections form a complete snapshot.
 
+Fixed-cash sizing is an offline calculation in the quote currency. Percentage
+sizing requires one managed account and a stable session and converts from its
+base currency. The response identifies its budget currency and whether the
+quantity is shares or forex base units. It uses the supplied price and position;
+it does not approve an order or validate broker lot sizes, fees or fill prices.
+
 Generic contract quotes include bid, ask and last sizes when supplied. Zero or
 negative bid, ask and last prices are returned only with a positive matching
 size, which helps distinguish valid signed prices from IB's missing-data

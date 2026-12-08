@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -2600,17 +2601,33 @@ class TradingService:
         )
 
     async def get_cash_sizing(self, request: CashSizingRequest) -> CashSizingResponse:
-        async with self._request_lock:
-            summary = await self._client.account_summary()
-
         warnings: list[str] = []
-        account = self._preferred_account(summary)
-        base_currency = self._account_base_currency(summary, account)
-        buying_power = self._base_currency_amount(summary, "BuyingPower", account, base_currency)
-        net_liquidation = self._base_currency_amount(summary, "NetLiquidation", account, base_currency)
-        quote_currency = (request.symbol[-3:].upper() if request.instrument_type == "forex" and len(request.symbol) == 6
-                          else request.currency.upper())
+        account = None
+        quote_currency = request.currency.strip().upper()
+        if request.instrument_type == 'forex':
+            symbol = request.symbol.strip().upper()
+            if not symbol.isascii() or not symbol.isalpha() or len(symbol) not in {3, 6}:
+                raise TradingValidationError("Forex sizing requires a three-letter base or six-letter currency pair")
+            if len(symbol) == 6:
+                quote_currency = symbol[3:]
+        if len(quote_currency) != 3 or not quote_currency.isascii() or not quote_currency.isalpha():
+            raise TradingValidationError("Sizing requires a three-letter quote currency")
         if request.budget_type != "cash":
+            async with self._request_lock:
+                accounts = await self._client.managed_accounts()
+                if len(accounts) != 1 or not accounts[0]:
+                    raise TradingValidationError("Percentage sizing requires exactly one managed account")
+                account = accounts[0]
+                generation = self._client._session_generation
+                summary = await self._client.account_summary()
+                if (not self._client.is_connected() or self._client._session_generation != generation
+                        or await self._client.managed_accounts() != accounts):
+                    raise TradingValidationError("Broker session changed during sizing")
+            if self._preferred_account(summary) != account:
+                raise TradingValidationError("Account summary does not identify the managed account")
+            base_currency = self._account_base_currency(summary, account)
+            buying_power = self._base_currency_amount(summary, "BuyingPower", account, base_currency)
+            net_liquidation = self._base_currency_amount(summary, "NetLiquidation", account, base_currency)
             rate = 1.0 if base_currency and quote_currency == base_currency else self._exchange_rate_to_base(summary, account, quote_currency)
             if not account or not base_currency or rate is None or rate <= 0:
                 raise TradingValidationError("Account currency or exchange rate is unavailable for sizing")
@@ -2632,7 +2649,14 @@ class TradingService:
             if request.budget_value > 100:
                 warnings.append("Requested net_liquidation_percent exceeds 100%")
 
-        max_whole_shares = max(int(notional_budget // request.reference_price), 0)
+        if not math.isfinite(notional_budget) or notional_budget < 0:
+            raise TradingValidationError("Sizing budget is invalid or exceeds the supported numeric range")
+        whole_units = Fraction(str(notional_budget)) / Fraction(str(request.reference_price))
+        max_whole_shares = whole_units.numerator // whole_units.denominator
+        projected_position = request.current_position + max_whole_shares
+        if (max_whole_shares > 2**53 - 1 or abs(request.current_position) > 2**53 - 1
+                or not math.isfinite(projected_position) or abs(projected_position) > 2**53 - 1):
+            raise TradingValidationError("Sizing quantity exceeds the supported exact integer range")
         if max_whole_shares == 0:
             warnings.append("Budget is too small to buy a single whole share at the reference price")
 
@@ -2643,9 +2667,12 @@ class TradingService:
             budget_type=request.budget_type,
             budget_value=request.budget_value,
             notional_budget=notional_budget,
+            budget_currency=quote_currency,
+            account=account,
+            quantity_unit='base_currency_units' if request.instrument_type == 'forex' else 'shares',
             max_whole_shares=max_whole_shares,
             current_position=request.current_position,
-            projected_position=request.current_position + max_whole_shares,
+            projected_position=projected_position,
             warnings=warnings,
         )
 

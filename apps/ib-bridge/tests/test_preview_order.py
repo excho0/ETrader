@@ -491,6 +491,10 @@ async def test_percentage_sizing_converts_base_currency() -> None:
                 SimpleNamespace(account="All", tag="ExchangeRate", currency="USD", value="3.3")]
 
     service._client.account_summary = summary
+    async def accounts(): return ['DU123']
+    service._client.managed_accounts = accounts
+    service._client.is_connected = lambda: True
+    service._client._session_generation = 1
     result = await service.get_cash_sizing(CashSizingRequest(symbol="AAPL", currency="USD", reference_price=10,
         budget_type="net_liquidation_percent", budget_value=10))
     assert result.notional_budget == pytest.approx(100)
@@ -506,10 +510,15 @@ async def test_forex_pair_sizing_uses_pair_quote_currency() -> None:
                 SimpleNamespace(account="All", tag="ExchangeRate", currency="JPY", value="0.02")]
 
     service._client.account_summary = summary
+    async def accounts(): return ['DU123']
+    service._client.managed_accounts = accounts
+    service._client.is_connected = lambda: True
+    service._client._session_generation = 1
     result = await service.get_cash_sizing(CashSizingRequest(instrument_type="forex", symbol="GBPJPY",
         currency="USD", reference_price=200, budget_type="net_liquidation_percent", budget_value=10))
     assert result.notional_budget == pytest.approx(15000)
     assert result.max_whole_shares == 75
+    assert result.budget_currency == 'JPY' and result.quantity_unit == 'base_currency_units'
 
 
 @pytest.mark.asyncio
