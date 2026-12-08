@@ -682,10 +682,11 @@ class PortfolioRiskSnapshotResponse(BaseModel):
 class CashSizingRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
-    reference_price: float = Field(gt=0)
+    currency: str = "USD"
+    reference_price: float = Field(gt=0, allow_inf_nan=False)
     budget_type: str = Field(pattern="^(cash|buying_power_percent|net_liquidation_percent)$")
-    budget_value: float = Field(gt=0)
-    current_position: float = 0
+    budget_value: float = Field(gt=0, allow_inf_nan=False)
+    current_position: float = Field(default=0, allow_inf_nan=False)
 
 
 class CashSizingResponse(InstrumentTypeAwareModel):
@@ -695,10 +696,15 @@ class CashSizingResponse(InstrumentTypeAwareModel):
     budget_type: str
     budget_value: float
     notional_budget: float
+    budget_currency: str
+    account: str | None = None
+    quantity_unit: Literal['shares', 'base_currency_units']
     max_whole_shares: int
     current_position: float
     projected_position: float
     warnings: list[str] = []
+    notice: str = ("Theoretical sizing based on supplied price and position; not a risk approval, "
+                   "broker buying-power guarantee, or check of lot sizes, fees, and execution price.")
 
 
 class PolicyProfileResponse(BaseModel):
