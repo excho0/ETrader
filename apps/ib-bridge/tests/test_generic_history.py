@@ -6,7 +6,13 @@ from ib_async import Contract, ContractDetails
 from app.core.config import Settings
 from app.models.trading import ContractDiscoveryRequest, GenericHistoryRequest
 from app.services.ib_client import IBGatewayClient
+from app.services.products.capabilities import contract_capabilities
 from app.services.trading import TradingService
+
+GENERIC_HISTORY_SEC_TYPES = tuple(
+    capability.sec_type for capability in contract_capabilities().products
+    if capability.generic_history != "unsupported"
+)
 
 
 @pytest.mark.asyncio
@@ -39,6 +45,36 @@ async def test_history_rejects_ambiguous_and_combo_results():
     client.discover_contracts = combo
     with pytest.raises(ValueError, match="combination"):
         await client.generic_contract_history(query)
+
+
+@pytest.mark.parametrize("sec_type", GENERIC_HISTORY_SEC_TYPES)
+async def test_generic_history_routes_each_advertised_security_type(sec_type):
+    client = IBGatewayClient(Settings(env="test"))
+    client._session_generation = 1
+    contract = Contract(secType=sec_type, conId=123, symbol="XYZ", currency="USD", exchange="SMART")
+    requested = []
+
+    async def connected():
+        return None
+
+    async def discover(query):
+        return [ContractDetails(contract=contract)]
+
+    async def history(requested_contract, **kwargs):
+        requested.append(requested_contract.secType)
+        return []
+
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.discover_contracts = discover
+    client.request_historical_bars = history
+    query = GenericHistoryRequest(contract=ContractDiscoveryRequest(
+        con_id=123, sec_type=sec_type, exchange="SMART"))
+    resolved, bars = await client.generic_contract_history(query)
+
+    assert resolved.secType == sec_type
+    assert bars == []
+    assert requested == [sec_type]
 
 
 @pytest.mark.asyncio
