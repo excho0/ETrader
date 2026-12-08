@@ -153,10 +153,15 @@ and `trading_create_oca_pair_approval_mandate` create a one-use pending Paper
 approval request for an exact pair and request ID. Review its account, contract,
 prices, quantity, venue and non-atomic risk estimates before approving with the
 execute scope. Its fingerprint detects accidental scope inconsistency; it is not
-a cryptographic signature against a database administrator. A pair mandate
-cannot approve a single order and cannot currently be consumed for OCA execution.
-New OCA exits remain blocked pending guarded pair consumption, broker-side
-submission and recovery controls.
+a cryptographic signature against a database administrator. Pair scopes now
+also bind all normalized request metadata. Older version-1 pair scopes remain
+readable but cannot prepare an intent; create a new request ID and mandate.
+An internal, uncalled primitive can atomically consume a version-2 pair mandate,
+record its audit event and create a pending intent under the durable execution
+guard. Do not invoke it manually: a pending intent blocks later submissions,
+and it is not permission to contact the broker. Pair mandates cannot approve a
+single order, and the OCA submission path remains blocked pending integration,
+partial-send recovery and broker verification.
 Use TWS or Gateway to inspect and manage existing broker orders; completed
 idempotent responses can still be replayed without submitting new orders.
 Order replacement is blocked in all modes until modification acknowledgement and

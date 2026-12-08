@@ -1107,6 +1107,8 @@ class ApprovalMandateRequest(InstrumentTypeAwareModel):
 
 class OcaPairApprovalScope(InstrumentTypeAwareModel):
     model_config = ConfigDict(extra="forbid")
+    scope_version: Literal[1, 2] = 1
+    order_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     target_mode: Literal["paper"] = "paper"
     account: str = Field(min_length=3, max_length=64)
     base_currency: str = Field(pattern=r"^[A-Z]{3}$")
@@ -1121,6 +1123,11 @@ class OcaPairApprovalScope(InstrumentTypeAwareModel):
     stop_loss_price: float = Field(gt=0, allow_inf_nan=False)
     time_in_force: Literal["DAY", "GTC"]
     client_request_id: str = Field(min_length=1, max_length=128)
+    requester: str | None = None
+    request_source: str | None = None
+    agent_id: str | None = Field(default=None, min_length=1, max_length=128)
+    run_id: str | None = Field(default=None, min_length=1, max_length=128)
+    strategy_id: str | None = Field(default=None, min_length=1, max_length=128)
     estimated_combined_notional_base: float = Field(gt=0, allow_inf_nan=False)
     estimated_position_base: float = Field(ge=0, allow_inf_nan=False)
     estimated_concentration_percent: float = Field(ge=0, allow_inf_nan=False)

@@ -239,3 +239,192 @@ async def test_pair_marker_corruption_never_becomes_single_order_approval(db):
                             policy_decision='allowed_with_approval')
     assert await svc._consume_matching_approval_mandate(one_order, guard) is None
     assert int(ApprovalMandateStore.get_by_id(created.mandate_id).uses_consumed) == 0
+
+
+async def approved_intent_service():
+    svc = service()
+    created = await svc.create_oca_pair_approval_mandate(OcaPairApprovalRequest(order=order()))
+    await svc.approve_mandate(created.mandate_id, ApprovalDecisionRequest(actor='operator'))
+    svc._settings.allow_paper_orders = True
+    svc._settings.ib_read_only = False
+    svc._client._paper_order_binding = lambda: (svc._client._session_generation, 'DU123')
+    return svc, created
+
+
+async def test_pair_intent_requires_owned_guard_and_commits_three_records(db):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard
+    svc, created = await approved_intent_service()
+    assert created.oca_pair_scope.scope_version == 2 and created.oca_pair_scope.order_fingerprint
+    with pytest.raises(TradingValidationError, match='durable execution guard'):
+        await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+    assert SubmissionIntent.select().count() == 0
+    with execution_guard.hold('test_oca_intent'):
+        assert await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123')) is None
+    row = ApprovalMandateStore.get_by_id(created.mandate_id)
+    assert row.status == 'consumed' and int(row.uses_consumed) == 1
+    intent = SubmissionIntent.get_by_id('pair-1')
+    assert intent.operation == 'oca' and intent.state == 'pending' and intent.account == 'DU123'
+    assert AuditEventRecord.select().where(AuditEventRecord.event_type == 'oca_pair_approval_mandate_consumed').count() == 1
+
+
+@pytest.mark.parametrize('changes', [
+    {'quantity': 3}, {'take_profit_price': 111}, {'stop_loss_price': 89}, {'time_in_force': 'GTC'},
+    {'exchange': 'NYSE'}, {'requester': 'other'}, {'agent_id': 'other'}, {'run_id': 'other'},
+])
+async def test_pair_intent_rejects_any_changed_request_without_consumption(db, changes):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard
+    svc, created = await approved_intent_service()
+    with execution_guard.hold('test_oca_intent'):
+        with pytest.raises(TradingValidationError, match='complete approved pair scope'):
+            await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(**changes), binding=(1, 'DU123'))
+    assert ApprovalMandateStore.get_by_id(created.mandate_id).status == 'approved'
+    assert SubmissionIntent.select().count() == 0
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('combined_estimated_notional_base', 441), ('combined_estimated_position_base', 1101),
+    ('estimated_pair_concentration_percent', .12), ('estimated_pair_gross_proxy_base', 1541),
+    ('estimated_pair_gross_proxy_base', float('nan')),
+])
+async def test_pair_intent_rejects_increased_or_invalid_risk(db, field, value):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard
+    svc, created = await approved_intent_service()
+    async def preview(req): return pair_preview(req).model_copy(update={field: value})
+    svc.preview_position_exit_oca = preview
+    with execution_guard.hold('test_oca_intent'):
+        with pytest.raises(TradingValidationError):
+            await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+    assert ApprovalMandateStore.get_by_id(created.mandate_id).status == 'approved'
+    assert SubmissionIntent.select().count() == 0
+
+
+@pytest.mark.parametrize('target', ['audit_event_record', 'submission_intent'])
+async def test_pair_intent_rolls_back_mandate_audit_and_intent_on_database_failure(db, target):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard
+    svc, created = await approved_intent_service()
+    database.execute_sql(f"CREATE TRIGGER fail_pair_intent BEFORE INSERT ON {target} "
+                         "BEGIN SELECT RAISE(ABORT, 'intent storage unavailable'); END")
+    with execution_guard.hold('test_oca_intent'):
+        with pytest.raises(IntegrityError, match='intent storage unavailable'):
+            await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+    assert ApprovalMandateStore.get_by_id(created.mandate_id).status == 'approved'
+    assert SubmissionIntent.select().count() == 0
+    assert AuditEventRecord.select().where(AuditEventRecord.event_type == 'oca_pair_approval_mandate_consumed').count() == 0
+
+
+async def test_completed_pair_intent_replays_without_new_preview_or_consumption(db):
+    from app.models.trading import OrderSubmissionResponse
+    from app.services import execution_guard, submission_journal
+    svc, created = await approved_intent_service()
+    with execution_guard.hold('test_oca_intent'):
+        await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+    response = OrderSubmissionResponse(order_id='example', status='Submitted', symbol='AAPL', action='SELL',
+        quantity=2, order_type='OCA', time_in_force='DAY', client_request_id='pair-1')
+    submission_journal.complete('oca', order(), response)
+    async def unexpected_preview(_): pytest.fail('completed replay must not request another preview')
+    svc.preview_position_exit_oca = unexpected_preview
+    with execution_guard.hold('test_oca_replay'):
+        replay = await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+    assert replay.idempotent_replay is True
+    assert int(ApprovalMandateStore.get_by_id(created.mandate_id).uses_consumed) == 1
+    assert AuditEventRecord.select().where(AuditEventRecord.event_type == 'oca_pair_approval_mandate_consumed').count() == 1
+
+
+async def test_legacy_pair_scope_remains_readable_but_cannot_prepare_intent(db):
+    from app.models.trading import OcaPairApprovalScope
+    from app.services import execution_guard
+    from app.services.oca_approval_scope import fingerprint
+    svc, created = await approved_intent_service()
+    row = ApprovalMandateStore.get_by_id(created.mandate_id)
+    context = json.loads(row.request_context_json)
+    raw = context['oca_scope']
+    raw.pop('scope_version')
+    raw.pop('order_fingerprint')
+    legacy = OcaPairApprovalScope.model_validate(raw)
+    raw['fingerprint'] = fingerprint(legacy)
+    ApprovalMandateStore.update(request_context_json=json.dumps(context)).where(
+        ApprovalMandateStore.mandate_id == created.mandate_id).execute()
+    restored = await svc.get_approval_mandate(created.mandate_id)
+    assert restored.oca_pair_scope.scope_version == 1
+    with execution_guard.hold('test_legacy_scope'):
+        with pytest.raises(TradingValidationError, match='complete approved pair scope'):
+            await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+
+
+@pytest.mark.parametrize('scenario', ['stale', 'blocked', 'reconnect'])
+async def test_pair_intent_rechecks_risk_and_binding_without_consumption(db, scenario):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard
+    svc, created = await approved_intent_service()
+    async def changed_preview(req):
+        if scenario == 'reconnect':
+            svc._client._session_generation += 1
+        return pair_preview(req, scenario)
+    svc.preview_position_exit_oca = changed_preview
+    with execution_guard.hold('test_oca_intent'):
+        with pytest.raises(TradingValidationError):
+            await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+    assert ApprovalMandateStore.get_by_id(created.mandate_id).status == 'approved'
+    assert SubmissionIntent.select().count() == 0
+
+
+async def test_revoked_pair_mandate_cannot_create_intent(db):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard
+    svc, created = await approved_intent_service()
+    await svc.revoke_mandate(created.mandate_id, ApprovalDecisionRequest(actor='operator'))
+    with execution_guard.hold('test_revoked_oca'):
+        with pytest.raises(TradingValidationError, match='approved pair mandate'):
+            await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+    assert SubmissionIntent.select().count() == 0
+    assert ApprovalMandateStore.get_by_id(created.mandate_id).status == 'revoked'
+
+
+def test_pair_intent_database_transaction_allows_one_concurrent_consumption(db, monkeypatch):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard
+    svc, created = asyncio.run(approved_intent_service())
+    del svc
+    # Isolate the SQLite race; production additionally requires the durable guard.
+    monkeypatch.setattr(execution_guard, 'assert_owned', lambda: None)
+    barrier = threading.Barrier(2)
+    def worker():
+        local = service()
+        local._settings.allow_paper_orders = True
+        local._settings.ib_read_only = False
+        local._client._paper_order_binding = lambda: (1, 'DU123')
+        barrier.wait()
+        try:
+            try:
+                asyncio.run(local._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123')))
+                return True
+            except TradingValidationError:
+                return False
+        finally:
+            if not database.is_closed():
+                database.close()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: worker(), range(2)))
+    assert sum(results) == 1 and SubmissionIntent.select().count() == 1
+    assert int(ApprovalMandateStore.get_by_id(created.mandate_id).uses_consumed) == 1
+    assert AuditEventRecord.select().where(AuditEventRecord.event_type == 'oca_pair_approval_mandate_consumed').count() == 1
+
+
+async def test_pair_scope_exposes_and_binds_request_metadata_for_review(db):
+    svc = service()
+    req = order(requester='operator', request_source='strategy', agent_id='agent', run_id='run', strategy_id='system')
+    created = await svc.create_oca_pair_approval_mandate(OcaPairApprovalRequest(order=req))
+    scope = created.oca_pair_scope
+    assert (scope.requester, scope.request_source, scope.agent_id, scope.run_id, scope.strategy_id) == (
+        'operator', 'strategy', 'agent', 'run', 'system')
+    row = ApprovalMandateStore.get_by_id(created.mandate_id)
+    context = json.loads(row.request_context_json)
+    context['agent_id'] = 'different'
+    ApprovalMandateStore.update(request_context_json=json.dumps(context)).where(
+        ApprovalMandateStore.mandate_id == created.mandate_id).execute()
+    with pytest.raises(TradingValidationError, match='data is invalid'):
+        await svc.get_approval_mandate(created.mandate_id)
