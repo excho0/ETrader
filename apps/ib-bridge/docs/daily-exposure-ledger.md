@@ -50,3 +50,16 @@ prototype scans existing IDs to detect corrections and is not performance-tested
 for production volumes. Already recorded conflicting corrections also prevent
 further ingestion; they are not automatically resolved. The ledger remains
 unreconciled and cannot authorize orders.
+
+The internal `ingest_stock_observations` adapter accepts only non-truncated,
+account-matched broker execution snapshots containing stocks with a verified
+contract ID, supported revision-state evidence, positive quantity and price,
+timezone-aware timestamps and the ledger's configured base currency. It rounds
+observed stock notional upward to millionths and uses the ledger's atomic batch
+and correction checks. Its return value is the number of rows validated, not the
+number newly inserted. Unsupported products, FX conversions, ambiguous data and
+corrections fail the entire batch. The caller must independently establish the
+snapshot's origin and the account's base currency. Prices and quantities are
+broker observations, not upper bounds on order execution; commissions and other
+costs are excluded. A successful intake does not establish history completeness,
+reconcile reservations or authorize trading.
