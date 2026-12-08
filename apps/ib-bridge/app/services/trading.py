@@ -962,7 +962,7 @@ class TradingService:
                 if stable:
                     accounts = observed_accounts
             except Exception as exc:
-                self._logger.warning("Readiness check connected but managed_accounts failed: %s", exc)
+                self._logger.warning("Readiness check connected but managed_accounts failed: %s", self._format_exception_detail(exc))
 
         connected = self._client.is_connected()
         status = "ready" if connected and stable else "degraded"
