@@ -335,7 +335,7 @@ class TradingService:
                                   observed_at=observation.observed_at, from_cache=observation.from_cache)
 
     async def get_market_rule(self, market_rule_id: int) -> MarketRuleResponse:
-        if isinstance(market_rule_id, bool) or not 0 < market_rule_id < 2147483647:
+        if type(market_rule_id) is not int or not 0 < market_rule_id < 2147483647:
             raise TradingValidationError("Market rule ID must be a positive broker ID")
         async with self._request_lock:
             observation = await self._client.market_rule(market_rule_id)

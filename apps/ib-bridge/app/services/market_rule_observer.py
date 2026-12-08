@@ -6,6 +6,7 @@ reused in the same broker session and a failed attempt requires a new client.
 These observations never authorize orders.
 """
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import math
@@ -76,14 +77,35 @@ class MarketRuleObserver:
         state['ended'] = True
         self.original(rule_id, list(state['rows']))
 
+    @asynccontextmanager
+    async def _hold_lock(self):
+        timeout = self.client._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not math.isfinite(timeout) or not 0 < timeout <= 300):
+            raise TradingConnectionError('Invalid market rule timeout')
+        try:
+            await asyncio.wait_for(self.lock.acquire(), timeout=timeout)
+        except TimeoutError:
+            raise TradingConnectionError('Market rule queue timed out') from None
+        try:
+            yield
+        finally:
+            self.lock.release()
+
     async def observe(self, rule_id: int) -> MarketRuleObservation:
         if type(rule_id) is not int or not 0 < rule_id < 2147483647:
             raise TradingValidationError('Market rule ID must be a positive broker ID')
-        async with self.lock:
+        async with self._hold_lock():
             try:
                 await asyncio.wait_for(self.client.ensure_connected(), timeout=self.client._settings.ib_request_timeout_seconds)
             except TimeoutError:
-                raise TradingConnectionError('Market rule connection timed out') from None
+                message = 'Market rule connection timed out'
+            except Exception:
+                message = 'Market rule connection failed'
+            else:
+                message = None
+            if message is not None:
+                raise TradingConnectionError(message)
             generation = self.client._session_generation
             if (not isinstance(generation, int) or isinstance(generation, bool) or generation <= 0
                     or not self.client.is_connected() or not self._hooks_intact()):

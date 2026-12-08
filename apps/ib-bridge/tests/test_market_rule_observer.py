@@ -205,3 +205,27 @@ async def test_other_rule_can_be_observed_after_one_rule_times_out():
     assert not result.from_cache and client.sent == [26, 27]
     with pytest.raises(TradingConnectionError, match="new client"):
         await observer.observe(26)
+
+async def test_queue_timeout_does_not_send_a_request():
+    client = Client()
+    observer = MarketRuleObserver(client)
+    await observer.lock.acquire()
+    try:
+        with pytest.raises(TradingConnectionError, match='queue timed out'):
+            await observer.observe(26)
+    finally:
+        observer.lock.release()
+    assert not observer.owned
+
+
+async def test_connection_failure_is_redacted_without_exception_context():
+    client = Client()
+    observer = MarketRuleObserver(client)
+    async def fail():
+        raise RuntimeError('PRIVATE_BROKER_CANARY')
+    client.ensure_connected = fail
+    with pytest.raises(TradingConnectionError) as captured:
+        await observer.observe(26)
+    assert 'PRIVATE_BROKER_CANARY' not in str(captured.value)
+    assert captured.value.__context__ is None
+    assert not observer.owned
