@@ -61,6 +61,8 @@ from app.models.trading import (
     ComboQuoteResponse,
     OptionGreeks,
     OptionModelSensitivity,
+    GenericOpenOrderItem,
+    GenericOpenOrdersResponse,
     GenericPortfolioItem,
     GenericPortfolioResponse,
     ContractComboLeg,
@@ -505,6 +507,56 @@ class TradingService:
         if any(not row.contract.conId or row.contract.secType == "BAG" for row in selected_positions):
             warnings.append("At least one position cannot be uniquely reconciled by contract ID.")
         return GenericPortfolioResponse(account=account, items=items, reconciliation_complete=False, warnings=warnings)
+
+    async def get_generic_open_orders(self, requested_account: str | None = None) -> GenericOpenOrdersResponse:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
+            trades = await self._client.open_trades()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during open-order observation")
+        warnings: list[str] = []
+        orders = []
+        for trade in trades:
+            order, contract, status = trade.order, trade.contract, trade.orderStatus
+            order_account = getattr(order, "account", "")
+            if not isinstance(order_account, str) or not order_account.strip():
+                raise TradingValidationError("Cannot attribute a broker open order without an account identity")
+            if order_account and order_account != account:
+                continue
+            quantity = self._normalize_optional_float(order.totalQuantity)
+            if quantity is None or quantity < 0:
+                raise TradingValidationError("Broker open order has invalid quantity")
+            if not contract.conId or contract.secType == "BAG":
+                warnings.append("An open order lacks a uniquely reconcilable contract ID (including BAG contracts).")
+            orders.append(GenericOpenOrderItem(
+                account=order_account or None, con_id=contract.conId, sec_type=contract.secType,
+                symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+                local_symbol=contract.localSymbol, trading_class=contract.tradingClass,
+                expiry=contract.lastTradeDateOrContractMonth, strike=contract.strike, right=contract.right,
+                multiplier=contract.multiplier,
+                combo_legs=[ContractComboLeg(con_id=leg.conId, ratio=leg.ratio, action=leg.action,
+                    exchange=leg.exchange, open_close=leg.openClose, short_sale_slot=leg.shortSaleSlot,
+                    designated_location=leg.designatedLocation, exempt_code=leg.exemptCode)
+                    for leg in contract.comboLegs],
+                order_id=order.orderId, perm_id=order.permId, client_id=order.clientId,
+                action=order.action, order_type=order.orderType, status=status.status,
+                total_quantity=quantity, filled_quantity=self._normalize_optional_float(status.filled),
+                remaining_quantity=self._normalize_optional_float(status.remaining),
+                limit_price=self._normalize_optional_float(order.lmtPrice),
+                stop_price=self._normalize_optional_float(order.auxPrice),
+                time_in_force=order.tif, parent_id=order.parentId, oca_group=order.ocaGroup,
+            ))
+        return GenericOpenOrdersResponse(account=account, orders=orders, warnings=warnings)
 
     async def _verify_risk_session(self, generation: int, accounts: list[str], message: str) -> None:
         if not self._client.is_connected() or self._client._session_generation != generation:
