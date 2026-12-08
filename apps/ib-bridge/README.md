@@ -348,6 +348,15 @@ New orders are also blocked when an observed nonzero position has an unmodeled
 security type or multiplier. Broker gross position value alone is not a verified
 product exposure model. Missing position account identity is an error.
 
+The execution-quality endpoint summarizes the quantity-weighted price of
+identifiable cached fills for one account, client, permanent order and contract.
+It does not use the current market price as an execution-time benchmark or
+infer slippage, order completion or commissions; `quality` is `unknown`. Missing,
+conflicting or corrected execution IDs, pending price revisions and shared BAG
+identities are rejected. The cache may be incomplete and this summary is not
+broker reconciliation. Existing consumers must handle the changed semantics and
+nullable instrument type. See [IBKR execution corrections](https://interactivebrokers.github.io/tws-api/executions_commissions.html).
+
 Portfolio risk valuation cross-checks known position and portfolio rows by
 account, contract and quantity. `valuation_complete` only describes those
 observed rows; both collections come from broker caches and matching or empty

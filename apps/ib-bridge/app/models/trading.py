@@ -736,8 +736,13 @@ class PositionSnapshotResponse(InstrumentTypeAwareModel):
     source: str
 
 
-class ExecutionQualityResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+class ExecutionQualityResponse(BaseModel):
+    instrument_type: InstrumentType | None = None
+    account: str
+    client_id: int
+    perm_id: int
+    sec_type: str
+    contract_id: int
     order_id: str
     symbol: str
     action: str | None = None
@@ -750,6 +755,10 @@ class ExecutionQualityResponse(InstrumentTypeAwareModel):
     estimated_slippage_bps: float | None = None
     data_mode: str | None = None
     quality: str
+    observed_fill_count: int
+    observed_fill_quantity: float
+    execution_ids: list[str]
+    coverage: str = "cached_session_only"
     notes: list[str] = []
 
 
