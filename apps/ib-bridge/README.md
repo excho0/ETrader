@@ -162,3 +162,12 @@ The trading app should own the broker session.
 - Separate external IB clients are acceptable only for manual debugging, not for normal automation.
 
 This keeps order visibility, approvals, audit logging, and lifecycle management consistent.
+
+### Container base maintenance
+
+The Python base image uses a pinned multi-platform digest and the installer
+version is pinned to match CI. Dependabot checks the Dockerfile weekly and can
+propose base updates; review and rebuild those PRs promptly for security fixes.
+Operating-system packages are still resolved from the configured distribution
+repositories at build time, so this does not make the build bit-for-bit
+reproducible or replace image scanning and release provenance.
