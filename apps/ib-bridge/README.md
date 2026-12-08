@@ -312,3 +312,7 @@ warning/error details; numeric IB error codes are retained when recognizable. Ac
 logs omit paths and client addresses. This does not sanitize historical logs,
 the audit database, third-party handlers, or other containers. Restrict access
 and define retention separately before production rollout.
+
+The [experimental daily exposure ledger](docs/daily-exposure-ledger.md) is an
+internal, unreconciled storage prototype; it is not connected to order
+submission and cannot authorize trades. LIVE execution remains blocked.
