@@ -36,3 +36,66 @@ def test_capability_endpoint_requires_read_access():
         assert http.get('/trading/contracts/capabilities').status_code == 401
         response = http.get('/trading/contracts/capabilities', headers={'Authorization': 'Bearer read-only-test-token'})
     assert response.status_code == 200 and response.json()['products']
+
+
+def test_unlisted_security_types_get_only_guarded_generic_fallbacks():
+    response = contract_capabilities('newtype')
+    assert len(response.products) == 1
+    row = response.products[0]
+    assert row.sec_type == 'NEWTYPE'
+    assert row.discovery == row.generic_quote == row.generic_history == 'conditional'
+    assert row.portfolio_read == row.open_orders_read == 'conditional'
+    assert row.generic_position_pnl == 'unsupported'
+    assert row.risk_preview == row.paper_margin_preview == 'unsupported'
+    assert row.paper_order_adapter == row.guarded_paper_execution == 'unsupported'
+    assert row.paper_execution == row.live_execution == 'blocked'
+
+
+def test_futures_continuous_futures_selector_is_discovery_only():
+    row = contract_capabilities('FUT+CONTFUT').products[0]
+    assert row.discovery == 'conditional'
+    assert row.generic_quote == row.generic_history == 'unsupported'
+    assert row.paper_execution == row.live_execution == 'blocked'
+
+
+def test_capability_query_rejects_unbounded_or_non_sec_type_values():
+    import pytest
+
+    with pytest.raises(ValueError, match='sec_type'):
+        contract_capabilities('X' * 25)
+    with pytest.raises(ValueError, match='sec_type'):
+        contract_capabilities('BAG;STK')
+    with pytest.raises(ValueError, match='sec_type'):
+        contract_capabilities('ß')
+
+
+def test_capability_endpoint_can_describe_unlisted_security_type():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.routes.trading import router
+    from app.core.config import Settings, get_settings
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None, env='test', auth_enabled=True, auth_agent_token='read-only-test-token')
+    with TestClient(app) as http:
+        response = http.get('/trading/contracts/capabilities?sec_type=newtype',
+                            headers={'Authorization': 'Bearer read-only-test-token'})
+        malformed = http.get('/trading/contracts/capabilities?sec_type=bad%3Bvalue',
+                             headers={'Authorization': 'Bearer read-only-test-token'})
+    assert response.status_code == 200
+    row = response.json()['products'][0]
+    assert row['sec_type'] == 'NEWTYPE'
+    assert row['paper_execution'] == row['live_execution'] == 'blocked'
+    assert malformed.status_code == 422
+
+
+async def test_mcp_capability_tool_exposes_the_same_bounded_filter():
+    from app.mcp_server import mcp
+
+    tools = await mcp.list_tools()
+    tool = next(item for item in tools if item.name == 'trading_contract_capabilities')
+    schema = tool.inputSchema['properties']['sec_type']['anyOf'][0]
+    assert schema['maxLength'] == 24
+    assert schema['pattern'] == r'^[A-Za-z+]+$'
