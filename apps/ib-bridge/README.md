@@ -320,6 +320,9 @@ The broker may have orders outside this session's visibility. Account-less
 orders in a multi-account session are rejected as ambiguous. In a single-account
 session, an account-less order is included with a null account and a warning;
 the selected response account does not establish ownership of that order.
+Order guardrails block new orders when any observed nonzero position has an
+unmodeled security type or multiplier, including derivatives; broker gross
+position value alone is not treated as a verified product exposure model.
 `GET /api/v1/trading/contracts/capabilities` and MCP
 `trading_contract_capabilities` describe the implemented software paths and
 known limitations by IBKR security type. Conditional capability does not assert

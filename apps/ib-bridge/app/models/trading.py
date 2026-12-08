@@ -901,6 +901,7 @@ class SymbolExposureResponse(InstrumentTypeAwareModel):
     open_order_count: int = 0
     highest_known_open_order_price: float | None = None
     open_orders_without_known_price: int = 0
+    unmodeled_position_count: int = 0
     other_open_order_count: int = 0
     other_open_orders_unvalued: int = 0
     other_open_order_base_currency: str | None = None
