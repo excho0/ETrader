@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.config import Settings
+from app.core.errors import TradingValidationError
 from app.services.trading import TradingService
 
 
@@ -14,6 +15,34 @@ class RiskSession:
     _session_generation = 1
     def is_connected(self): return True
     async def managed_accounts(self): return ['DU1']
+
+
+@pytest.mark.parametrize('method', ['get_account_risk_snapshot', 'get_portfolio_risk_snapshot'])
+@pytest.mark.parametrize('change', ['disconnect', 'reconnect', 'mutated_accounts'])
+async def test_risk_observation_rechecks_session_after_final_account_read(method, change):
+    shared = ['DU1']
+    class Client(RiskSession):
+        calls = 0
+        connected = True
+        def is_connected(self): return self.connected
+        async def managed_accounts(self):
+            self.calls += 1
+            if self.calls == 2:
+                if change == 'disconnect':
+                    self.connected = False
+                if change == 'reconnect':
+                    self._session_generation += 1
+                if change == 'mutated_accounts':
+                    shared[:] = ['DU2']
+            return shared
+        async def positions(self): return []
+        async def portfolio(self): return []
+        async def account_summary(self): return []
+        async def open_trades(self): return []
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await getattr(service, method)()
 
 
 @pytest.mark.asyncio
@@ -101,6 +130,10 @@ async def test_portfolio_discrepancies_do_not_report_complete_valuation():
     missing_account = await service.get_portfolio_risk_snapshot()
     assert not missing_account.valuation_complete and missing_account.total_gross_notional is None
     assert any('account identity' in warning for warning in missing_account.warnings)
+    item.account = '   '
+    whitespace_account = await service.get_portfolio_risk_snapshot()
+    assert not whitespace_account.valuation_complete and whitespace_account.total_gross_notional is None
+    assert any('account identity' in warning for warning in whitespace_account.warnings)
 
 
 @pytest.mark.asyncio
