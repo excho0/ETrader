@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -57,6 +59,48 @@ def _correction_root(execution_id: str) -> str | None:
     return root if separator and root and suffix.isascii() and suffix.isdigit() else None
 
 
+def _secure_directory(directory: Path) -> None:
+    """Reject redirectable or publicly writable ancestors (sticky /tmp is allowed)."""
+    uid = os.geteuid()
+    for current in (directory, *directory.parents):
+        try:
+            info = current.lstat()
+        except OSError as exc:
+            raise LedgerError("Ledger directory is unavailable") from exc
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in {0, uid}:
+            raise LedgerError("Ledger directory ownership or type is unsafe")
+        if current == directory:
+            if (info.st_uid != uid or stat.S_IMODE(info.st_mode) & 0o077
+                    or stat.S_IMODE(info.st_mode) & 0o700 != 0o700):
+                raise LedgerError("Ledger directory must be private and owned by the process user")
+        elif info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            raise LedgerError("Ledger directory ancestor permits unsafe modification")
+
+
+def _secure_regular(path: Path) -> os.stat_result:
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise LedgerError("Ledger file is unavailable") from exc
+    mode = stat.S_IMODE(info.st_mode)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+            or mode & 0o077 or mode & 0o600 != 0o600):
+        raise LedgerError("Ledger file ownership, permissions or identity are unsafe")
+    return info
+
+
+def _check_sidecars(path: Path) -> None:
+    for suffix in ("-journal", "-wal", "-shm"):
+        sidecar = Path(str(path) + suffix)
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise LedgerError("Ledger sidecar is unavailable") from exc
+        _secure_regular(sidecar)
+
+
 class DailyExposureLedger:
     """Tracks gross fills plus all reservations in account base-currency micros.
 
@@ -66,8 +110,23 @@ class DailyExposureLedger:
     """
 
     def __init__(self, path: str):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.path = path
+        # Require a pre-provisioned private directory. Do not follow symlinks or
+        # silently alter permissions on existing files.
+        self.path = os.path.abspath(os.fspath(path))
+        target = Path(self.path)
+        _secure_directory(target.parent)
+        _check_sidecars(target)
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise LedgerError("Ledger file cannot be safely created") from exc
+        else:
+            os.close(fd)
+        info = _secure_regular(target)
+        self._identity = (info.st_dev, info.st_ino)
+        _check_sidecars(target)
         with self._transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS exposure_account (account TEXT PRIMARY KEY, currency TEXT NOT NULL, timezone TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS exposure_reservation (
@@ -83,13 +142,24 @@ class DailyExposureLedger:
                 PRIMARY KEY(account, execution_id),
                 FOREIGN KEY(account, execution_id) REFERENCES exposure_fill(account, execution_id))""")
 
+    def _assert_file_identity(self) -> None:
+        path = Path(self.path)
+        _secure_directory(path.parent)
+        info = _secure_regular(path)
+        if (info.st_dev, info.st_ino) != self._identity:
+            raise LedgerError("Ledger file identity changed")
+        _check_sidecars(path)
+
     @contextmanager
     def _transaction(self):
+        self._assert_file_identity()
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         try:
+            self._assert_file_identity()
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
             yield db
+            self._assert_file_identity()
             db.commit()
         except BaseException:
             db.rollback()
