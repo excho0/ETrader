@@ -5,7 +5,7 @@ Milestones are ordered by dependency; dates are deliberately unset until the
 work and broker-backed validation are scoped. See the live [milestones](https://github.com/excho0/ETrader/milestones)
 and [issues](https://github.com/excho0/ETrader/issues) for current status.
 
-## Readiness snapshot — 2026-12-08
+## Readiness snapshot — 2026-12-09
 
 This is a dated snapshot; the linked issues and milestones are the live source
 of progress. **The running deployment is not ready for production or LIVE.**
@@ -13,7 +13,7 @@ Merged code and published container images do not change the running service.
 
 | Milestone | Delivered in `dev` | Remaining exit blockers |
 | --- | --- | --- |
-| 01 — Secure foundation | Protected default `dev`, CI, image publishing, issue/PR triage, scoped-token, log redaction and conservative Paper preflight checks. | Secure and migrate the running bridge and broker endpoints, coordinate client credentials, and verify a fresh protected off-host backup and rollback ([#12](https://github.com/excho0/ETrader/issues/12)); secure existing sensitive log records and retention ([#35](https://github.com/excho0/ETrader/issues/35)). |
+| 01 — Secure foundation | Protected default `dev`, CI, image publishing, issue/PR triage, scoped-token, log redaction, and Paper preflight with bridge image-revision drift detection. | Secure and migrate the running bridge and broker endpoints, coordinate client credentials, and verify a fresh protected off-host backup and rollback ([#12](https://github.com/excho0/ETrader/issues/12)); secure existing sensitive log records and retention ([#35](https://github.com/excho0/ETrader/issues/35)). |
 | 02 — Verified execution risk | Account-scoped risk observations, conservative pending-order handling, request isolation and an execution block for unverified account inputs. | Establish independently usable broker-value freshness and account-wide FX valuation ([#314](https://github.com/excho0/ETrader/issues/314), [#311](https://github.com/excho0/ETrader/issues/311)); complete durable exposure, reconciliation and failure testing ([#8](https://github.com/excho0/ETrader/issues/8)). |
 | 03 — Broker contract coverage | Read-only contract discovery, generic quotes/history, option chains and venue-aligned market-rule observations. | Validate each advertised product, venue, entitlement and operation; expand product-specific risk and remaining session protections ([#18](https://github.com/excho0/ETrader/issues/18), [#177](https://github.com/excho0/ETrader/issues/177)). Discovery does not imply order support. |
 | 04 — Live readiness | LIVE submissions are blocked in the current `dev` safeguards. | Finish prior exits, independently review the controls, verify the live account in read-only mode, and rehearse Paper recovery before considering real orders ([#9](https://github.com/excho0/ETrader/issues/9), [#15](https://github.com/excho0/ETrader/issues/15)). |
@@ -24,6 +24,17 @@ restricted without restarting the service; existing journal entries and other
 handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
+
+Latest release evidence: [#481](https://github.com/excho0/ETrader/pull/481) merged
+as `26984768df2fb500545fe96854e2f8abf7302f39`; the tested bridge image was
+published as `sha256:772f46fc56e561582cb34b00ec6c1e997008beded1526f621c037ef8f689ace4`,
+and its OCI source-revision label was checked against the merge SHA. The label is
+self-reported metadata; the digest identifies the immutable artifact. The
+read-only preflight against the running bridge and broker reported 14 blockers,
+including wildcard port bindings, unsafe or missing authentication and execution
+settings, and missing image revision metadata. No service was changed or
+restarted. These checks do not establish firewall reachability, account identity,
+broker-side read-only enforcement, complete reconciliation or LIVE readiness.
 
 Automatic deletion of merged source branches is **disabled**: an observed GitHub
 retargeting behavior and the race between a dependency check and deletion can
@@ -83,7 +94,7 @@ read-only live connectivity, and rehearse operational response. See
 the operator independently verifies the live account and performs the
 read-only and paper checks. Enabling real orders is a separate deliberate step.
 
-## Current implementation status (snapshot: 2026-12-08)
+## Current implementation status (snapshot: 2026-12-09)
 
 Use the live [milestones](https://github.com/excho0/ETrader/milestones),
 [issues](https://github.com/excho0/ETrader/issues) and [open PRs](https://github.com/excho0/ETrader/pulls)
@@ -92,8 +103,9 @@ that it is running in production.
 
 - **Repository foundation is in `dev`:** protected `dev`, required CI, dependency
   and image SBOMs, tested image publication, issue enrichment/assignment,
-  Dependabot, security defaults, and stacked-PR target guidance. The current
-  `dev` checks and immutable image publication passed for the latest commit.
+  Dependabot, security defaults, stacked-PR target guidance, and image-revision
+  drift checks. `dev` commit `26984768df2fb500545fe96854e2f8abf7302f39` passed
+  CI and published the immutable image digest above.
 - **Risk and account readiness remain gated:** account values and account-wide
   FX exposure are not independently verified by the connected runtime; the
   execution safeguard in `dev` blocks submissions when those inputs are
@@ -111,6 +123,7 @@ that it is running in production.
   review of its isolated-client behavior and nonempty Paper execution evidence.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The running
-  bridge is still on Paper with runtime/schema drift from `dev`; a coordinated
-  deployment, credential migration, protected off-host backup, account
+  bridge is still on Paper with runtime/schema drift from `dev`; the latest
+  preflight reports 14 blockers. A coordinated deployment, credential
+  migration, protected off-host backup, account
   verification, and operational rehearsal remain before any LIVE order path.
