@@ -19,7 +19,7 @@ from app.core.token_policy import is_plausible_production_bearer  # noqa: E402
 def _bool(value: str | None) -> bool | None:
     if value is None:
         return None
-    value = value.strip().lower()
+    value = value.lower()
     if value in {"true", "1", "yes", "on"}:
         return True
     if value in {"false", "0", "no", "off"}:
@@ -27,13 +27,42 @@ def _bool(value: str | None) -> bool | None:
     return None
 
 
-def _env(container: dict[str, Any]) -> dict[str, str]:
-    result = {}
-    for item in container.get("Config", {}).get("Env", []):
+# Pydantic settings uses case-insensitive environment names. Preflight requires
+# one canonical uppercase entry for every security-relevant key it inspects.
+_RELEVANT_ENV = frozenset({
+    "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
+    "ALLOW_LIVE_ORDERS", "ENABLE_PAPER_MARGIN_PREVIEW", "AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN",
+    "ENV", "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS",
+})
+
+
+def _env(container: dict[str, Any]) -> tuple[dict[str, str], bool]:
+    config = container.get("Config")
+    if not isinstance(config, dict) or not isinstance(config.get("Env"), list):
+        return {}, True
+    relevant = {key.lower(): key for key in _RELEVANT_ENV}
+    result: dict[str, str] = {}
+    seen: set[str] = set()
+    ambiguous: set[str] = set()
+    malformed = False
+    for item in config["Env"]:
+        if not isinstance(item, str):
+            malformed = True
+            continue
         key, sep, value = item.partition("=")
-        if sep:
-            result[key] = value
-    return result
+        if not sep or not key or "\x00" in item:
+            malformed = True
+            continue
+        canonical = relevant.get(key.lower())
+        if canonical is None:
+            continue
+        if canonical in seen or key != canonical:
+            ambiguous.add(canonical)
+        seen.add(canonical)
+        result[canonical] = value
+    for key in ambiguous:
+        result.pop(key, None)
+    return result, malformed or bool(ambiguous)
 
 
 def _is_loopback(address: str) -> bool:
@@ -74,7 +103,10 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
     else:
         add("blocker", "broker_not_inspected", "Broker container not inspected; verify broker desktop and API access separately.")
 
-    values = _env(bridge)
+    values, environment_ambiguous = _env(bridge)
+    if environment_ambiguous:
+        add("blocker", "environment_ambiguous",
+            "Container environment has malformed records or ambiguous security-setting names.")
     for key, code, wanted in (
         ("AUTH_ENABLED", "auth", True),
         ("MCP_HTTP_LOCALHOST_AUTH_BYPASS", "mcp_http_bypass", False),
@@ -92,9 +124,9 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
     if (agent == execute or not is_plausible_production_bearer(agent)
             or not is_plausible_production_bearer(execute)):
         add("blocker", "tokens_invalid", "Separate bearer-compatible, non-repetitive credentials are required; generate them securely.")
-    if values.get("ENV", "").lower() != "prod":
+    if values.get("ENV") != "prod":
         add("blocker", "environment_not_prod", "ENV must be explicitly set to prod for production checks.")
-    if values.get("IB_TARGET_MODE", "").lower() not in {"paper", "live"}:
+    if values.get("IB_TARGET_MODE") not in {"paper", "live"}:
         add("blocker", "target_not_explicit", "IB_TARGET_MODE must explicitly select paper or live.")
     if _bool(values.get("IB_READ_ONLY")) is not True:
         add("warning", "broker_not_read_only", "Broker connection is not explicitly read-only; verify order controls before use.")

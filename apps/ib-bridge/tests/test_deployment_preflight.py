@@ -64,3 +64,99 @@ def test_docker_errors_never_include_raw_output(monkeypatch):
     with pytest.raises(RuntimeError) as result:
         _inspect("bridge")
     assert AGENT_SECRET not in str(result.value) and EXEC_SECRET not in str(result.value)
+
+
+def test_case_insensitive_shadowing_cannot_pass_preflight(monkeypatch):
+    from app.core.config import Settings
+
+    bridge = container()
+    bridge["Config"]["Env"] += ["env=dev", "auth_enabled=false"]
+    # Reproduce the effective settings resolution rather than assuming how case variants are handled.
+    for entry in bridge["Config"]["Env"]:
+        key, _, value = entry.partition("=")
+        monkeypatch.setenv(key, value)
+    runtime = Settings(_env_file=None)
+    assert runtime.env == "dev" and not runtime.auth_enabled
+    result = assess(bridge, container())
+    assert result["blocker_count"] > 0
+    assert "environment_ambiguous" in {item["code"] for item in result["findings"]}
+    assert AGENT_SECRET not in json.dumps(result) and EXEC_SECRET not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["AUTH_ENABLED=true"],
+        ["auth_enabled=true"],
+        ["ENV=prod"],
+        ["env=prod"],
+        ["AUTH_AGENT_TOKEN=" + AGENT_SECRET],
+        ["auth_agent_token=" + AGENT_SECRET],
+        [None],
+        ["NO_EQUALS"],
+        ["=missing_key"],
+        ["INVALID=bad\x00value"],
+    ],
+)
+def test_duplicate_case_variant_or_malformed_environment_fails_closed_without_values(extra):
+    bridge = container()
+    bridge["Config"]["Env"] += extra
+    result = assess(bridge, container())
+    assert "environment_ambiguous" in {item["code"] for item in result["findings"]}
+    assert result["blocker_count"] > 0
+    assert AGENT_SECRET not in json.dumps(result) and EXEC_SECRET not in json.dumps(result)
+
+
+def test_unrelated_case_variant_does_not_make_security_configuration_ambiguous():
+    bridge = container()
+    bridge["Config"]["Env"] += ["EXAMPLE=one", "example=two"]
+    assert "environment_ambiguous" not in {
+        item["code"] for item in assess(bridge, container())["findings"]
+    }
+
+
+@pytest.mark.parametrize("env", [None, {}, "not-a-list"])
+def test_invalid_container_environment_is_blocked(env):
+    bridge = container()
+    bridge["Config"]["Env"] = env
+    result = assess(bridge, container())
+    assert "environment_ambiguous" in {item["code"] for item in result["findings"]}
+    assert result["blocker_count"] > 0
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "code"),
+    [
+        ("ENV", "PROD", "environment_not_prod"),
+        ("IB_TARGET_MODE", "PAPER", "target_not_explicit"),
+        ("IB_TARGET_MODE", "LIVE", "target_not_explicit"),
+    ],
+)
+def test_preflight_rejects_values_runtime_literals_do_not_accept(key, value, code):
+    result = assess(container({key: value}), container())
+    assert code in {item["code"] for item in result["findings"]}
+    assert result["blocker_count"] > 0
+
+
+def test_uppercase_literal_values_do_not_match_runtime_settings():
+    from pydantic import ValidationError
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, env="PROD")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, env="test", ib_target_mode="PAPER")
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "code"),
+    [
+        ("AUTH_ENABLED", " true ", "auth_unknown"),
+        ("MCP_STDIO_AUTH_BYPASS", " false ", "mcp_stdio_bypass_unknown"),
+        ("ALLOW_LIVE_ORDERS", " false ", "live_orders_unknown"),
+    ],
+)
+def test_whitespace_padded_booleans_are_not_mistaken_for_effective_values(key, value, code):
+    result = assess(container({key: value}), container())
+    assert code in {item["code"] for item in result["findings"]}
+    assert result["blocker_count"] > 0
