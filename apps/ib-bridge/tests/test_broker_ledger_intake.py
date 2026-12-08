@@ -137,3 +137,19 @@ def test_snapshot_mode_must_match_ledger_before_any_write(ledger):
         with pytest.raises(LedgerError, match='broker mode'):
             ingest_stock_observations(ledger, snapshot(execution(), broker_mode=mode), account='DU1')
     assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
+
+
+def test_future_execution_rejects_entire_batch_across_trading_day(ledger):
+    future = execution('future.01', executed_at='2026-12-09T05:00:00+00:00')
+    with pytest.raises(LedgerError, match='later than its observation'):
+        ingest_stock_observations(ledger, snapshot(execution('good.01'), future), account='DU1')
+    assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
+    assert ledger.snapshot('DU1', datetime(2026, 12, 9, 12, tzinfo=UTC))['filled_micros'] == 0
+
+
+def test_execution_ordering_compares_instants_not_timezone_strings(ledger):
+    same_instant = execution('same.01', executed_at='2026-12-08T07:00:00-05:00')
+    assert ingest_stock_observations(ledger, snapshot(same_instant), account='DU1') == 1
+    later_instant = execution('later.01', executed_at='2026-12-08T07:00:00.000001-05:00')
+    with pytest.raises(LedgerError, match='later than its observation'):
+        ingest_stock_observations(ledger, snapshot(later_instant), account='DU1')

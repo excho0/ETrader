@@ -135,3 +135,10 @@ was unavailable. A selected target and currency candidate do not independently
 prove account identity, freshness, complete history or LIVE readiness. This
 script never sends what-if requests, orders or cancellations, but it opens a
 Paper broker connection, so select the client ID and maintenance context carefully.
+
+Stock observation intake and comparison reject the entire snapshot if an
+execution timestamp is later than the snapshot's local observation timestamp.
+Timezone-aware instants are compared in UTC. Broker and local clocks can differ,
+so a valid execution may be rejected until the discrepancy is investigated;
+passing this ordering check does not establish clock accuracy, data freshness,
+broker history completeness or permission to trade.
