@@ -207,3 +207,49 @@ async def test_overflowing_concentration_is_never_reported_as_complete():
     assert not result.valuation_complete and result.total_gross_notional is None
     assert result.items[0].concentration_percent is None
     assert any('finite' in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize('defect', ['position_bool', 'portfolio_quantity_bool', 'position_id_bool',
+                                    'portfolio_id_bool', 'portfolio_id_float', 'portfolio_id_sentinel',
+                                    'average_cost_bool', 'market_price_bool', 'market_value_bool', 'zero_value',
+                                    'duplicate_conflicting_row'])
+async def test_ambiguous_portfolio_observations_do_not_claim_complete_valuation(defect):
+    position_contract = SimpleNamespace(conId=1, symbol='ABC', currency='USD', secType='STK')
+    portfolio_contract = SimpleNamespace(conId=1, symbol='ABC', currency='USD', secType='STK')
+    position = SimpleNamespace(account='DU1', contract=position_contract, position=1, avgCost=10)
+    item = SimpleNamespace(account='DU1', contract=portfolio_contract, position=1, marketPrice=10, marketValue=10)
+    rows = [item]
+    if defect == 'position_bool':
+        position.position = True
+    if defect == 'portfolio_quantity_bool':
+        item.position = True
+    if defect == 'position_id_bool':
+        position_contract.conId = True
+    if defect == 'portfolio_id_bool':
+        portfolio_contract.conId = True
+    if defect == 'portfolio_id_float':
+        portfolio_contract.conId = 1.0
+    if defect == 'portfolio_id_sentinel':
+        portfolio_contract.conId = 2147483647
+    if defect == 'average_cost_bool':
+        position.avgCost = True
+    if defect == 'market_price_bool':
+        item.marketPrice = True
+    if defect == 'market_value_bool':
+        item.marketValue = True
+    if defect == 'zero_value':
+        item.marketValue = 0
+    if defect == 'duplicate_conflicting_row':
+        rows.append(SimpleNamespace(account='DU1', contract=portfolio_contract, position=2, marketPrice=10, marketValue=20))
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return rows
+        async def account_summary(self): return [value('NetLiquidation', 1000, 'USD')]
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+    assert not result.valuation_complete and result.total_gross_notional is None
+    assert result.warnings and not result.broker_snapshot_verified
+    if defect in {'portfolio_quantity_bool', 'position_id_bool', 'portfolio_id_bool', 'portfolio_id_float',
+                  'portfolio_id_sentinel', 'market_value_bool', 'zero_value', 'duplicate_conflicting_row'}:
+        assert result.items[0].estimated_notional is None
