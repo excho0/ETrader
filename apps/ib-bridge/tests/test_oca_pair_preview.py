@@ -173,3 +173,15 @@ def test_pair_approval_and_authorization_cannot_be_constructed_as_true():
     for key in ('authorizes_execution', 'pair_approval_verified'):
         with pytest.raises(ValidationError):
             OcaPairRiskPreviewResponse(**fields, **{key: True})
+
+
+def test_pair_policy_propagates_blocked_leg():
+    from decimal import Decimal
+    from app.services.oca_pair_policy import estimate_pair_policy
+    service, _ = service_for()
+    leg = ExecutionGuardrailsResponse(symbol='AAPL', action='SELL', quantity=1, order_type='LMT',
+        time_in_force='DAY', allowed=False, policy_decision='blocked', approval_required=False,
+        severity='error', base_currency='USD', estimated_notional_base=100)
+    result = estimate_pair_policy(take_profit=leg, stop_loss=leg, open_order_count=0,
+                                  position_if_both=Decimal(1), profile=service._policy_profile())
+    assert any('individual leg is blocked' in item for item in result.blockers)
