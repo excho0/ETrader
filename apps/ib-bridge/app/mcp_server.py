@@ -54,6 +54,8 @@ from app.models.trading import (
     GenericContractQuoteResponse,
     ComboQuoteRequest,
     ComboQuoteResponse,
+    ComboHistoryRequest,
+    ComboHistoryResponse,
     GenericOpenOrdersResponse,
     GenericContractPnLRequest,
     GenericContractPnLResponse,
@@ -155,6 +157,15 @@ async def market_rule(market_rule_id: StrictInt) -> MarketRuleResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_market_rule(market_rule_id)
+
+
+@mcp.tool(name="trading_combo_contract_history", title="Read combination history",
+          description="Read broker-derived history for explicit combination legs; not execution approval.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def combo_contract_history(query: ComboHistoryRequest) -> ComboHistoryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_combo_history(query)
 
 
 @mcp.tool(

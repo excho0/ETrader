@@ -10,7 +10,7 @@ from app.core.config import Settings
 from app.core.error_privacy import connection_failure_category
 from app.core.errors import TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import OptionChainRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec
+from app.models.trading import ComboHistoryRequest, OptionChainRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec
 from app.services.products.registry import get_product_adapter
 from app.services.products.quote_values import generic_quote_values
 
@@ -778,6 +778,22 @@ class IBGatewayClient:
         return contract, ticker, "unavailable", note
 
 
+    async def combo_contract_history(self, query: ComboHistoryRequest):
+        await self.ensure_connected()
+        generation = self._session_generation
+        broker = self._ib
+        contract = Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
+                            exchange=query.exchange.upper(), comboLegs=[
+            ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action, exchange=leg.exchange.upper(),
+                     openClose=leg.open_close, shortSaleSlot=leg.short_sale_slot,
+                     designatedLocation=leg.designated_location, exemptCode=leg.exempt_code)
+            for leg in query.legs])
+        bars = await self.request_historical_bars(contract, symbol=contract.symbol, timeframe=query.timeframe,
+                    duration=query.duration, what_to_show=query.what_to_show.upper(), use_rth=query.use_rth)
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+            raise TradingValidationError("Broker session changed during combination history")
+        return contract, bars
+
     async def generic_contract_history(self, query: GenericHistoryRequest):
         await self.ensure_connected()
         generation = self._session_generation
@@ -818,11 +834,17 @@ class IBGatewayClient:
         if not math.isfinite(timeout) or not 0 < timeout <= 300:
             raise TradingValidationError("Historical requests require a finite timeout between 0 and 300 seconds")
         await self.ensure_connected()
+        generation, broker = self._session_generation, self._ib
+
+        def check_session():
+            if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                raise TradingValidationError("Broker session changed during historical request")
         symbol = getattr(contract, "symbol", None) or symbol or "?"
         exchange = getattr(contract, "exchange", None) or "?"
         primary_exchange = getattr(contract, "primaryExchange", None)
 
         async def fetch(*, market_data_type: int) -> list[object]:
+            check_session()
             captured_errors: list[tuple[int, int, bool]] = []
 
             def on_error(
@@ -855,10 +877,10 @@ class IBGatewayClient:
                 what_to_show,
                 use_rth,
             )
-            self._ib.reqMarketDataType(market_data_type)
-            self._ib.errorEvent.connect(on_error)
+            broker.reqMarketDataType(market_data_type)
+            broker.errorEvent.connect(on_error)
             try:
-                bars = await self._ib.reqHistoricalDataAsync(
+                bars = await broker.reqHistoricalDataAsync(
                     contract,
                     endDateTime="",
                     durationStr=duration,
@@ -870,7 +892,8 @@ class IBGatewayClient:
                     timeout=self._settings.ib_request_timeout_seconds,
                 )
             finally:
-                self._ib.errorEvent.disconnect(on_error)
+                broker.errorEvent.disconnect(on_error)
+            check_session()
             normalized = list(bars or [])
             self._logger.info(
                 "Historical bars response symbol=%s exchange=%s primary_exchange=%s market_data_type=%s bar_count=%s",
@@ -894,9 +917,13 @@ class IBGatewayClient:
             try:
                 bars = await fetch(market_data_type=mode)
             except HistoricalBarsBrokerError as exc:
+                check_session()
                 failures.append(str(exc))
                 continue
+            except TradingValidationError:
+                raise
             except Exception:
+                check_session()
                 # Exceptions may contain broker payloads or account information.
                 failures.append("Historical request failed; broker details withheld")
                 continue
