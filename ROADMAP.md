@@ -25,23 +25,25 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest release evidence: [#488](https://github.com/excho0/ETrader/pull/488) merged
-as `a84d4902785cc5dceb40fae28286742d1c0ca992`; CI published the bridge image
-digest `sha256:7fa349a0055575ef4228a732307f1ef796db72a94d6ec8c3b8bebb37f3642722`.
+Latest release evidence: [#490](https://github.com/excho0/ETrader/pull/490) merged
+as `9eb378c09560408e8e97ab84e32d2a6e2aa2693e`; CI published the bridge image
+digest `sha256:81a90506e714e5b041fa5f9e94fd42dfc5f220ba652592a19086f5e08978be53`.
 The image was pulled by digest and its OCI source-revision label matched the
-merge SHA. This release preserves the `ib_async.Contract.comboLegsDescrip`
-field through generic BAG discovery; it adds no combo execution or product-
-specific risk support. The label is self-reported metadata; the digest
-identifies the immutable artifact. A fresh read-only preflight using the current
-`dev` checker and inspecting both bridge and broker containers still reports 14
-blockers: bridge, TWS desktop and API ports are published beyond loopback; the
-running bridge image lacks valid source revision metadata; authentication,
-bypass, broker read-only and order settings are unsafe or unavailable;
-credentials fail conservative validation; and `ENV` is not explicitly `prod`.
-The earlier 12-blocker run did not inspect the broker container, so its result
-had a narrower scope. No service was changed or restarted. These checks do not
-establish firewall reachability, account identity, broker-side read-only
-enforcement, complete reconciliation or LIVE readiness.
+merge SHA. This release exposes additional `ContractDetails` metadata in generic
+discovery; the preceding [#488](https://github.com/excho0/ETrader/pull/488)
+preserves `Contract.comboLegsDescrip` for BAG discovery. Neither release adds
+combo execution or product-specific risk support. The label is self-reported
+metadata; the digest identifies the immutable artifact. The fresh read-only
+preflight using the current `dev` checker and inspecting both bridge and broker
+containers still reports 14 blockers: bridge, TWS desktop and API ports are
+published beyond loopback; the running bridge image lacks valid source revision
+metadata; authentication, bypass, broker read-only and order settings are
+unsafe or unavailable; credentials fail conservative validation; and `ENV` is
+not explicitly `prod`. The earlier 12-blocker run did not inspect the broker
+container, so its result had a narrower scope. No service was changed or
+restarted. These checks do not establish firewall reachability, account
+identity, broker-side read-only enforcement, complete reconciliation or LIVE
+readiness.
 
 Automatic deletion of merged source branches is **disabled**: an observed GitHub
 retargeting behavior and the race between a dependency check and deletion can
@@ -111,9 +113,9 @@ that it is running in production.
 - **Repository foundation is in `dev`:** protected `dev`, required CI, dependency
   and image SBOMs, tested image publication, issue enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `a84d4902785cc5dceb40fae28286742d1c0ca992` passed
-  PR and push CI and published the immutable image digest above. PR #488 also
-  closes a missing BAG contract-description field in generic discovery.
+  drift checks. `dev` commit `9eb378c09560408e8e97ab84e32d2a6e2aa2693e` passed
+  PR and push CI and published the immutable image digest above. PRs #488 and
+  #490 improve the completeness of generic BAG and contract-detail observations.
 - **Risk and account readiness remain gated:** account values and account-wide
   FX exposure are not independently verified by the connected runtime; the
   execution safeguard in `dev` blocks submissions when those inputs are
