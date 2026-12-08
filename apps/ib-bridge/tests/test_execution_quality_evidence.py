@@ -73,3 +73,21 @@ async def test_futures_negative_prices_and_session_change():
     service._client.fills = reconnect
     with pytest.raises(TradingValidationError, match='session changed'):
         await service.get_execution_quality('10')
+
+
+@pytest.mark.asyncio
+async def test_execution_observation_rejects_mutated_account_list():
+    service = service_for([fill()])
+    accounts = ['DU1']
+    calls = 0
+
+    async def managed():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            accounts.append('DU2')
+        return accounts
+
+    service._client.managed_accounts = managed
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await service.get_execution_quality('10')

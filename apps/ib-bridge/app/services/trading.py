@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -777,7 +778,9 @@ class TradingService:
         if requested_account is not None and not requested_account.strip():
             raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if requested_account:
                 if requested_account not in accounts:
                     raise TradingValidationError("Requested account is not available in the broker session")
@@ -788,16 +791,14 @@ class TradingService:
                 raise TradingValidationError("Select an account when the broker session does not expose exactly one")
             generation = self._client._session_generation
             fills = await self._client.fills()
-            accounts_after = await self._client.managed_accounts()
-            if not self._client.is_connected() or self._client._session_generation != generation or accounts_after != accounts:
-                raise TradingValidationError("Broker session changed while reading executions")
+            await self._verify_risk_session(generation, accounts, "Broker session changed while reading executions")
         selected = []
         for fill in fills:
             execution = fill.execution
             if str(getattr(execution, "orderId", "")) != order_id:
                 continue
             fill_account = getattr(execution, "acctNumber", "")
-            if not fill_account:
+            if not isinstance(fill_account, str) or not fill_account.strip():
                 raise TradingValidationError("Matching execution lacks account identity")
             if fill_account != account:
                 continue
