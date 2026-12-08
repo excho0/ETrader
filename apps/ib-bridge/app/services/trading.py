@@ -3157,7 +3157,9 @@ class TradingService:
         # The current daily limit uses gross holdings, not today's accumulated
         # exposure. Never claim that it protects a live account.
         if profile.name == "live":
-            blockers.append("Live execution is blocked until daily exposure accounting is implemented and verified")
+            blockers.append(
+                "Live execution is blocked until verified cumulative daily exposure is enforced"
+            )
 
         if request.quantity > self._settings.max_order_quantity:
             blockers.append(
@@ -4680,7 +4682,7 @@ class TradingService:
     def _assert_live_order_submission_allowed(self) -> None:
         if self._execution_mode() == "live":
             raise TradingValidationError(
-                "Live order submission is disabled until execution risk controls are verified."
+                "Live order submission is blocked until verified cumulative daily exposure is enforced."
             )
 
     def _approval_mandate_response(self, mandate: ApprovalMandate) -> ApprovalMandateResponse:

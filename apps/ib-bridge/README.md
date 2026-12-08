@@ -203,7 +203,8 @@ These observations cannot clear an intent or establish broker-history completene
 Live order submission through the ordinary guardrail path is additionally blocked until
 the system can measure and verify cumulative daily exposure. Live order replacement is
 also blocked until it has equivalent risk checks. A gross-position snapshot is not a
-daily exposure counter. Treat this as a production blocker, not a configurable limit.
+daily exposure counter. `ALLOW_LIVE_ORDERS=true` cannot override this blocker. Treat
+this as a production blocker, not a configurable limit.
 
 For read-only live-account observation and the required review, see the
 [production runbook](../../docs/production-runbook.md). If order state or
@@ -714,8 +715,9 @@ prove account-data freshness or completeness and never authorizes an order.
 Configured bridge log handlers suppress routine IB account/portfolio payloads
 and redact sensitive broker, database, transport, trading, audit and framework
 warning/error details; numeric IB error codes are retained when recognizable. Access
-logs omit paths and client addresses. This does not sanitize historical logs,
-the audit database, third-party handlers, or other containers. Restrict access
+logs omit paths and client addresses. This applies only to bridge-managed log
+handlers; it does not sanitize historical logs or application databases, or cover
+separately configured third-party handlers and other containers. Restrict access
 and define retention separately before production rollout.
 
 The [experimental daily exposure ledger](docs/daily-exposure-ledger.md) is an
