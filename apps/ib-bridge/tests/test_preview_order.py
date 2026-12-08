@@ -9,6 +9,7 @@ from app.models.trading import (
     ApprovalMandateRequest,
     MarketSnapshotResponse,
     OrderPreviewRequest,
+    OrderReplaceRequest,
     OrderSubmissionResponse,
     PositionExitOcaRequest,
     SymbolConflictResponse,
@@ -285,6 +286,72 @@ async def test_submit_order_blocks_live_when_live_orders_disabled() -> None:
                 limit_price=100,
             )
         )
+
+
+@pytest.mark.asyncio
+async def test_submit_order_stays_blocked_when_live_flag_is_enabled() -> None:
+    from unittest.mock import AsyncMock
+
+    service = StubTradingService(
+        Settings(
+            env="test",
+            ib_target_mode="live",
+            allow_paper_orders=True,
+            allow_live_orders=True,
+            ib_read_only=False,
+        )
+    )
+    service.get_execution_guardrails = AsyncMock(side_effect=AssertionError("must fail before risk preview"))
+    service._submit_normalized_order = AsyncMock()
+
+    with pytest.raises(TradingValidationError, match="cumulative daily exposure"):
+        await service.submit_order(
+            OrderPreviewRequest(
+                symbol="AAPL",
+                action="BUY",
+                quantity=1,
+                order_type="LMT",
+                limit_price=100,
+            )
+        )
+
+    service.get_execution_guardrails.assert_not_awaited()
+    service._submit_normalized_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_live_guardrails_report_unimplemented_cumulative_exposure() -> None:
+    service = StubTradingService(
+        Settings(
+            env="test",
+            ib_target_mode="live",
+            allow_paper_orders=True,
+            allow_live_orders=True,
+            ib_read_only=False,
+        )
+    )
+
+    result = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, order_type="LMT", limit_price=100)
+    )
+
+    assert not result.allowed
+    assert any("cumulative daily exposure" in blocker for blocker in result.blockers)
+
+
+@pytest.mark.asyncio
+async def test_live_order_replacement_fails_before_broker_call() -> None:
+    from unittest.mock import AsyncMock
+
+    service = TradingService(
+        Settings(env="test", ib_target_mode="live", allow_live_orders=True, ib_read_only=False)
+    )
+    service._client.replace_order = AsyncMock()
+
+    with pytest.raises(TradingValidationError, match="modification risk checks"):
+        await service.replace_order(OrderReplaceRequest(order_id="123", quantity=2))
+
+    service._client.replace_order.assert_not_awaited()
 
 
 @pytest.mark.asyncio
