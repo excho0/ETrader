@@ -783,6 +783,13 @@ class SymbolExposureResponse(InstrumentTypeAwareModel):
     symbol: str
     con_id: int | None = None
     open_order_count: int = 0
+    highest_known_open_order_price: float | None = None
+    open_orders_without_known_price: int = 0
+    unmodeled_position_count: int = 0
+    other_open_order_count: int = 0
+    other_open_orders_unvalued: int = 0
+    other_open_order_base_currency: str | None = None
+    other_open_order_estimated_base_notional: float = 0
     notice: str = "Only locally visible positions and orders are observed; completeness and freshness are not established."
     exchange: str
     currency: str
