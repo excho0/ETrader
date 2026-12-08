@@ -2897,10 +2897,12 @@ class TradingService:
                 highest_known_open_order_price = max(highest_known_open_order_price or high, high)
             else:
                 open_orders_without_known_price += 1
-            total = self._normalize_optional_float(getattr(trade.order, "totalQuantity", None))
+            raw_total = getattr(trade.order, "totalQuantity", None)
+            total = None if isinstance(raw_total, bool) else self._normalize_optional_float(raw_total)
             if total is None or total <= 0:
                 raise TradingValidationError("Cannot assess exposure: open order quantity is invalid")
-            remaining = self._normalize_optional_float(getattr(trade.orderStatus, "remaining", None))
+            raw_remaining = getattr(trade.orderStatus, "remaining", None)
+            remaining = None if isinstance(raw_remaining, bool) else self._normalize_optional_float(raw_remaining)
             if remaining is not None and (remaining < 0 or remaining > total):
                 raise TradingValidationError("Cannot assess exposure: remaining order quantity is invalid")
             # ib_async initializes PendingSubmit.remaining to zero before IB
