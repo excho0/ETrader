@@ -34,7 +34,7 @@ async def test_client_forwards_contract_identity_to_broker():
         seen.append(contract)
         return []
     client.ensure_connected = connected
-    client._ib = SimpleNamespace(reqContractDetailsAsync=request)
+    client._ib = SimpleNamespace(reqContractDetailsAsync=request, isConnected=lambda: True)
     await client.discover_contracts(ContractDiscoveryRequest(sec_type="OPT", symbol="SPY", expiry="20271217",
                                                               right="C", strike=500, exchange="SMART"))
     assert seen[0].secType == "OPT" and seen[0].lastTradeDateOrContractMonth == "20271217"
@@ -51,3 +51,69 @@ def test_discovery_rejects_unbounded_derivative_search():
         ContractDiscoveryRequest(sec_type="OPT", symbol="SPY")
     with pytest.raises(ValidationError):
         ContractDiscoveryRequest()
+
+
+@pytest.mark.parametrize("identity", [
+    {"sec_type": "IOPT", "symbol": "XYZ", "expiry": "202712"},
+    {"sec_type": "iopt", "symbol": "XYZ", "sec_id_type": "ISIN", "sec_id": "DE000EXAMPLE"},
+    {"con_id": True}, {"con_id": 1.5}, {"con_id": 2147483647},
+])
+def test_discovery_rejects_broad_iopt_and_invalid_contract_ids(identity):
+    with pytest.raises(ValidationError):
+        ContractDiscoveryRequest(**identity)
+
+
+def test_specific_iopt_and_signed_derivative_prices_are_supported():
+    assert ContractDiscoveryRequest(sec_type="IOPT", local_symbol="ABC123").local_symbol == "ABC123"
+    assert ContractDiscoveryRequest(sec_type="FOP", symbol="XYZ", expiry="202712", strike=-5).strike == -5
+    from app.models.trading import ContractDiscoveryResponse
+    assert "does not limit the upstream broker response" in ContractDiscoveryResponse(
+        results=[], returned_count=0, total_matches=0, truncated=False
+    ).notice
+
+
+async def test_discovery_rejects_changed_session_even_after_reconnect():
+    from app.core.errors import TradingValidationError
+
+    client = IBGatewayClient(Settings(env="test"))
+    async def connected(): pass
+    async def request(contract):
+        client._session_generation += 1
+        return []
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(reqContractDetailsAsync=request, isConnected=lambda: True)
+    with pytest.raises(TradingValidationError, match="session changed"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), 301])
+async def test_discovery_rejects_unbounded_timeout_before_connecting(timeout):
+    from unittest.mock import AsyncMock
+    from app.core.errors import TradingValidationError
+
+    client = IBGatewayClient(Settings(env="test", ib_request_timeout_seconds=timeout))
+    client.ensure_connected = AsyncMock()
+    with pytest.raises(TradingValidationError, match="finite timeout"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    client.ensure_connected.assert_not_awaited()
+
+
+async def test_discovery_redacts_broker_exception():
+    from app.core.errors import TradingConnectionError
+
+    client = IBGatewayClient(Settings(env="test"))
+    async def connected(): pass
+    async def request(contract): raise RuntimeError("dummy-secret-from-broker")
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(reqContractDetailsAsync=request, isConnected=lambda: True)
+    with pytest.raises(TradingConnectionError) as exc:
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    assert "dummy-secret-from-broker" not in str(exc.value)
+
+
+async def test_null_client_reports_discovery_unavailable():
+    from app.core.errors import TradingConnectionError
+
+    service = TradingService(Settings(_env_file=None, env="test"))
+    with pytest.raises(TradingConnectionError, match="not available"):
+        await service.discover_contracts(ContractDiscoveryRequest(con_id=123))
