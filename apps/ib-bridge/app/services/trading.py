@@ -1804,7 +1804,7 @@ class TradingService:
         primary_exchange: str | None,
     ) -> SymbolExposureResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if len(accounts) != 1:
                 raise TradingValidationError("Exposure requires exactly one managed account; account selection is not implemented")
             account = accounts[0]
@@ -2580,15 +2580,15 @@ class TradingService:
             raise TradingValidationError("Approval mandate requires an explicit target matching the configured broker mode")
         async with self._request_lock:
             await self._client.ensure_connected()
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             generation = getattr(self._client, "_session_generation", None)
             mode = self._client.connected_mode
-        if len(accounts) != 1 or mode != request.target_mode or generation is None:
+        if len(accounts) != 1 or not accounts[0] or mode != request.target_mode or generation is None or not self._client.is_connected():
             raise TradingValidationError("Approval mandate requires one account on a verified broker session")
         account_risk = await self.get_account_risk_snapshot()
         async with self._request_lock:
-            accounts_after = await self._client.managed_accounts()
-            if (accounts_after != accounts or self._client.connected_mode != mode
+            accounts_after = list(await self._client.managed_accounts())
+            if (not self._client.is_connected() or accounts_after != accounts or self._client.connected_mode != mode
                     or getattr(self._client, "_session_generation", None) != generation):
                 raise TradingValidationError("Broker session changed during approval mandate creation")
         if (account_risk.account != accounts[0] or not account_risk.base_currency

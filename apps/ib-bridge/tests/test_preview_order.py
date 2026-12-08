@@ -655,6 +655,7 @@ async def test_mandate_creation_rejects_ambiguous_account_or_mode() -> None:
     service = StubTradingService(Settings(env="test", ib_target_mode="paper"))
     async def accounts(): return ["DU123", "DU456"]
     service._client.managed_accounts = accounts
+    service._client.is_connected = lambda: True
     service._client.connected_mode = "paper"
     service._client._session_generation = 1
     with pytest.raises(TradingValidationError, match="one account"):
@@ -677,6 +678,7 @@ async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
     )
     async def accounts(): return ["DU123"]
     service._client.managed_accounts = accounts
+    service._client.is_connected = lambda: True
     service._client.connected_mode = "paper"
     service._client._session_generation = 1
     await service.startup()
