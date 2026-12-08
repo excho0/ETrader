@@ -38,6 +38,8 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
     GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -125,6 +127,19 @@ async def discover_contracts(query: ContractDiscoveryRequest) -> ContractDiscove
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.discover_contracts(query)
+
+
+@mcp.tool(
+    name="trading_generic_contract_quote",
+    title="Quote a broker contract",
+    description="Request market data for one qualified broker contract ID; excludes combo and continuous-future IDs. Does not enable order execution.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def generic_contract_quote(query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_contract_quote(query)
 
 
 @mcp.tool(name="trading_generic_portfolio", title="Observe broker portfolio contracts",

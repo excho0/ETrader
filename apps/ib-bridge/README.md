@@ -192,6 +192,15 @@ For derivatives and FX positions, broker market values may be shown but gross
 exposure is not established; their presence makes aggregate valuation
 incomplete. Do not use these observations to authorize trades.
 
+`POST /api/v1/trading/contracts/quote` and MCP `trading_generic_contract_quote`
+request a read-only quote for a uniquely resolved contract ID and exchange,
+with delayed-data fallback and optional broker option Greeks. BAG and continuous
+futures are excluded from this ID-only route because their identity or data
+semantics require separate handling. Nonpositive bid, ask and last prices
+require positive size; a prior close can make the response available. Quotes
+may be delayed, stale or unavailable and never establish execution permission
+or product-specific risk support. Market-data entitlements still apply.
+
 Examples:
 
 - `GET /api/v1/`
