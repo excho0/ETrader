@@ -390,7 +390,7 @@ data or readiness for execution. LIVE execution remains blocked.
 `POST /api/v1/trading/contracts/stock-symbol-search` and MCP
 `trading_search_stock_symbols` search broker symbol/name candidates. Results can
 include other security types, so inspect `sec_type` and qualify a contract before
-use. The broker caps matches at 16; pacing applies to this connection only.
+use. The application limits returned matches; broker completeness is unknown and pacing applies to this connection only. Request IDs remain reserved for the client lifetime, including across reconnects; create a new client when the lifetime limit is reached or the broker object is replaced.
 `POST /api/v1/trading/contracts/combo-history` and MCP
 `trading_combo_contract_history` request broker-derived historical bars for
 explicit combination legs. Availability depends on the broker and entitlements;
