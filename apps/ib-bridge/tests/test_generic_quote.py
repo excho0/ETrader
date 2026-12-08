@@ -13,7 +13,7 @@ async def test_generic_quote_falls_back_to_delayed_and_preserves_product():
     contract = Contract(secType="OPT", conId=123, symbol="SPY", currency="USD", exchange="SMART")
     requested = []
     async def discover(query): return [ContractDetails(contract=contract)]
-    async def data(contract, *, market_data_type):
+    async def data(contract, *, market_data_type, signed_quotes=False):
         requested.append(market_data_type)
         ticker = Ticker()
         ticker.marketDataType = market_data_type
@@ -21,6 +21,9 @@ async def test_generic_quote_falls_back_to_delayed_and_preserves_product():
             ticker.bid, ticker.ask, ticker.last = 4.5, 4.7, 4.6
         return ticker
     client.discover_contracts = discover
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
     client.request_market_data = data
     service = TradingService(Settings(env="test"))
     service._client = client
@@ -33,6 +36,8 @@ async def test_generic_quote_falls_back_to_delayed_and_preserves_product():
 @pytest.mark.asyncio
 async def test_generic_quote_rejects_ambiguous_and_combo_contracts():
     client = IBGatewayClient(Settings(env="test"))
+    async def connected(): pass
+    client.ensure_connected = connected
     async def ambiguous(query): return [ContractDetails(contract=Contract(secType="STK", conId=123))] * 2
     client.discover_contracts = ambiguous
     with pytest.raises(ValueError, match="exactly one"):
@@ -41,3 +46,33 @@ async def test_generic_quote_rejects_ambiguous_and_combo_contracts():
     client.discover_contracts = combo
     with pytest.raises(ValueError, match="BAG"):
         await client.generic_contract_quote(con_id=123, exchange="SMART")
+
+
+def test_signed_quotes_require_size_for_nonpositive_values():
+    from app.services.products.quote_values import generic_quote_values
+    ticker = Ticker()
+    ticker.bid, ticker.ask, ticker.last, ticker.close = -1, 0, -3, -1
+    values = generic_quote_values(ticker)
+    assert all(values[key] is None for key in ('bid', 'ask', 'last', 'close'))
+    ticker.bidSize, ticker.askSize, ticker.lastSize = 2, 3, 4
+    values = generic_quote_values(ticker)
+    assert (values['bid'], values['ask'], values['last']) == (-1, 0, -3)
+    assert values['close'] is None
+
+
+@pytest.mark.asyncio
+async def test_generic_quote_rejects_reconnect_between_resolution_and_data():
+    from app.core.errors import TradingValidationError
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    async def discover(query):
+        return [ContractDetails(contract=Contract(secType='STK', conId=123))]
+    async def data(contract, *, market_data_type, signed_quotes=False):
+        client._session_generation += 1
+        return Ticker()
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.discover_contracts = discover
+    client.request_market_data = data
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await client.generic_contract_quote(con_id=123, exchange='SMART')
