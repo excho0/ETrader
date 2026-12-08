@@ -576,9 +576,11 @@ async def positions() -> list[PositionResponse]:
     name="trading_supported_instrument_types",
     title="Supported Instrument Types",
     description=(
-        "List the instrument types currently implemented by the bridge. Use this before "
-        "generic contract, quote, snapshot, or order tools so the agent does not guess "
-        "unsupported products."
+        "List product adapters used by generic market quote, risk, and order paths (currently "
+        "stocks and FX). This does not limit generic contract discovery, broker portfolio "
+        "reads, contract quotes, or historical data. Read trading_contract_capabilities for "
+        "per-security-type operations and limitations; conditional support does not imply "
+        "broker entitlement or execution approval."
     ),
     annotations=READ_ONLY,
     structured_output=True,
