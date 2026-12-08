@@ -1,5 +1,19 @@
 # IB Bridge
 
+Python 3.11.5 or newer is required. Existing Python 3.11.0–3.11.4
+installations must be upgraded before installing this version.
+
+CI audits the locked production Python dependencies with `pip-audit` on its
+Linux/Python 3.12 runner. The check uses an external advisory service and fails
+if the service is unavailable or reports a vulnerability. It does not cover
+other platforms, the base operating system, unknown vulnerabilities, or
+whether a reported advisory is exploitable in this application.
+
+The dependency constraints intentionally retain ib_async 2.x and MCP 1.x.
+ib_async 3.x changes broker data types and requires TWS/IB Gateway 10.51 or
+later; do not upgrade major versions without the migration and paper-broker
+verification tracked in issue #208. The current lock update is tracked in #204.
+
 Async-safe IB bridge and MCP layer for ETrader.
 
 This service sits between AI agents and Interactive Brokers API backends. It is responsible for:
@@ -71,8 +85,8 @@ For one-off trades, create a one-use mandate with a short expiry instead of usin
 Typical local settings:
 
 ```sh
-IB_TARGET_MODE=auto
-IB_PREFERRED_MODE=live
+IB_TARGET_MODE=paper
+IB_PREFERRED_MODE=paper
 IB_GATEWAY_HOST=127.0.0.1
 IB_GATEWAY_PAPER_PORT=4002
 IB_GATEWAY_LIVE_PORT=4001
@@ -83,8 +97,8 @@ IB_TWS_HOST=docker.host.internal
 IB_TWS_PAPER_PORT=7497
 IB_TWS_LIVE_PORT=7496
 IB_CLIENT_ID=11
-IB_READ_ONLY=false
-ALLOW_PAPER_ORDERS=true
+IB_READ_ONLY=true
+ALLOW_PAPER_ORDERS=false
 ALLOW_LIVE_ORDERS=false
 ENV=dev
 AUTH_ENABLED=true
@@ -96,25 +110,33 @@ MCP_HTTP_ISSUER_URL=http://localhost:8040
 MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 ```
 
-## Live Safety
+## Execution safety
 
-Live order creation is blocked by default even if the bridge is connected to a live broker session.
+New Paper and LIVE orders, including reductions and OCA exits, are blocked until
+independent verification of broker account-value freshness and account-wide FX
+exposure is implemented and reviewed. Configuration flags alone cannot enable
+submission. Where the existing configuration permits retries, recorded
+idempotent responses remain available. Cancellation remains available; use the broker interface for position
+management while new submissions are blocked.
 
-To permit new live orders, all of the following should be true:
-
-- `IB_TARGET_MODE=live` or the bridge actually resolves to `connected_mode=live`
-- `IB_READ_ONLY=false`
-- `ALLOW_LIVE_ORDERS=true`
-- the execute token is used
-- approval and preview flows pass
-- approval mandates, if used, are scoped narrowly and reviewed before approval
-
-Operational rule:
-
-- `cancel`, `flatten`, and `close-position` remain the preferred emergency actions
-- do not enable `ALLOW_LIVE_ORDERS` until you have completed a paper smoke pass and a live runbook review
+This repository change does not update a running deployment. Check the deployed
+version and settings before relying on any of these safeguards.
 
 ## Authentication
+
+Before a production rollout, inspect the running Docker settings without printing
+tokens or account data:
+
+```sh
+uv run python scripts/deployment_preflight.py --bridge etrader-ib-bridge --broker etrader-ib-tws
+```
+
+Use the gateway container name if applicable. An external broker cannot be
+inspected by this command and must be verified separately. Missing explicit
+security settings are reported as blockers, because image defaults can differ.
+The command exits 1 for blockers and 2 if Docker inspection fails. A clean report
+does not establish firewall coverage, credential strength, broker account mode,
+order safety, or readiness for live trading. This command does not change settings.
 
 The service uses a simplified scoped token model:
 
@@ -158,7 +180,7 @@ Examples:
 The trading app should own the broker session.
 
 - One shared IB client session is used by both REST and MCP.
-- Order placement, status, cancel, replace, and exit management should go through the app.
+- Order placement, status, cancellation, and exit management should go through the app. Order replacement is blocked until broker acknowledgement and risk checks are verified.
 - Separate external IB clients are acceptable only for manual debugging, not for normal automation.
 
 This keeps order visibility, approvals, audit logging, and lifecycle management consistent.

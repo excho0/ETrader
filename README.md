@@ -11,6 +11,9 @@ ETrader is a self-hosted Interactive Brokers (IBKR) bridge and runtime for agent
 
 ## What is included
 
+See the [roadmap](ROADMAP.md) and GitHub milestones for the production and
+instrument-support work in progress.
+
 - `apps/ib-bridge/`: FastAPI service exposing REST endpoints and MCP tools through one application-owned IB client session.
 - `docker-compose.yml`: optional IB Gateway (`gw`), TWS (`tws`), and bridge (`mcp`) services.
 - `infra/nix/`: NixOS modules for the bridge Compose project and standalone IB Gateway.
@@ -84,7 +87,7 @@ For running the bridge directly on the host, install `uv`. Node.js and pnpm `10.
    docker compose down --remove-orphans
    ```
 
-The Compose service publishes the bridge on port `8040`, Gateway API on `4002`, and Gateway VNC on `5900`. The current Compose file binds published ports on all host interfaces, so configure host firewall rules and do not expose broker or VNC ports to the public internet.
+The Compose service publishes the bridge on port `8040`, Gateway API on `4002`, and Gateway VNC on `5900`, bound to host loopback. Protect the host and do not expose broker or VNC ports to the public internet.
 
 ## Run the bridge without Compose
 
@@ -112,7 +115,7 @@ cp ib-tws.env.example ib-tws.env
 docker compose --profile tws --profile mcp up -d --build
 ```
 
-Stop the current profile before switching between Gateway and TWS. The bridge uses the Compose network hostnames and internal API ports when it runs as a container.
+Stop the current profile before switching between Gateway and TWS. For a Compose-managed TWS, the bridge connects over the private Compose network to `ib-tws:7499` for paper and `ib-tws:7498` for live. The host's loopback-only port mappings are for local host clients.
 
 ### Connect the bridge to TWS on the host
 
@@ -154,9 +157,9 @@ The bridge serves both interfaces from one application process:
 - OpenAPI UI: `http://localhost:8040/docs`
 - MCP over HTTP: `http://localhost:8040/mcp/`
 
-Authentication uses separate scoped tokens. `AUTH_AGENT_TOKEN` is for read, diagnostics, and preview operations; `AUTH_EXECUTE_TOKEN` also grants execution authority. Keep both secret. The local MCP auth bypass is intended only for loopback clients; review its settings before exposing the service beyond the host.
+Authentication uses separate scoped tokens. `AUTH_AGENT_TOKEN` is for read, diagnostics, and preview operations; `AUTH_EXECUTE_TOKEN` also grants execution authority. Keep both secret. MCP authentication bypasses are disabled by default; enabling them grants trusted local callers the configured privileges and is unsuitable for shared hosts or untrusted proxies. Settings validation errors omit input values and the settings object's normal representation hides tokens. Explicit serialization such as `model_dump()` still contains credentials for internal configuration use; never log or publish it.
 
-Order submission is disabled by default. Paper order submission requires deliberate configuration changes, and live orders have additional mode, permission, token, preview, and approval checks. Keep live trading disabled while evaluating the project. Risk limits are safeguards, not a guarantee against loss.
+New Paper and LIVE order submissions are blocked pending independent verification of account-value freshness and account-wide FX exposure. Configuration flags cannot override this block. Cancellation remains available; position reductions and OCA exits require new orders and are also blocked. Existing running deployments must be updated before these safeguards apply.
 
 ## NixOS module
 

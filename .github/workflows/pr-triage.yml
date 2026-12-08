@@ -1,0 +1,28 @@
+name: Pull request triage
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+jobs:
+  triage:
+    # Fork PRs have a read-only token. Never run fork code with write access.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
+      - name: Assign author when permitted
+        if: github.event.action == 'opened' && github.event.pull_request.user.type != 'Bot' && toJSON(github.event.pull_request.assignees) == '[]'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const author = context.payload.pull_request.user.login;
+            try {
+              await github.rest.issues.checkUserCanBeAssigned({owner, repo, assignee: author});
+              await github.rest.issues.addAssignees({owner, repo, issue_number: context.issue.number, assignees: [author]});
+            } catch (error) {
+              core.warning(`Could not assign PR author: ${error.message}`);
+            }

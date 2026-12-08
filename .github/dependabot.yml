@@ -1,0 +1,15 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ['*']
+    labels: ['area:ci', 'dependencies']
+  - package-ecosystem: uv
+    directory: /apps/ib-bridge
+    schedule:
+      interval: weekly
+    labels: ['dependencies']

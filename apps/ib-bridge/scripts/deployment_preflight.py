@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Inspect Docker deployment settings without printing credentials or contacting the broker."""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import subprocess
+import sys
+from typing import Any
+
+
+def _bool(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    value = value.strip().lower()
+    if value in {"true", "1", "yes", "on"}:
+        return True
+    if value in {"false", "0", "no", "off"}:
+        return False
+    return None
+
+
+def _env(container: dict[str, Any]) -> dict[str, str]:
+    result = {}
+    for item in container.get("Config", {}).get("Env", []):
+        key, sep, value = item.partition("=")
+        if sep:
+            result[key] = value
+    return result
+
+
+def _is_loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
+def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, Any]:
+    findings: list[dict[str, str]] = []
+    def add(severity: str, code: str, message: str) -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
+
+    def ports(container: dict[str, Any], name: str) -> None:
+        state = container.get("State") or {}
+        if state.get("Running") is not True:
+            add("blocker", f"{name}_not_running", f"{name}: container is not confirmed running.")
+        health = (state.get("Health") or {}).get("Status")
+        if health is not None and health != "healthy":
+            add("blocker", f"{name}_unhealthy", f"{name}: container health is not healthy.")
+        network_mode = container.get("HostConfig", {}).get("NetworkMode")
+        if not network_mode:
+            add("blocker", f"{name}_network_unknown", f"{name}: container network mode is unavailable.")
+        elif network_mode == "host":
+            add("blocker", f"{name}_host_network", f"{name}: host networking bypasses Docker port isolation.")
+        mappings = container.get("NetworkSettings", {}).get("Ports")
+        if mappings is None:
+            add("blocker", f"{name}_ports_unknown", f"{name}: published port information is unavailable.")
+            return
+        for container_port, bindings in mappings.items():
+            if any(not _is_loopback(binding.get("HostIp", "")) for binding in bindings or []):
+                add("blocker", f"{name}_port_exposed", f"{name}: {container_port} is published beyond loopback.")
+
+    ports(bridge, "bridge")
+    if broker is not None:
+        ports(broker, "broker")
+    else:
+        add("blocker", "broker_not_inspected", "Broker container not inspected; verify broker desktop and API access separately.")
+
+    values = _env(bridge)
+    for key, code, wanted in (
+        ("AUTH_ENABLED", "auth", True),
+        ("MCP_HTTP_LOCALHOST_AUTH_BYPASS", "mcp_http_bypass", False),
+        ("MCP_STDIO_AUTH_BYPASS", "mcp_stdio_bypass", False),
+        ("ALLOW_LIVE_ORDERS", "live_orders", False),
+    ):
+        observed = _bool(values.get(key))
+        if observed is None:
+            add("blocker", code + "_unknown", f"{key}: explicit effective setting is unavailable or invalid.")
+        elif observed != wanted:
+            add("blocker", code + "_unsafe", f"{key}: setting fails the conservative deployment check.")
+
+    agent = values.get("AUTH_AGENT_TOKEN", "")
+    execute = values.get("AUTH_EXECUTE_TOKEN", "")
+    placeholders = {"change-me-agent-token", "change-me-execute-token"}
+    if (len(agent) < 24 or len(execute) < 24 or agent == execute
+            or agent.lower() in placeholders or execute.lower() in placeholders):
+        add("blocker", "tokens_invalid", "Separate non-placeholder agent and execution credentials of at least 24 characters are required.")
+    if values.get("ENV", "").lower() != "prod":
+        add("blocker", "environment_not_prod", "ENV must be explicitly set to prod for production checks.")
+    if values.get("IB_TARGET_MODE", "").lower() not in {"paper", "live"}:
+        add("blocker", "target_not_explicit", "IB_TARGET_MODE must explicitly select paper or live.")
+    if _bool(values.get("IB_READ_ONLY")) is not True:
+        add("warning", "broker_not_read_only", "Broker connection is not explicitly read-only; verify order controls before use.")
+    if _bool(values.get("ALLOW_PAPER_ORDERS")) is True:
+        add("warning", "paper_orders_enabled", "Paper order submission is enabled.")
+
+    return {"blocker_count": sum(item["severity"] == "blocker" for item in findings),
+            "findings": findings,
+            "notice": "Configuration inspection only; it does not verify firewall rules, tokens, broker identity, order safety, or production readiness."}
+
+
+def _inspect(name: str) -> dict[str, Any]:
+    try:
+        result = subprocess.run(["docker", "inspect", "--", name], capture_output=True, text=True, check=True, timeout=15)
+        data = json.loads(result.stdout)
+        if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+            raise ValueError("unexpected inspection response")
+        return data[0]
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        # Docker inspect includes secrets; never print stdout, stderr or the exception.
+        raise RuntimeError("Container inspection failed; check Docker access and the container name.") from exc
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bridge", default="etrader-ib-bridge")
+    parser.add_argument("--broker", help="TWS or Gateway container name; omit only for an external broker")
+    args = parser.parse_args()
+    try:
+        report = assess(_inspect(args.bridge), _inspect(args.broker) if args.broker else None)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 1 if report["blocker_count"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

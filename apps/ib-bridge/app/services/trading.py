@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.core.instrument_types import InstrumentType
+from app.services.risk import account_value_execution_gate
 from app.db import (
     ApprovalMandateStore,
     AuditEventRecord,
@@ -666,8 +667,10 @@ class TradingService:
             wide_spread_bps=profile.wide_spread_bps,
             require_approval_for_all=profile.require_approval_for_all,
             approval_trade_notional=profile.approval_trade_notional,
-            paper_order_submission_enabled=self._settings.allow_paper_orders,
-            live_order_submission_enabled=self._settings.allow_live_orders,
+            paper_order_submission_enabled=False,
+            live_order_submission_enabled=False,
+            paper_order_submission_configured=self._settings.allow_paper_orders,
+            live_order_submission_configured=self._settings.allow_live_orders,
         )
 
     async def get_positions(self) -> list[PositionResponse]:
@@ -1743,7 +1746,8 @@ class TradingService:
             open_order_count=len(trades),
             connected_mode=self._client.connected_mode,
             max_order_quantity=self._settings.max_order_quantity,
-            paper_order_submission_enabled=self._settings.allow_paper_orders,
+            paper_order_submission_enabled=False,
+            paper_order_submission_configured=self._settings.allow_paper_orders,
             policy_mode=profile.name,
         )
 
@@ -2148,6 +2152,11 @@ class TradingService:
         if self._settings.ib_read_only:
             blockers.append("Broker connection is configured read-only; side-effecting order submission is blocked")
 
+        try:
+            account_value_execution_gate.require_verified_account_values()
+        except TradingValidationError as exc:
+            blockers.append(exc.message)
+
         policy_decision = "blocked" if blockers else "allowed_with_approval" if approval_required else "allowed"
         severity = "error" if blockers else "warning" if warnings or approval_required else "ok"
         execution_quality = snapshot.quote_quality
@@ -2292,6 +2301,11 @@ class TradingService:
         return await self.submit_order(normalized)
 
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
+        async with self._runtime.idempotency_lock:
+            replay = self._idempotent_replay(request.client_request_id)
+            if replay is not None:
+                return replay
+        account_value_execution_gate.require_verified_account_values()
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
         self._assert_live_order_submission_allowed()
@@ -2416,6 +2430,7 @@ class TradingService:
             replay = self._idempotent_replay(request.client_request_id)
             if replay is not None:
                 return replay
+            account_value_execution_gate.require_verified_account_values()
             if request.client_request_id and request.client_request_id in self._runtime.pending_request_ids:
                 raise TradingValidationError(
                     f"A submission with client_request_id={request.client_request_id} is already in progress"
