@@ -5,9 +5,16 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+from pathlib import Path
 import subprocess
 import sys
 from typing import Any
+
+# Preserve direct-script invocation as well as ``python -m scripts...``.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.core.token_policy import is_plausible_production_bearer  # noqa: E402
 
 
 def _bool(value: str | None) -> bool | None:
@@ -118,10 +125,9 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None) -> dict[str, A
 
     agent = values.get("AUTH_AGENT_TOKEN", "")
     execute = values.get("AUTH_EXECUTE_TOKEN", "")
-    placeholders = {"change-me-agent-token", "change-me-execute-token"}
-    if (len(agent) < 24 or len(execute) < 24 or agent == execute
-            or agent.lower() in placeholders or execute.lower() in placeholders):
-        add("blocker", "tokens_invalid", "Separate non-placeholder agent and execution credentials of at least 24 characters are required.")
+    if (agent == execute or not is_plausible_production_bearer(agent)
+            or not is_plausible_production_bearer(execute)):
+        add("blocker", "tokens_invalid", "Separate bearer-compatible, non-repetitive credentials are required; generate them securely.")
     if values.get("ENV") != "prod":
         add("blocker", "environment_not_prod", "ENV must be explicitly set to prod for production checks.")
     if values.get("IB_TARGET_MODE") not in {"paper", "live"}:

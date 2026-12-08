@@ -17,7 +17,11 @@ verified. Configuration flags in isolation are not a live-readiness test.
   trusted private network. Restrict host access and never expose the broker API or
   desktop directly to the public internet.
 - Set `AUTH_ENABLED=true`; use different, long random values for
-  `AUTH_AGENT_TOKEN` and `AUTH_EXECUTE_TOKEN`. Disable
+  `AUTH_AGENT_TOKEN` and `AUTH_EXECUTE_TOKEN`, generated independently with a
+  cryptographically secure generator such as Python `secrets.token_urlsafe(32)`.
+  Production rejects invalid bearer syntax, short credentials and obvious repetition;
+  this sanity check cannot prove randomness. Rotate nonconforming tokens before
+  deploying. Disable
   `MCP_HTTP_LOCALHOST_AUTH_BYPASS` and `MCP_STDIO_AUTH_BYPASS` on shared or
   network-accessible hosts. Store secrets in protected runtime files, not Git,
   logs, screenshots, shell history, issues or PRs.
