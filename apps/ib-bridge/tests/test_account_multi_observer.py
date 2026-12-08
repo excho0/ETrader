@@ -100,7 +100,7 @@ async def test_failed_or_ambiguous_observation_never_returns_data(scenario):
     observer = AccountMultiObserver(client)
     with pytest.raises(TradingConnectionError):
         await observer.observe(account="DU123", ledger_only=True)
-    assert client.cancelled == [123] and client.ib.wrapper.accountValues == {}
+    assert client.cancelled == ([] if scenario == "reconnect" else [123]) and client.ib.wrapper.accountValues == {}
     assert 123 not in client.ib.wrapper._futures and 123 not in client.ib.wrapper._results
 
 
@@ -225,7 +225,7 @@ async def test_replacing_broker_client_never_returns_observation(when):
         original_ib.client.reqAccountUpdatesMulti = request
     with pytest.raises(TradingConnectionError, match="callbacks changed|ambiguous"):
         await observer.observe(account="DU123", ledger_only=True)
-    assert client.cancelled == ([] if when == "before" else [123])
+    assert client.cancelled == []
 
 
 async def test_sequential_observations_have_distinct_requests_and_same_private_session_identity():

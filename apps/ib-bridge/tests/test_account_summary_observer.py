@@ -68,10 +68,9 @@ async def test_failures_never_return_an_observation(scenario):
     fake = FakeBroker(scenario)
     with pytest.raises(TradingConnectionError):
         await fake.bridge.observe_account_summary(account='DUSECRET')
-    assert fake.cancelled == [101]
-    if scenario != 'session_change':
-        fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'late', 'USD')
-        assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
+    assert fake.cancelled == ([] if scenario == 'session_change' else [101])
+    fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'late', 'USD')
+    assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
 
 
 async def test_account_binding_is_required_before_request():
@@ -108,12 +107,20 @@ async def test_failed_cancel_requires_reconnect():
     assert len(rows) == 1
 
 
-async def test_reused_request_id_after_reconnect_is_forwarded_to_regular_cache():
+async def test_owned_request_id_after_reconnect_is_quarantined():
     fake = FakeBroker()
     await fake.bridge.observe_account_summary(account='DUSECRET')
     fake.bridge._session_generation += 1
-    fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'new-session', 'USD')
-    assert fake.ib.wrapper.acctSummary[('DUSECRET', 'NetLiquidation', 'USD')].value == 'new-session'
+    foreign = fake.ib.wrapper.startReq(101)
+    fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'late-private', 'USD')
+    fake.ib.wrapper.accountSummaryEnd(101)
+    assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
+    assert not foreign.done() and fake.ib.wrapper._futures[101] is foreign
+    fake.ib.wrapper._endReq(101)
+    fake.next_id = 100
+    with pytest.raises(TradingConnectionError, match='request identity'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+
 
 
 async def test_foreign_request_id_is_never_overwritten_or_cancelled():
@@ -293,3 +300,26 @@ async def test_unvalidated_timeout_cannot_disable_observation_deadline(timeout):
     with pytest.raises(TradingConnectionError, match='Invalid account summary request timeout'):
         await fake.bridge.observe_account_summary(account='DUSECRET')
     assert fake.next_id == 100 and fake.cancelled == []
+
+
+async def test_unowned_account_callbacks_still_forward_after_reconnect():
+    fake = FakeBroker()
+    await fake.bridge.observe_account_summary(account='DUSECRET')
+    fake.bridge._session_generation += 1
+    fake.ib.wrapper.accountSummary(202, 'DUOTHER', 'NetLiquidation', 'new-unowned', 'USD')
+    assert fake.ib.wrapper.acctSummary[('DUOTHER', 'NetLiquidation', 'USD')].value == 'new-unowned'
+    rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert len(rows) == 1
+
+
+async def test_broker_replacement_never_cancels_another_client_subscription():
+    from ib_async import IB
+    fake = FakeBroker()
+    original_request = fake.request
+    def request(*args):
+        original_request(*args)
+        fake.bridge._ib = IB()
+    fake.ib.client.reqAccountSummary = request
+    with pytest.raises(TradingConnectionError):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert fake.cancelled == []

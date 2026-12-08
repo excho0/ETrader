@@ -689,3 +689,8 @@ a broker in its current implementation. See [Paper margin preview](docs/paper-ma
 for prerequisites, limitations and the broker API reference.
 
 Option-chain request IDs remain reserved for the client lifetime to discard late callbacks. Local response limits do not cap upstream broker data; large or malformed observations fail closed.
+
+Account-summary and account-multi observations retain their owned request IDs
+for the client lifetime to discard late callbacks, including across reconnects.
+A reused ID or lifetime limit requires a new client. Local receipt time does not
+prove account-data freshness or completeness and never authorizes an order.
