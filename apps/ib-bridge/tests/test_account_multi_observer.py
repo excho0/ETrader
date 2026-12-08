@@ -206,3 +206,34 @@ async def test_existing_request_identity_is_never_overwritten():
     assert client.ib.wrapper._futures[123] is existing and not existing.done()
     assert not observer.owned and not client.cancelled
     client.ib.wrapper._endReq(123)
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+async def test_replacing_broker_client_never_returns_observation(when):
+    client = Client()
+    observer = AccountMultiObserver(client)
+    original_ib = client.ib
+    original_request = original_ib.client.reqAccountUpdatesMulti
+    if when == "before":
+        client.ib = IB()
+    else:
+
+        def request(*args):
+            original_request(*args)
+            client.ib = IB()
+
+        original_ib.client.reqAccountUpdatesMulti = request
+    with pytest.raises(TradingConnectionError, match="callbacks changed|ambiguous"):
+        await observer.observe(account="DU123", ledger_only=True)
+    assert client.cancelled == ([] if when == "before" else [123])
+
+
+async def test_sequential_observations_have_distinct_requests_and_same_private_session_identity():
+    client = Client()
+    observer = AccountMultiObserver(client)
+    first = await observer.observe(account="DU123", ledger_only=True)
+    client.next_id += 1
+    second = await observer.observe(account="DU123", ledger_only=False)
+    assert (first.request_id, second.request_id) == (123, 124)
+    assert first.observer_session_id == second.observer_session_id
+    assert first.observer_session_id not in repr(first)

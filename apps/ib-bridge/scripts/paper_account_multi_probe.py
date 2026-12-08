@@ -12,6 +12,7 @@ import os
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.services.ib_client import IBGatewayClient
+from app.services.risk.fx_observation_comparison import compare_fx_observations
 from scripts.paper_ledger_observation_smoke import _validate_settings
 
 MAX_ROWS = 2048
@@ -144,16 +145,59 @@ async def inspect_paper_account_multi_observer(settings: Settings, *, explicit_c
         await client.disconnect()
 
 
+async def compare_paper_account_multi_modes(settings: Settings, *, explicit_client_id: str | None,
+                                            client_factory=IBGatewayClient) -> dict[str, object]:
+    """Compare two sequential observations in one disposable read-only session."""
+    _validate_settings(settings, explicit_client_id)
+    client = client_factory(settings)
+    try:
+        await client.connect()
+        accounts = list(await client.managed_accounts())
+        if (client.connected_mode != 'paper' or len(accounts) != 1 or not isinstance(accounts[0], str)
+                or not accounts[0].startswith('DU') or accounts[0] != accounts[0].strip()
+                or (settings.ib_paper_account and settings.ib_paper_account != accounts[0])):
+            raise TradingValidationError('A sole matching Paper account is required')
+        generation = client._session_generation
+        ledger = await client.observe_account_multi(account=accounts[0], ledger_only=True)
+        full = await client.observe_account_multi(account=accounts[0], ledger_only=False)
+        accounts_after = list(await asyncio.wait_for(client.managed_accounts(), timeout=settings.ib_request_timeout_seconds))
+        if (not client.is_connected() or client.connected_mode != 'paper' or client._session_generation != generation
+                or accounts_after != accounts or not client.is_connected() or client.connected_mode != 'paper'
+                or client._session_generation != generation or client._account_multi_observer is None
+                or client._account_multi_observer.observer_session_id != ledger.observer_session_id):
+            raise TradingValidationError('Paper session changed during account comparison')
+        result = compare_fx_observations(ledger, full, account=accounts[0], session_generation=generation,
+                                         max_age_seconds=settings.risk_account_observation_max_age_seconds,
+                                         max_separation_seconds=10.0)
+        return {'status': 'observed', 'counts_by_tag': result.counts,
+                'ledger_ready_marker_seen': result.ledger_ready_marker_seen,
+                'full_ready_marker_seen': result.full_ready_marker_seen,
+                'coverage_verified': result.completeness_verified,
+                'value_freshness_verified': result.broker_value_freshness_verified,
+                'independently_corroborated': result.independently_corroborated,
+                'authorizes_execution': result.authorizes_execution,
+                'notice': 'Sequential observations share a broker; counts prove neither completeness nor readiness.'}
+    finally:
+        await client.disconnect()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Redacted read-only Paper account update probe')
     parser.add_argument('--all-account-values', action='store_true', help='request broader account values')
     parser.add_argument('--isolated-observer', action='store_true', help='exercise the isolated request observer')
+    parser.add_argument('--compare-modes', action='store_true', help='compare two non-authorizing observations')
     args = parser.parse_args()
+    if args.compare_modes and (args.all_account_values or args.isolated_observer):
+        parser.error('--compare-modes cannot be combined with other observation modes')
     logging.disable(logging.CRITICAL)
     try:
-        probe = inspect_paper_account_multi_observer if args.isolated_observer else inspect_paper_account_multi
-        result = asyncio.run(probe(Settings(), explicit_client_id=os.environ.get('IB_CLIENT_ID'),
-                                   ledger_only=not args.all_account_values))
+        if args.compare_modes:
+            result = asyncio.run(compare_paper_account_multi_modes(Settings(),
+                               explicit_client_id=os.environ.get('IB_CLIENT_ID')))
+        else:
+            probe = inspect_paper_account_multi_observer if args.isolated_observer else inspect_paper_account_multi
+            result = asyncio.run(probe(Settings(), explicit_client_id=os.environ.get('IB_CLIENT_ID'),
+                                       ledger_only=not args.all_account_values))
     except Exception as exc:
         print(json.dumps({'status': 'unavailable', 'error_type': type(exc).__name__,
                           'notice': 'Check Paper connection and account access without sharing credentials.'}))

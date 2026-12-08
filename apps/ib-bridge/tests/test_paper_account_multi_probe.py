@@ -147,7 +147,7 @@ async def test_isolated_observer_probe_redacts_rows_and_disconnects():
     async def observe(*, account, ledger_only):
         assert account == 'DUSECRET' and ledger_only
         return AccountMultiObservation(account=account, rows=(AccountValue(account, 'CashBalance', 'PRIVATE_BALANCE',
-                                        'PRIVATE_CURRENCY', ''),), session_generation=1, ledger_only=True,
+                                        'PRIVATE_CURRENCY', ''),), session_generation=1, observer_session_id='a' * 32, request_id=123, ledger_only=True,
                                        observed_at=datetime.now(UTC), ready_marker_seen=False)
     gateway.observe_account_multi = observe
     result = await inspect_paper_account_multi_observer(settings(), explicit_client_id='47984', ledger_only=True,
