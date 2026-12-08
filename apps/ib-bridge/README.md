@@ -224,6 +224,13 @@ The command exits 1 for blockers and 2 if Docker inspection fails. A clean repor
 does not establish firewall coverage, credential strength, broker account mode,
 order safety, or readiness for live trading. This command does not change settings.
 
+The configured bridge log handlers suppress routine broker payloads, redact
+broker and trading diagnostics, and omit access-log URLs and client addresses.
+Known numeric IBKR error codes remain visible when available. This limits detail
+in logs and does not sanitize other containers, third-party handlers or historical
+log files. The separate audit database can contain sensitive trading details and
+must have its own access and retention controls.
+
 The service uses a simplified scoped token model:
 
 - `AUTH_AGENT_TOKEN`
@@ -311,12 +318,26 @@ Examples:
 
 - `GET /api/v1/`
 - `GET /api/v1/health`
+- `GET /api/v1/health/details` (diagnostics scope)
 - `GET /api/v1/trading/account`
 - `GET /api/v1/trading/orders/open`
 - `POST /api/v1/trading/orders/submit`
 - `POST /api/v1/trading/orders/close-position`
 - `POST /api/v1/trading/orders/approval-mandate`
 - `POST /api/v1/trading/orders/approval-mandate/{mandate_id}/approve`
+
+The unauthenticated health endpoint returns only status and connection state and
+does not initiate a broker connection. Detailed account IDs, broker endpoint,
+client ID and policy diagnostics moved to the authenticated details endpoint;
+clients consuming those fields from `/health` must migrate. If authentication
+is deliberately disabled, the details endpoint is also unauthenticated, so do
+not expose that configuration outside a trusted isolated environment.
+
+The HTTP app and its process-wide MCP server must use identical authentication
+and MCP transport settings. App startup rejects mismatched settings instead of
+silently using different credentials or bypass policies. Configure these values
+before importing the server and restart the process after changing them. The app
+copies and revalidates supplied settings, including production requirements.
 
 ## Single-Client Model
 
@@ -540,3 +561,9 @@ means each leg returned bars during the same session; it does not establish
 timestamp alignment, equal currency, data freshness, a combo price, or trading
 support. Do not add or subtract leg OHLC values as if they were observed combo
 trades. Availability must be verified per product and venue.
+
+
+Bridge-managed console and file handlers suppress routine Peewee SQL debug
+records and redact Peewee diagnostic messages and tracebacks. This does not
+sanitize historical logs, the SQLite database itself, separately configured
+handlers, or logs from other containers; protect and retain those separately.
