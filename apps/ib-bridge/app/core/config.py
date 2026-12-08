@@ -7,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 _SAFE_POLICY_ERRORS = frozenset({
+    "Agent and execute tokens must be distinct",
     "Production requires authentication",
     "Production does not permit MCP authentication bypasses",
     "Production requires separate agent and execute tokens of at least 24 characters",
@@ -187,7 +188,9 @@ class Settings(BaseSettings):
         raise sanitized
 
     @model_validator(mode="after")
-    def validate_production_security(self) -> "Settings":
+    def validate_security_configuration(self) -> "Settings":
+        if self.auth_agent_token and self.auth_execute_token and self.auth_agent_token == self.auth_execute_token:
+            raise ValueError("Agent and execute tokens must be distinct")
         if self.env != "prod":
             return self
         if not self.auth_enabled:
