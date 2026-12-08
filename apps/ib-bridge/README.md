@@ -183,6 +183,8 @@ reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDe
 
 `POST /api/v1/trading/contracts/pnl` and MCP `trading_contract_pnl` observe a new position P&L callback for a uniquely resolved, non-combination contract and managed account. A temporary subscription is closed after the observation; existing subscriptions are left intact. If no callback arrives, values remain unavailable. Receipt time is local and does not establish broker-value freshness or P&L currency.
 
+`GET /api/v1/trading/contracts/capabilities` and MCP `trading_contract_capabilities` describe software paths in this build. Conditional paths do not prove broker support, permissions, complete data, or execution readiness. The running deployment may differ from this build.
+
 `GET /api/v1/trading/contracts/open-orders` and MCP `trading_generic_open_orders` expose account-scoped open orders visible to the current broker session, retaining product identity and combo legs. Other sessions may have additional orders; missing order-account identity is rejected. This is a read-only observation, not proof of complete reconciliation.
 
 `GET /api/v1/trading/contracts/portfolio` and MCP `trading_generic_portfolio`
