@@ -80,3 +80,49 @@ async def test_session_change_and_missing_response_fail_closed():
     client._ib.reqAllOpenOrdersAsync = missing
     with pytest.raises(TradingValidationError, match='snapshot failed'):
         await client.risk_open_trades()
+
+
+async def test_replaced_broker_object_is_never_combined_with_original_snapshot():
+    local = order(1, 11, 1)
+    client = client_with_snapshot(None, [local])
+    original = client._ib
+    replacement = SimpleNamespace(isConnected=lambda: True, openTrades=lambda: [order(2, 12, 2)],
+                                  managedAccounts=lambda: ['DU123'])
+    async def snapshot():
+        client._ib = replacement
+        return [local]
+    original.reqAllOpenOrdersAsync = snapshot
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await client.risk_open_trades()
+    assert client._observation_poisoned_generation == 1
+    with pytest.raises(TradingValidationError, match='until reconnect'):
+        await client.risk_open_trades()
+
+
+@pytest.mark.parametrize('error_type', [RuntimeError, TradingValidationError])
+async def test_snapshot_failure_does_not_expose_broker_error(error_type):
+    async def fail(): raise error_type('PRIVATE_BROKER_CANARY')
+    client = client_with_snapshot(fail, [])
+    with pytest.raises(TradingValidationError) as error:
+        await client.risk_open_trades()
+    assert 'PRIVATE_BROKER_CANARY' not in str(error.value)
+    assert error.value.__suppress_context__
+
+
+async def test_symbol_exposure_rejects_replacement_during_final_account_check():
+    client = client_with_snapshot(lambda: None, [])
+    service = TradingService(Settings(env='test'))
+    service._client = client
+    async def qualify(_): return Contract(conId=123, symbol='ABC')
+    async def positions(): return []
+    async def trades(): return []
+    calls = 0
+    async def accounts():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            client._ib = SimpleNamespace(isConnected=lambda: True)
+        return ['DU123']
+    client.qualify_contract, client.positions, client.risk_open_trades, client.managed_accounts = qualify, positions, trades, accounts
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await service.get_symbol_exposure(symbol='ABC', exchange='SMART', currency='USD', primary_exchange=None)

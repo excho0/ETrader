@@ -390,31 +390,45 @@ class IBGatewayClient:
 
         The snapshot is not a subscription and cannot prove complete visibility.
         """
+        class SessionChanged(Exception):
+            pass
+
         async with self._observation_lock:
             await self.ensure_connected()
             generation = self._session_generation
+            broker = self._ib
+            if type(generation) is not int or generation <= 0 or not self.is_connected():
+                raise TradingValidationError("A connected broker session is required for order snapshot")
             if self._observation_poisoned_generation == generation:
                 raise TradingValidationError("Broker order snapshot is unavailable until reconnect")
-            before = list(self._ib.openTrades())
             try:
-                snapshot = await asyncio.wait_for(self._ib.reqAllOpenOrdersAsync(),
+                before = list(broker.openTrades())
+                if self._ib is not broker or self._session_generation != generation or not self.is_connected():
+                    raise SessionChanged()
+                snapshot = await asyncio.wait_for(broker.reqAllOpenOrdersAsync(),
                                                   timeout=self._settings.ib_request_timeout_seconds)
-                if snapshot is None:
+                if not isinstance(snapshot, (list, tuple)):
                     raise ValueError("Broker returned no snapshot")
+                if self._ib is not broker or self._session_generation != generation or not self.is_connected():
+                    raise SessionChanged()
+                after = list(broker.openTrades())
+                if self._ib is not broker or self._session_generation != generation or not self.is_connected():
+                    raise SessionChanged()
             except asyncio.CancelledError:
                 self._observation_poisoned_generation = generation
                 raise
-            except Exception as exc:
+            except SessionChanged:
                 self._observation_poisoned_generation = generation
-                raise TradingValidationError("Broker order snapshot failed; reconnect before retrying") from exc
-            if not self.is_connected() or self._session_generation != generation:
-                raise TradingValidationError("Broker session changed during order snapshot")
+                raise TradingValidationError("Broker session changed during order snapshot") from None
+            except Exception:
+                self._observation_poisoned_generation = generation
+                raise TradingValidationError("Broker order snapshot failed; reconnect before retrying") from None
             # ib_async commonly returns the same Trade object through both
             # paths. Distinct objects are retained, even if duplicated, to
             # avoid accidentally dropping a real order under ambiguous IDs.
             combined = []
             seen = set()
-            for trade in [*before, *snapshot, *self._ib.openTrades()]:
+            for trade in [*before, *snapshot, *after]:
                 if id(trade) not in seen:
                     combined.append(trade)
                     seen.add(id(trade))

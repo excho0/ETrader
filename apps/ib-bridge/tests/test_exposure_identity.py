@@ -17,7 +17,7 @@ def make_service(positions=None, trades=None):
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(managed_accounts=accounts, qualify_contract=qualify,
         positions=get_positions, risk_open_trades=get_trades, account_summary=empty, portfolio=empty,
-        is_connected=lambda: True, _session_generation=1)
+        is_connected=lambda: True, _session_generation=1, ib=object())
     return service
 
 
