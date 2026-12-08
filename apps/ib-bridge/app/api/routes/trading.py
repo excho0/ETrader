@@ -302,12 +302,14 @@ async def open_orders(
     return await trading_service.get_open_orders()
 
 
-@router.get("/orders/executions", response_model=list[ExecutionReportResponse])
+@router.get("/orders/executions", response_model=list[ExecutionReportResponse],
+            description="Account-scoped cached fills only; an empty result does not establish complete broker history or final order status.")
 async def executions(
+    account: str | None = Query(default=None, min_length=1, max_length=64),
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> list[ExecutionReportResponse]:
-    return await trading_service.get_recent_executions()
+    return await trading_service.get_recent_executions(requested_account=account)
 
 
 @router.get("/orders/history", response_model=list[OrderLifecycleEventResponse])

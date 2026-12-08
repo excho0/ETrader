@@ -474,6 +474,15 @@ and `healthy=false`. Earlier versions may have written `BrokerMissing` lifecycle
 events based on incomplete observations; investigate those records against the
 broker rather than treating them as evidence of a terminal order.
 
+Recent execution reads are account-scoped, limited to the last 25 cached fills,
+and do not mutate order history. A fill may be partial or later corrected; even
+an empty response does not prove the broker has no other executions. In a
+multi-account session specify the account. Previous bridge versions may have
+written `broker_fill` lifecycle events labeled `Filled` for partial fills;
+verify those historical entries against broker order status and executions.
+Order-status lookup now reports a cached fill as `UNKNOWN` when no open trade is
+visible, because the fill alone does not establish final order status.
+
 Portfolio risk valuation cross-checks known position and portfolio rows by
 account, contract and quantity. `valuation_complete` only describes those
 observed rows; both collections come from broker caches and matching or empty

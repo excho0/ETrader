@@ -755,21 +755,21 @@ async def open_orders() -> list[OpenOrderResponse]:
 @mcp.tool(
     name="trading_recent_executions",
     title="Recent Executions",
-    description="Return recent broker-reported execution fills visible to the active session.",
+    description="Return account-scoped cached fills only; an empty result does not establish complete broker history or final order status.",
     annotations=READ_ONLY,
     structured_output=True,
     meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
 )
-async def recent_executions() -> list[ExecutionReportResponse]:
+async def recent_executions(account: str | None = None) -> list[ExecutionReportResponse]:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_recent_executions()
+        return await service.get_recent_executions(requested_account=account)
 
 
 @mcp.tool(
     name="trading_order_history",
     title="Order History",
-    description="Return durable local order lifecycle history captured by the service across submissions, replacements, cancels, and fills.",
+    description="Return durable local order lifecycle history. Older broker_fill entries may incorrectly label partial executions as Filled and require broker verification.",
     annotations=READ_ONLY,
     structured_output=True,
     meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
