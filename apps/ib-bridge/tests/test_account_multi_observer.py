@@ -237,3 +237,75 @@ async def test_sequential_observations_have_distinct_requests_and_same_private_s
     assert (first.request_id, second.request_id) == (123, 124)
     assert first.observer_session_id == second.observer_session_id
     assert first.observer_session_id not in repr(first)
+
+async def test_queue_wait_is_bounded_and_does_not_send():
+    client = Client()
+    observer = AccountMultiObserver(client)
+    await observer.lock.acquire()
+    try:
+        with pytest.raises(TradingConnectionError, match="queue timed out"):
+            await observer.observe(account="DU123", ledger_only=True)
+    finally:
+        observer.lock.release()
+    assert not observer.owned and not client.cancelled
+
+
+@pytest.mark.parametrize("phase", ["connection", "selection", "revalidation"])
+async def test_dependency_failure_is_redacted_and_does_not_return_rows(phase):
+    client = Client()
+    observer = AccountMultiObserver(client)
+    original_accounts = client.managed_accounts
+
+    async def fail():
+        raise RuntimeError("PRIVATE_BROKER_DETAIL")
+
+    async def accounts():
+        if phase == "selection" or (phase == "revalidation" and client.account_calls):
+            await fail()
+        return await original_accounts()
+
+    if phase == "connection":
+        client.ensure_connected = fail
+    else:
+        client.managed_accounts = accounts
+    with pytest.raises(TradingConnectionError) as exc:
+        await observer.observe(account="DU123", ledger_only=True)
+    assert "PRIVATE_BROKER_DETAIL" not in str(exc.value)
+    assert exc.value.__context__ is None
+    assert client.cancelled == ([123] if phase == "revalidation" else [])
+
+
+async def test_callback_replacement_during_selection_prevents_request():
+    client = Client()
+    observer = AccountMultiObserver(client)
+    original = client.managed_accounts
+
+    async def accounts():
+        result = await original()
+        client.ib.wrapper.accountUpdateMulti = lambda *args: None
+        return result
+
+    client.managed_accounts = accounts
+    with pytest.raises(TradingConnectionError, match="callbacks changed"):
+        await observer.observe(account="DU123", ledger_only=True)
+    assert not observer.owned and not client.cancelled
+
+
+async def test_end_does_not_resolve_another_request_future():
+    client = Client("timeout")
+    observer = AccountMultiObserver(client)
+    task = asyncio.create_task(observer.observe(account="DU123", ledger_only=True))
+    while 123 not in observer.owned:
+        await asyncio.sleep(0)
+    original = client.ib.wrapper._futures[123]
+    unrelated = asyncio.get_running_loop().create_future()
+    client.ib.wrapper._futures[123] = unrelated
+    client.ib.wrapper.accountUpdateMultiEnd(123)
+    assert not unrelated.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert observer.poisoned_generation == 1
+    assert client.ib.wrapper._futures[123] is unrelated
+    original.cancel()
+    client.ib.wrapper._endReq(123)
