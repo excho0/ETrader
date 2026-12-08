@@ -2913,6 +2913,7 @@ class TradingService:
         quote_currency = (request.symbol[-3:].upper() if request.instrument_type == "forex" and len(request.symbol) == 6
                           else request.currency.upper())
         if request.budget_type != "cash":
+            warnings.append("Account values and exchange rates may be stale; sizing is an estimate, not order authorization")
             rate = 1.0 if base_currency and quote_currency == base_currency else self._exchange_rate_to_base(summary, account, quote_currency)
             if not account or not base_currency or rate is None or rate <= 0:
                 raise TradingValidationError("Account currency or exchange rate is unavailable for sizing")
@@ -3094,9 +3095,9 @@ class TradingService:
             if account_risk.account and account_risk.base_currency not in (None, "", "BASE") and quote_currency == account_risk.base_currency:
                 fx_rate = 1.0
             elif account_risk.account and account_risk.base_currency not in (None, "", "BASE"):
-                async with self._request_lock:
-                    summary = await self._client.account_summary()
-                fx_rate = self._exchange_rate_to_base(summary, account_risk.account, quote_currency)
+                # Account summary ExchangeRate values come from a shared cache
+                # without request correlation or verified value freshness.
+                blockers.append("Cross-currency risk requires a verified current FX conversion rate")
             if fx_rate is not None and fx_rate > 0:
                 converted_trade = estimated_notional * fx_rate
                 converted_position = estimated_resulting_position_notional * fx_rate
@@ -5137,7 +5138,9 @@ class TradingService:
             if matches:
                 candidates.append(cls._normalize_positive_price(getattr(matches[0], "marketPrice", None)))
             prices = [price for price in candidates if price is not None]
-            rate = 1.0 if currency == base_currency else cls._exchange_rate_to_base(summary, account, currency)
+            # Do not let an uncorrelated cached FX rate value another open
+            # order for an execution decision. Report it as unvalued instead.
+            rate = 1.0 if currency == base_currency else None
             if not prices or rate is None or rate <= 0:
                 unvalued += 1
                 continue

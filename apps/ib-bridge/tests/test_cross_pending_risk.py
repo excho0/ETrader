@@ -21,11 +21,11 @@ def summary():
 
 
 def test_other_contract_orders_use_quantity_price_mark_and_base_currency():
-    stock = trade(limit=100, total=5, remaining=0)
-    forex = trade(con_id=3, sec_type='CASH', limit=2, total=10, remaining=3)
+    stock = trade(currency="ILS", limit=100, total=5, remaining=0)
+    forex = trade(con_id=3, sec_type="CASH", currency="ILS", limit=2, total=10, remaining=3)
     portfolio = [SimpleNamespace(account='DU123', contract=stock.contract, marketPrice=120)]
     amount, missing = TradingService._estimate_other_pending_orders([stock, forex], portfolio, summary(), 'DU123', 'ILS')
-    assert amount == pytest.approx((5 * 120 + 3 * 2) * 3.3)
+    assert amount == pytest.approx(5 * 120 + 3 * 2)
     assert missing == 0
 
 

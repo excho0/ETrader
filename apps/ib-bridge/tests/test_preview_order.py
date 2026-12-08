@@ -392,8 +392,8 @@ async def test_policy_limits_do_not_compare_foreign_notional_as_base() -> None:
     result = await service.get_execution_guardrails(
         OrderPreviewRequest(symbol="XYZ", currency="ILS", action="BUY", quantity=30, order_type="LMT", limit_price=100))
     assert result.estimated_notional == pytest.approx(3003)
-    assert result.estimated_notional_base == pytest.approx(900.9)
-    assert not any("max_trade_notional" in blocker for blocker in result.blockers)
+    assert result.estimated_notional_base is None and not result.allowed
+    assert any("verified current FX" in blocker for blocker in result.blockers)
 
 
 @pytest.mark.asyncio
@@ -415,10 +415,9 @@ async def test_policy_limits_and_approval_use_account_base_currency() -> None:
         OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=10, order_type="LMT", limit_price=100))
     assert result.estimated_notional == pytest.approx(1001)
     assert result.notional_currency == "USD" and result.base_currency == "ILS"
-    assert result.estimated_notional_base == pytest.approx(3303.3)
-    assert result.estimated_resulting_position_notional_base == pytest.approx(3303.3)
-    assert result.approval_required
-    assert any("max_trade_notional" in item for item in result.blockers)
+    assert result.estimated_notional_base is None
+    assert result.estimated_resulting_position_notional_base is None
+    assert not result.allowed and any("verified current FX" in item for item in result.blockers)
 
 
 @pytest.mark.asyncio
@@ -465,7 +464,8 @@ async def test_guardrails_convert_exposure_and_fail_closed_without_fx() -> None:
     service._client.account_summary = summary
     request = OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=10, order_type="LMT", limit_price=100)
     guardrails = await service.get_execution_guardrails(request)
-    assert guardrails.concentration_after_trade_percent == pytest.approx(0.33033)
+    assert guardrails.concentration_after_trade_percent is None
+    assert not guardrails.allowed and any("verified current FX" in item for item in guardrails.blockers)
 
     async def missing_summary():
         return []
@@ -501,6 +501,7 @@ async def test_percentage_sizing_converts_base_currency() -> None:
         budget_type="net_liquidation_percent", budget_value=10))
     assert result.notional_budget == pytest.approx(100)
     assert result.max_whole_shares == 10
+    assert any("may be stale" in warning for warning in result.warnings)
 
 
 @pytest.mark.asyncio
@@ -945,8 +946,8 @@ async def test_pending_limit_uses_account_base_exchange_rate():
     guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
                                                                         order_type='LMT', limit_price=100))
     assert guard.estimated_resulting_position_notional == pytest.approx(11000)
-    assert guard.estimated_resulting_position_notional_base == pytest.approx(36300)
-    assert guard.estimated_notional_base == pytest.approx(330.33)
+    assert guard.estimated_resulting_position_notional_base is None
+    assert guard.estimated_notional_base is None and not guard.allowed
 
 
 async def test_other_contract_pending_notional_contributes_to_gross_limit():
@@ -1019,3 +1020,30 @@ async def test_guardrails_show_invalid_account_receipt_as_blocked(source, timest
     assert guardrails.policy_decision == 'blocked'
     assert any('account observation' in message.lower() for message in guardrails.blockers)
     assert guardrails.account_summary_source == source and guardrails.account_summary_observed_at == timestamp
+
+
+async def test_cross_currency_guardrails_never_read_shared_fx_cache():
+    service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
+    async def forbidden():
+        raise AssertionError('execution risk must not read the uncorrelated FX cache')
+    service._client.account_summary = forbidden
+    guard = await service.get_execution_guardrails(
+        OrderPreviewRequest(symbol='ABC', currency='EUR', action='BUY', quantity=1, order_type='LMT', limit_price=100))
+    assert not guard.allowed and guard.exchange_rate_to_base is None and guard.estimated_notional_base is None
+    assert any('verified current FX' in blocker for blocker in guard.blockers)
+
+
+async def test_cross_currency_order_never_reaches_submission_with_cached_rate():
+    service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
+    sent = []
+    async def submit(*args, **kwargs): sent.append(True)
+    service._submit_normalized_order = submit
+    async def summary():
+        return [SimpleNamespace(account='DU123', tag='NetLiquidation', currency='USD', value='10000'),
+                SimpleNamespace(account='DU123', tag='ExchangeRate', currency='EUR', value='0.01')]
+    service._client.account_summary = summary
+    with pytest.raises(TradingValidationError, match='verified current FX'):
+        await service.submit_order(OrderPreviewRequest(symbol='ABC', currency='EUR', action='BUY', quantity=1,
+                                                       order_type='LMT', limit_price=100, client_request_id='fx-risk'))
+    from app.db import SubmissionIntent
+    assert sent == [] and SubmissionIntent.select().count() == 0
