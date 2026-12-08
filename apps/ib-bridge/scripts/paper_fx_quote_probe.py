@@ -1,0 +1,55 @@
+"""Read-only Paper FX quote probe; output excludes account and market values."""
+import argparse
+import asyncio
+import json
+import logging
+import os
+
+from app.core.config import Settings
+from app.core.errors import TradingValidationError
+from app.services.ib_client import IBGatewayClient
+from app.services.risk.fx_quote_observation import observe_fx_quote
+from scripts.paper_ledger_observation_smoke import _validate_settings
+
+
+async def inspect_paper_fx_quote(settings: Settings, *, explicit_client_id: str | None,
+                                 from_currency: str, to_currency: str, inverse: bool = False,
+                                 client_factory=IBGatewayClient) -> dict[str, object]:
+    _validate_settings(settings, explicit_client_id)
+    client = client_factory(settings)
+    try:
+        await client.connect()
+        accounts = list(await client.managed_accounts())
+        if (client.connected_mode != 'paper' or len(accounts) != 1 or not isinstance(accounts[0], str)
+                or not accounts[0].startswith('DU')
+                or (settings.ib_paper_account and settings.ib_paper_account != accounts[0])):
+            raise TradingValidationError('A sole matching Paper account is required')
+        observed = await observe_fx_quote(client, account=accounts[0], from_currency=from_currency,
+                                          to_currency=to_currency, inverse=inverse)
+        return {'status': 'observed', 'inverse': observed.inverse, 'both_sides_received': True,
+                'authorizes_execution': False, 'account_balance_coverage_verified': False,
+                'notice': 'A quote observation is not proof of account coverage, execution prices, or trading readiness.'}
+    finally:
+        await client.disconnect()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description='Non-authorizing Paper FX quote observation')
+    parser.add_argument('--from-currency', required=True)
+    parser.add_argument('--to-currency', required=True)
+    parser.add_argument('--inverse', action='store_true')
+    args = parser.parse_args()
+    logging.disable(logging.CRITICAL)
+    try:
+        result = asyncio.run(inspect_paper_fx_quote(Settings(), explicit_client_id=os.environ.get('IB_CLIENT_ID'),
+            from_currency=args.from_currency, to_currency=args.to_currency, inverse=args.inverse))
+    except Exception as exc:
+        print(json.dumps({'status': 'unavailable', 'error_type': type(exc).__name__,
+                          'notice': 'Check Paper connection and market-data access without sharing credentials.'}))
+        return 2
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
