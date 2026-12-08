@@ -17,6 +17,12 @@ COPY . /app
 RUN rm -rf /app/.venv /app/.pytest_cache /app/.ruff_cache /app/.mypy_cache && \
     uv sync --frozen --no-dev
 
+# Image-local paths are writable without making code or dependencies writable.
+# Bind mounts must be provisioned for this UID/GID before deployment.
+RUN install -d -o 10001 -g 10001 -m 0700 /home/etrader /app/data/ib-bridge /data/ib-bridge
+ENV HOME=/home/etrader
+USER 10001:10001
+
 EXPOSE 8040 8041
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8040"]

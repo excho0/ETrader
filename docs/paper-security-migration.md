@@ -76,3 +76,22 @@ review and broker-backed tests of the risk controls and recovery paths. Live
 observation and its remaining prerequisites are described in the
 [production runbook](production-runbook.md); real-money execution remains
 blocked on the unresolved readiness work.
+
+## Non-root bridge image and volume ownership
+
+The proposed bridge image runs as numeric UID/GID `10001:10001`, rather than root.
+Its image-local data directories are prepared for that identity, but a host bind
+mount hides those directories and retains host ownership. Before recreating the
+bridge, provision a **new** empty data directory for that identity or explicitly
+plan a migration of the existing directory after the verified backup and stop of
+all writers. Check the actual host's user-namespace mapping, ownership and mode;
+container UID 10001 does not necessarily map to host UID 10001 in rootless or
+user-namespace-remapped Docker. Do not recursively change ownership of an
+unverified path. The broker's own data directories are separate and must not be
+changed by this procedure.
+
+Test read-only startup and the backup restore with the chosen mount and identity
+before reconnecting. If the bridge cannot write its database or logs, keep
+submission disabled and follow the prepared rollback. Replacing an image does
+not cancel outstanding broker orders. This proposed change has not been applied
+to the running deployment.
