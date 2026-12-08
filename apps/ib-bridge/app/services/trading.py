@@ -1873,8 +1873,7 @@ class TradingService:
             if trade.contract.conId != contract.conId:
                 continue
             open_order_count += 1
-            known_prices = [price for field in ("lmtPrice", "auxPrice")
-                            if (price := self._normalize_positive_price(getattr(trade.order, field, None))) is not None]
+            known_prices = self._pending_order_prices(trade.order)
             if known_prices:
                 high = max(known_prices)
                 highest_known_open_order_price = max(highest_known_open_order_price or high, high)
@@ -3787,6 +3786,18 @@ class TradingService:
         return next(iter(accounts)) if len(accounts) == 1 else None
 
     @classmethod
+    def _pending_order_prices(cls, order: object) -> list[float]:
+        # auxPrice is a trigger for STP orders but can instead be a trailing
+        # offset for other order types. Do not interpret unknown types here.
+        order_type = str(getattr(order, "orderType", "") or "").strip().upper()
+        fields = {"LMT": ("lmtPrice",), "STP": ("auxPrice",),
+                  "STP LMT": ("lmtPrice", "auxPrice")}.get(order_type)
+        if fields is None:
+            return []
+        prices = [cls._normalize_positive_price(getattr(order, field, None)) for field in fields]
+        return [price for price in prices if price is not None] if all(price is not None for price in prices) else []
+
+    @classmethod
     def _estimate_other_pending_orders(cls, trades: list, portfolio: list, summary: list,
                                        account: str, base_currency: str | None) -> tuple[float, int]:
         total_base = 0.0
@@ -3808,7 +3819,10 @@ class TradingService:
             if len(matches) > 1:
                 unvalued += 1
                 continue
-            candidates = [cls._normalize_positive_price(getattr(order, field, None)) for field in ("lmtPrice", "auxPrice")]
+            candidates = cls._pending_order_prices(order)
+            if not candidates:
+                unvalued += 1
+                continue
             if matches:
                 candidates.append(cls._normalize_positive_price(getattr(matches[0], "marketPrice", None)))
             prices = [price for price in candidates if price is not None]
