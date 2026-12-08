@@ -350,3 +350,19 @@ async def test_replay_requires_the_same_verified_account(journal_db, operation, 
         await getattr(service, method)(payload)
     with pytest.raises(TradingValidationError, match='different broker account'):
         journal.begin(operation, payload, account='DU999')
+
+
+async def test_unresolved_observation_rejects_account_change_without_reconnect(journal_db):
+    journal.begin("order", request(), account="DU123")
+    calls = 0
+    async def accounts():
+        nonlocal calls
+        calls += 1
+        return ["DU123"] if calls == 1 else ["DU123", "DU999"]
+    async def empty(): return []
+    service = TradingService(Settings(env="test"))
+    service._client = SimpleNamespace(managed_accounts=accounts, open_trades=empty, fills=empty,
+                                       _session_generation=1, is_connected=lambda: True)
+    with pytest.raises(TradingValidationError, match="managed accounts changed"):
+        await service.observe_unresolved_submission("req-1")
+    assert len(journal.unresolved().intents) == 1

@@ -3918,14 +3918,16 @@ class TradingService:
         if not intent.account:
             raise TradingValidationError("Legacy intent lacks a recorded broker account; manual verification is required")
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if intent.account not in accounts:
                 raise TradingValidationError("Recorded account is not visible in this broker session")
             generation = self._client._session_generation
             trades = await self._client.open_trades()
             fills = await self._client.fills()
-            if not self._client.is_connected() or self._client._session_generation != generation:
-                raise TradingValidationError("Broker session changed while reading observations; retry the inspection")
+            await self._verify_risk_session(generation, accounts,
+                                            "Broker session changed or managed accounts changed while reading observations")
         # Replacements retain the original reference and need separate recovery.
         allowed = {f"{intent.broker_reference}-{index}" for index in range(3)} if intent.broker_reference else set()
         orders = [ObservedSubmissionOrder(order_id=str(trade.order.orderId), order_reference=trade.order.orderRef,
