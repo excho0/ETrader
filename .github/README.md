@@ -6,7 +6,11 @@
   tokens are read-only. Maintainers can label them manually.
 - Issue triage adds conservative keyword-based labels, attempts to assign an
   eligible author, and posts a checklist once. It is deterministic, not an AI
-  analysis of the report. Never put secrets or account details in issues.
+  analysis of the report. The title guides the primary milestone, while the
+  body can add area labels; an existing milestone is preserved. Financial
+  security types do not by themselves imply application security. Review the
+  classification manually when it is ambiguous. Never put secrets or account
+  details in issues.
 - Dependabot proposes grouped weekly updates for GitHub Actions and Python.
 - On a successful `Bridge CI` push to `dev`, the publisher transfers the same
   image that CI built and smoke-tested and publishes a commit-SHA tag to GHCR.
