@@ -63,6 +63,7 @@ def test_database_sql_parameters_and_errors_are_not_logged_even_in_debug(tmp_pat
         # handlers still redact the record instead of exposing its parameters.
         db_logger.setLevel(logging.DEBUG)
         db.execute_sql('SELECT ?', (token,))
+        db_logger.warning('SQL warning for account %s', account)
         try:
             raise ValueError(f'{account} {token}')
         except ValueError:
@@ -72,7 +73,7 @@ def test_database_sql_parameters_and_errors_are_not_logged_even_in_debug(tmp_pat
         output = path.read_text() + capsys.readouterr().err
         assert account not in output and token not in output
         assert 'SELECT ?' not in output and 'Traceback' not in output
-        assert 'Database diagnostic details withheld' in output
+        assert output.count('Database diagnostic details withheld') >= 2
     finally:
         db.close()
         db_logger.setLevel(logging.WARNING)
