@@ -1018,6 +1018,8 @@ class PortfolioRiskSnapshotResponse(BaseModel):
     base_currency: str | None = None
     valuation_complete: bool = False
     broker_snapshot_verified: bool = False
+    notice: str = ("Arithmetic completeness describes matching cached rows only; broker freshness, "
+                   "account-wide FX balances and product risk are not verified. Do not use for trade authorization.")
     warnings: list[str] = []
     net_liquidation: float | None = None
     total_gross_notional: float | None = None

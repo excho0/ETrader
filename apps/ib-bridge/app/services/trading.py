@@ -2685,6 +2685,8 @@ class TradingService:
             warnings.append("Account is unavailable; portfolio valuation cannot be determined.")
         if base_currency is None:
             warnings.append("Account base currency is unavailable.")
+        if net_liquidation is None or net_liquidation <= 0:
+            warnings.append("Positive base-currency net liquidation is unavailable.")
         items: list[PortfolioRiskItem] = []
         largest_position_symbol: str | None = None
         largest_position_notional: float | None = None
@@ -2734,14 +2736,15 @@ class TradingService:
             sec_type = str(getattr(position.contract, 'secType', '') or '').upper()
             matches = [item for item in portfolio if item.account == account and item.contract.conId
                        and item.contract.conId == contract_id and item.position == quantity
-                       and str(getattr(item.contract, 'secType', '') or '').upper() == sec_type]
+                       and str(getattr(item.contract, 'secType', '') or '').upper() == sec_type
+                       and getattr(item.contract, 'currency', None) == position.contract.currency]
             # BAG IDs are shared across different leg definitions.
             broker_item = matches[0] if len(matches) == 1 and position_counts.get(contract_id) == 1 and sec_type != 'BAG' else None
             estimated_mark_price = self._normalize_optional_float(broker_item.marketPrice) if broker_item else None
             market_value = self._normalize_optional_float(broker_item.marketValue) if broker_item else None
             # Broker market value is not a product-independent gross exposure:
             # e.g. option premium and futures market value do not bound risk.
-            basic_type = sec_type in {'STK', 'CASH', 'FOREX'}
+            basic_type = sec_type == 'STK'
             estimated_notional = abs(market_value) if basic_type and market_value is not None else None
             if not basic_type:
                 warnings.append(f"Gross exposure for broker security type {sec_type or '<missing>'} is not established.")
@@ -2760,6 +2763,9 @@ class TradingService:
                 if base_notional is not None and net_liquidation is not None and net_liquidation > 0
                 else None
             )
+            if concentration_percent is not None and not math.isfinite(concentration_percent):
+                concentration_percent = None
+                warnings.append("Position concentration could not be represented as a finite value.")
             if base_notional is not None and (largest_position_notional is None or base_notional > largest_position_notional):
                 largest_position_notional = base_notional
                 largest_position_symbol = position.contract.symbol
@@ -2787,6 +2793,9 @@ class TradingService:
             if largest_position_notional is not None and net_liquidation is not None and net_liquidation > 0
             else None
         )
+        if largest_position_concentration_percent is not None and not math.isfinite(largest_position_concentration_percent):
+            largest_position_concentration_percent = None
+            warnings.append("Largest position concentration could not be represented as a finite value.")
         return PortfolioRiskSnapshotResponse(
             account=account,
             base_currency=base_currency,
