@@ -303,6 +303,43 @@ class GenericPortfolioResponse(BaseModel):
     notice: str = "Broker portfolio cache only; completeness, valuation freshness and product trading support are not established."
 
 
+class GenericOpenOrderItem(BaseModel):
+    account: str | None
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    local_symbol: str
+    trading_class: str
+    expiry: str
+    strike: float
+    right: str
+    multiplier: str
+    combo_legs: list[ContractComboLeg] = Field(default_factory=list)
+    order_id: int
+    perm_id: int
+    client_id: int
+    action: str
+    order_type: str
+    status: str
+    total_quantity: float
+    filled_quantity: float | None
+    remaining_quantity: float | None
+    limit_price: float | None
+    stop_price: float | None
+    time_in_force: str
+    parent_id: int
+    oca_group: str
+
+
+class GenericOpenOrdersResponse(BaseModel):
+    account: str
+    orders: list[GenericOpenOrderItem]
+    warnings: list[str] = Field(default_factory=list)
+    notice: str = "Only open orders visible to this broker session are reported; other sessions may have additional orders."
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType

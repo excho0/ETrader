@@ -33,6 +33,7 @@ from app.models.trading import (
     GenericContractQuoteResponse,
     ComboQuoteRequest,
     ComboQuoteResponse,
+    GenericOpenOrdersResponse,
     GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -174,6 +175,12 @@ async def generic_contract_history(
 async def generic_portfolio(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
                             _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericPortfolioResponse:
     return await trading_service.get_generic_portfolio(account)
+
+
+@router.get("/contracts/open-orders", response_model=GenericOpenOrdersResponse)
+async def generic_open_orders(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
+                              _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericOpenOrdersResponse:
+    return await trading_service.get_generic_open_orders(account)
 
 
 @router.get("/account/risk", response_model=AccountRiskSnapshotResponse)
