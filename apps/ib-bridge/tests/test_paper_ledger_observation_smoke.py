@@ -20,6 +20,7 @@ class FakeClient:
     def __init__(self, *, accounts=('DU123',), rows=None):
         self.accounts, self.rows = list(accounts), list(rows or [])
         self.connected_mode, self._session_generation = 'paper', 1
+        self.ib = object()
         self.connected = False
         self.disconnects = 0
         self.requests = 0

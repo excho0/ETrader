@@ -1412,6 +1412,7 @@ class TradingService:
             if not account or account not in accounts:
                 raise TradingValidationError("Select an available broker account")
             generation = self._client._session_generation
+            broker = self._client.ib
             broker_mode = getattr(self._client, "connected_mode", None)
             if broker_mode not in ("paper", "live"):
                 raise TradingValidationError("Broker mode is unavailable for execution snapshot")
@@ -1419,7 +1420,11 @@ class TradingService:
                 fills, revision_supported = await self._client.request_execution_snapshot(account=account)
             except asyncio.TimeoutError as exc:
                 raise TradingConnectionError("Broker execution snapshot timed out; reconnect before retrying") from exc
+            if self._client.ib is not broker:
+                raise TradingValidationError("Broker session changed while reading execution snapshot")
             await self._verify_risk_session(generation, accounts, "Broker session changed while reading execution snapshot")
+            if self._client.ib is not broker:
+                raise TradingValidationError("Broker session changed while reading execution snapshot")
             if getattr(self._client, "connected_mode", None) != broker_mode:
                 raise TradingValidationError("Broker mode changed while reading execution snapshot")
         rows = []
