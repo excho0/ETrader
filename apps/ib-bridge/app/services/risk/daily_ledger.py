@@ -1,6 +1,7 @@
 """Conservative daily exposure ledger; not an execution gate until broker reconciliation exists."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -48,6 +49,7 @@ class ExposureFill:
     request_id: str | None
     amount: str
     executed_at: datetime
+    evidence_json: str | None = None
 
 
 def _correction_root(execution_id: str) -> str | None:
@@ -76,6 +78,10 @@ class DailyExposureLedger:
                 account TEXT NOT NULL, execution_id TEXT NOT NULL, request_id TEXT,
                 trading_day TEXT NOT NULL, amount INTEGER NOT NULL, executed_at TEXT NOT NULL,
                 PRIMARY KEY(account, execution_id), FOREIGN KEY(account) REFERENCES exposure_account(account))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS exposure_fill_evidence (
+                account TEXT NOT NULL, execution_id TEXT NOT NULL, evidence_json TEXT NOT NULL,
+                PRIMARY KEY(account, execution_id),
+                FOREIGN KEY(account, execution_id) REFERENCES exposure_fill(account, execution_id))""")
 
     @contextmanager
     def _transaction(self):
@@ -156,6 +162,16 @@ class DailyExposureLedger:
                 raise LedgerError("Invalid request ID")
             if not isinstance(fill.executed_at, datetime):
                 raise LedgerError("A timezone-aware broker timestamp is required")
+            if fill.evidence_json is not None:
+                if not isinstance(fill.evidence_json, str) or len(fill.evidence_json) > 8192:
+                    raise LedgerError("Execution evidence is invalid or too large")
+                try:
+                    evidence = json.loads(fill.evidence_json)
+                    canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":"), allow_nan=False)
+                    if not isinstance(evidence, dict) or canonical != fill.evidence_json:
+                        raise ValueError("evidence must be a canonical object")
+                except (ValueError, TypeError, RecursionError) as exc:
+                    raise LedgerError("Execution evidence is invalid") from exc
             validated.append((fill, _units(fill.amount)))
         with self._transaction() as db:
             _, timezone = self._config(db, account)
@@ -179,8 +195,13 @@ class DailyExposureLedger:
                 if existing:
                     if existing != expected:
                         raise LedgerError("Execution ID already exists with different details")
+                    prior_evidence = db.execute("SELECT evidence_json FROM exposure_fill_evidence WHERE account=? AND execution_id=?", (account, fill.execution_id)).fetchone()
+                    if (prior_evidence[0] if prior_evidence else None) != fill.evidence_json:
+                        raise LedgerError("Execution evidence differs or is unavailable; reconcile manually")
                 else:
                     db.execute("INSERT INTO exposure_fill VALUES (?, ?, ?, ?, ?, ?)", (account, fill.execution_id, fill.request_id, day, amount_units, stamp))
+                    if fill.evidence_json is not None:
+                        db.execute("INSERT INTO exposure_fill_evidence VALUES (?, ?, ?)", (account, fill.execution_id, fill.evidence_json))
                 if root is not None:
                     roots[root] = fill.execution_id
 

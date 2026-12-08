@@ -63,3 +63,12 @@ snapshot's origin and the account's base currency. Prices and quantities are
 broker observations, not upper bounds on order execution; commissions and other
 costs are excluded. A successful intake does not establish history completeness,
 reconcile reservations or authorize trading.
+
+Stock-observation intake stores a versioned, canonical evidence object alongside
+each fill in the same transaction. It includes account, contract, order and
+execution details and therefore needs the same access controls and encrypted
+backups as the ledger. Replays must match the stored evidence exactly, including
+numeric strings; formatting differences fail closed. Existing fills without
+matching evidence are not silently upgraded. Evidence is caller-supplied and
+is not a signature, proof of broker origin, completeness, or reconciliation.
+Do not run old and new ledger writers concurrently against the same database.
