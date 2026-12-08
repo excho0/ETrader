@@ -15,6 +15,9 @@ def contract_capabilities() -> ContractCapabilitiesResponse:
     result = []
     for sec_type, description in products:
         item = ContractCapability(sec_type=sec_type, description=description)
+        if sec_type in {"STK", "CASH", "OPT", "FUT", "FOP", "CFD", "BOND", "CMDTY", "FUND", "WAR", "IOPT", "CRYPTO"}:
+            item.paper_margin_preview = "experimental_paper_opt_in"
+            item.notes.append("Paper-only what-if requires explicit opt-in and broker support; real execution remains separately controlled.")
         if sec_type in {"STK", "CASH"}:
             item.guarded_paper_execution = "conditional"
             item.notes.append("Paper execution remains subject to account, risk and approval controls.")

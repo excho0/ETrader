@@ -93,6 +93,8 @@ from app.models.trading import (
     BrokerExecutionObservation,
     BrokerExecutionLegObservation,
     BrokerExecutionSnapshot,
+    PaperMarginPreviewRequest,
+    PaperMarginPreviewResponse,
     ExecutionQualityResponse,
     HistoricalBarResponse,
     HistoricalBarsResponse,
@@ -407,6 +409,30 @@ class TradingService:
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
                                          total_matches=len(details), truncated=len(details) > query.limit)
+
+    async def paper_margin_preview(self, query: PaperMarginPreviewRequest) -> PaperMarginPreviewResponse:
+        try:
+            async with self._request_lock:
+                contract, state = await self._client.paper_margin_preview(query)
+        except asyncio.TimeoutError as exc:
+            raise TradingConnectionError("Paper margin preview timed out; reconnect before retrying") from exc
+        def amount(value: object, *, nonnegative: bool = False) -> str | None:
+            try:
+                number = Decimal(str(value))
+                if not number.is_finite() or number.copy_abs() >= Decimal("1e100") or (nonnegative and number < 0):
+                    return None
+                return str(number)
+            except (InvalidOperation, ValueError, TypeError):
+                return None
+        warning = str(getattr(state, "warningText", "") or "")
+        return PaperMarginPreviewResponse(
+            account=query.account, con_id=contract.conId, security_type=contract.secType, exchange=contract.exchange,
+            initial_margin_change=amount(getattr(state, "initMarginChange", None)),
+            maintenance_margin_change=amount(getattr(state, "maintMarginChange", None)),
+            equity_with_loan_change=amount(getattr(state, "equityWithLoanChange", None)),
+            commission=amount(getattr(state, "commission", None), nonnegative=True),
+            commission_currency=str(getattr(state, "commissionCurrency", "") or "") or None,
+            warning=warning[:2048] or None, warning_truncated=len(warning) > 2048)
 
     async def get_market_depth_venues(self, limit: int = 100) -> MarketDepthVenuesResponse:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:

@@ -33,6 +33,8 @@ from app.models.trading import (
     StockSymbolSearchRequest,
     StockSymbolSearchResponse,
     ContractCapabilitiesResponse,
+    PaperMarginPreviewRequest,
+    PaperMarginPreviewResponse,
     GenericPortfolioResponse,
     GenericOpenOrdersResponse,
     MarketRuleResponse,
@@ -261,6 +263,16 @@ async def generic_portfolio(account: str | None = None, trading_service: Trading
 async def generic_open_orders(account: str | None = None, trading_service: TradingService = Depends(get_trading_service),
                               _: object = Depends(require_http_scopes(READ_SCOPE))) -> GenericOpenOrdersResponse:
     return await trading_service.get_generic_open_orders(account)
+
+
+@router.post("/contracts/paper-margin-preview", response_model=PaperMarginPreviewResponse,
+             description="Opt-in Paper-only broker what-if; not an order or risk approval.")
+async def paper_margin_preview(
+    query: PaperMarginPreviewRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
+) -> PaperMarginPreviewResponse:
+    return await trading_service.paper_margin_preview(query)
 
 
 @router.get("/contracts/capabilities", response_model=ContractCapabilitiesResponse)

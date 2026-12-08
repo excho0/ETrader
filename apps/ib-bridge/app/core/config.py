@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     auto_connect_on_startup: bool = True
     allow_paper_orders: bool = False
     allow_live_orders: bool = False
+    enable_paper_margin_preview: bool = False
     max_order_quantity: float = Field(default=1000.0, gt=0, allow_inf_nan=False)
     risk_max_trade_notional: float = Field(default=25000.0, gt=0, allow_inf_nan=False)
     risk_max_position_notional: float = Field(default=50000.0, gt=0, allow_inf_nan=False)

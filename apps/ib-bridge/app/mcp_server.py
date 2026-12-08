@@ -44,6 +44,8 @@ from app.models.trading import (
     StockSymbolSearchRequest,
     StockSymbolSearchResponse,
     ContractCapabilitiesResponse,
+    PaperMarginPreviewRequest,
+    PaperMarginPreviewResponse,
     GenericPortfolioResponse,
     GenericOpenOrdersResponse,
     MarketRuleResponse,
@@ -120,7 +122,9 @@ def _mcp_security_signature(config):
     return (config.auth_enabled, config.auth_agent_token, config.auth_execute_token,
             config.mcp_http_issuer_url, config.mcp_http_resource_server_url,
             config.mcp_http_localhost_auth_bypass, config.mcp_http_localhost_bypass_scope,
-            config.mcp_stdio_auth_bypass, config.mcp_http_host, config.mcp_http_port)
+            config.mcp_stdio_auth_bypass, config.mcp_http_host, config.mcp_http_port,
+            config.enable_paper_margin_preview, config.ib_target_mode, config.ib_paper_account, config.ib_read_only,
+            config.allow_paper_orders, config.allow_live_orders)
 
 
 # FastMCP and its verifier are constructed once at import. Reject later
@@ -155,6 +159,16 @@ mcp = FastMCP(
     auth=auth_settings,
     token_verifier=build_token_verifier(settings) if settings.auth_enabled else None,
 )
+
+
+@mcp.tool(name="trading_paper_margin_preview", title="Paper Margin Preview",
+          description="Opt-in Paper-only broker what-if; not an order or risk approval.",
+          annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
+          structured_output=True, meta={"category": "risk", "risk_tier": "preview", "side_effects": "broker what-if request"})
+async def paper_margin_preview(query: PaperMarginPreviewRequest) -> PaperMarginPreviewResponse:
+    require_mcp_scopes(PREVIEW_SCOPE)
+    async with current_trading_service() as service:
+        return await service.paper_margin_preview(query)
 
 
 @mcp.tool(name='trading_execution_guard_status', title='Execution guard status',

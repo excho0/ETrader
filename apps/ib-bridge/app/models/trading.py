@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -432,9 +432,36 @@ class ContractCapability(BaseModel):
     explicit_combo_quote: str = "unsupported"
     explicit_combo_history: str = "unsupported"
     option_greeks: str = "unsupported"
+    paper_margin_preview: str = "unsupported"
     guarded_paper_execution: str = "unsupported"
     live_execution: str = "blocked"
     notes: list[str] = Field(default_factory=list)
+
+
+class PaperMarginPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    account: str = Field(min_length=3, max_length=64)
+    con_id: int = Field(gt=0, strict=True)
+    exchange: str = Field(min_length=1, max_length=64)
+    action: Literal["BUY", "SELL"]
+    quantity: float = Field(gt=0, strict=True, allow_inf_nan=False)
+    limit_price: float = Field(strict=True, allow_inf_nan=False)
+
+
+class PaperMarginPreviewResponse(BaseModel):
+    account: str
+    con_id: int
+    security_type: str
+    exchange: str
+    initial_margin_change: str | None = None
+    maintenance_margin_change: str | None = None
+    equity_with_loan_change: str | None = None
+    commission: str | None = None
+    commission_currency: str | None = None
+    warning: str | None = None
+    warning_truncated: bool = False
+    notice: str = ("Paper broker what-if estimate only; it is not an executable order, execution authorization, "
+                   "independent risk control, or guarantee of final margin, currency or permissions.")
 
 
 class ContractCapabilitiesResponse(BaseModel):
