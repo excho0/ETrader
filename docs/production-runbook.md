@@ -43,7 +43,16 @@ verified. Configuration flags in isolation are not a live-readiness test.
    it is not a complete FX exposure measure. Nonzero observed FX positions block
    the order risk guard. FX cash balances and broker position completeness still
    require independent valuation and reconciliation, even when no FX position is
-   observed.
+   observed. For a redacted diagnostic from a disposable, uniquely identified
+   Paper API client, configure the Paper endpoint, select an unused nonzero
+   `IB_CLIENT_ID`, set `IB_TARGET_MODE=paper`, `IB_READ_ONLY=true`,
+   `ALLOW_PAPER_ORDERS=false`, `ALLOW_LIVE_ORDERS=false` and
+   `ENABLE_PAPER_MARGIN_PREVIEW=false`, then run
+   `uv run python -m scripts.paper_fx_ledger_probe` from `apps/ib-bridge`.
+   It issues a separate `$LEDGER:ALL` request and reports
+   only callback counts; aggregate rows, missing tags and a successful request
+   do not establish account ownership, complete balances, valuation or permission
+   to trade. The script cancels its subscription and disconnects afterward.
 3. Review daily exposure, concurrent submissions, order modifications and all
    bypass paths. Test failure cases, missing data and restart recovery. Establish
    monitoring and alerting for disconnects, errors, orders, fills and risk blocks.
