@@ -365,10 +365,12 @@ async def order_status(
 @router.get("/orders/execution-quality/{order_id}", response_model=ExecutionQualityResponse)
 async def execution_quality(
     order_id: str,
+    account: str | None = Query(default=None, min_length=1, max_length=64),
+    client_id: int | None = Query(default=None, ge=0),
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ExecutionQualityResponse:
-    return await trading_service.get_execution_quality(order_id)
+    return await trading_service.get_execution_quality(order_id, requested_account=account, client_id=client_id)
 
 
 @router.get("/contracts/stock/{symbol}", response_model=QualifiedStockContractResponse)
