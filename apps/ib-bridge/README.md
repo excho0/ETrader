@@ -115,13 +115,15 @@ and `IB_READ_ONLY=true` until the outstanding risk, reconciliation and
 operational blockers have been resolved and independently reviewed. A live
 connection or successful preview does not establish that execution is safe.
 
-Paper order creation and replacement require an explicit `IB_PAPER_ACCOUNT` that
+Paper order creation requires an explicit `IB_PAPER_ACCOUNT` that
 matches the sole managed account in the connected paper-target session. The
 bridge captures that session before order risk evaluation or OCA position checks,
 binds each order to that account, and rejects a changed session before submission.
 This checks configured target and session identity; a port alone does not prove
 the account is simulated, so verify the account in IBKR too. This does not make
 concurrent risk decisions atomic or make partial multi-leg submissions recoverable.
+Order replacement is blocked in all modes until modification acknowledgement and
+risk checks are implemented and verified.
 For paper submissions the resolved contract ID must agree across the position,
 conflict, available quote and final order qualification. Reductions also recheck
 the position direction and remaining quantity before submission.

@@ -487,6 +487,22 @@ async def test_replace_order_respects_disabled_and_read_only_settings() -> None:
 
 
 @pytest.mark.asyncio
+async def test_replace_order_stays_blocked_for_writable_paper():
+    service = StubTradingService(Settings(env="test", ib_target_mode="paper", allow_paper_orders=True, ib_read_only=False))
+    async def forbidden(**kwargs):
+        pytest.fail("Unverified replacement reached the broker")
+    service._client.replace_order = forbidden
+    with pytest.raises(TradingValidationError, match="replacement is blocked"):
+        await service.replace_order(OrderReplaceRequest(order_id="1", quantity=2))
+
+
+def test_live_order_flag_does_not_override_unverified_risk():
+    service = StubTradingService(Settings(env="test", ib_target_mode="live", allow_live_orders=True))
+    with pytest.raises(TradingValidationError, match="Live order submission is disabled"):
+        service._assert_live_order_submission_allowed()
+
+
+@pytest.mark.asyncio
 async def test_submit_order_blocks_live_when_live_orders_disabled() -> None:
     service = StubTradingService(
         Settings(
