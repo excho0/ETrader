@@ -108,6 +108,8 @@ from app.models.trading import (
     PortfolioRiskSnapshotResponse,
     PnLSubscriptionItem,
     PnLSubscriptionsResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
     PositionExitOcaRequest,
     PositionSnapshotResponse,
     PositionActionPlanResponse,
@@ -954,6 +956,19 @@ class TradingService:
                 for pnl in symbol_pnls
             )
             return PnLSubscriptionsResponse(subscriptions=subscriptions)
+
+    async def cancel_pnl_subscription(self, request: CancelPnLSubscriptionRequest) -> CancelPnLSubscriptionResponse:
+        async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            if request.account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
+            requested = await self._client.cancel_pnl_subscription(account=request.account,
+                model_code=request.model_code, con_id=request.con_id)
+            if (not self._client.is_connected() or self._client._session_generation != generation
+                    or await self._client.managed_accounts() != accounts):
+                raise TradingValidationError("Broker session changed during P&L cancellation")
+            return CancelPnLSubscriptionResponse(cancellation_requested=requested)
 
     async def get_supported_instrument_types(self) -> SupportedInstrumentTypesResponse:
         return SupportedInstrumentTypesResponse(

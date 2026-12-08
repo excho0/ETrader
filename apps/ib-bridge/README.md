@@ -186,6 +186,13 @@ selected managed broker account. If no callback arrives before the configured
 market-data timeout, values including position are `null`. `observed_at` is
 the local callback receipt time, not a broker timestamp or a guarantee that the
 data remains current. Requests open or reuse broker P&L subscriptions.
+The connection is limited to `PNL_MAX_ACTIVE_SUBSCRIPTIONS` (default 50).
+Use `trading_pnl_subscriptions` or `GET /api/v1/trading/pnl/subscriptions` to
+inspect local subscriptions, and `trading_cancel_pnl_subscription` or
+`POST /api/v1/trading/pnl/subscriptions/cancel` with account, model code and
+optional contract ID to release one. Cancellation requests do not cancel orders
+and do not prove broker acknowledgement. Other clients and connections are not
+covered by this local limit.
 
 ## Authentication
 
