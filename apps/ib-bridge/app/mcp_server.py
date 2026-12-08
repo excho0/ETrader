@@ -927,7 +927,8 @@ async def market_quote(
                     currency=currency,
                     primary_exchange=primary_exchange,
                 )
-            )
+            ),
+            seconds=service.quote_total_timeout_seconds,
         )
 
 
@@ -963,7 +964,8 @@ async def stock_quote(
                 exchange=exchange,
                 currency=currency,
                 primary_exchange=primary_exchange,
-            )
+            ),
+            seconds=service.quote_total_timeout_seconds,
         )
 
 
@@ -1001,7 +1003,8 @@ async def instrument_snapshot(
                     currency=currency,
                     primary_exchange=primary_exchange,
                 )
-            )
+            ),
+            seconds=service.quote_total_timeout_seconds,
         )
 
 
@@ -1031,11 +1034,14 @@ async def market_snapshot(
     """Return a richer one-shot market snapshot for a stock. Compatibility wrapper for the generic snapshot tool."""
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_market_snapshot(
-            symbol=symbol,
-            exchange=exchange,
-            currency=currency,
-            primary_exchange=primary_exchange,
+        return await _with_market_data_timeout(
+            service.get_market_snapshot(
+                symbol=symbol,
+                exchange=exchange,
+                currency=currency,
+                primary_exchange=primary_exchange,
+            ),
+            seconds=service.quote_total_timeout_seconds,
         )
 
 
