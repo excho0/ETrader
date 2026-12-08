@@ -20,7 +20,7 @@ def fill(account='DU1', execution_id='e.01', price=-2.5):
 def fake_service(rows, accounts=('DU1',)):
     service = TradingService(Settings(env='test'))
     async def managed(): return list(accounts)
-    async def snapshot(*, account): return rows
+    async def snapshot(*, account): return rows, True
     service._client = SimpleNamespace(managed_accounts=managed, request_execution_snapshot=snapshot,
                                       _session_generation=1, is_connected=lambda: True)
     return service
@@ -76,6 +76,7 @@ class FakeWrapper:
 class FakeWire:
     def __init__(self, owner, mode): self.owner, self.mode, self.request = owner, mode, None
     def getReqId(self): return 88
+    def serverVersion(self): return 178
     def reqExecutions(self, req_id, query):
         self.request = (req_id, query)
         if self.mode == 'error':
@@ -96,8 +97,8 @@ def wire_client(mode):
 
 async def test_correlates_broker_errors_and_sends_account_filter():
     client = wire_client('success')
-    rows = await client.request_execution_snapshot(account='DU1')
-    assert len(rows) == 1 and client._ib.client.request[1].acctCode == 'DU1'
+    rows, revision_supported = await client.request_execution_snapshot(account='DU1')
+    assert revision_supported is True and len(rows) == 1 and client._ib.client.request[1].acctCode == 'DU1'
     client = wire_client('error')
     with pytest.raises(TradingConnectionError, match='rejected') as exc:
         await client.request_execution_snapshot(account='DU1')
@@ -147,7 +148,20 @@ async def test_snapshot_rejects_reconnect_during_request():
     service = fake_service([])
     async def snapshot(*, account):
         service._client._session_generation += 1
-        return []
+        return [], True
     service._client.request_execution_snapshot = snapshot
     with pytest.raises(TradingValidationError, match='session changed'):
         await service.get_broker_execution_snapshot()
+
+
+async def test_old_protocol_does_not_claim_price_revision_is_final():
+    row = fill()
+    row.execution.pendingPriceRevision = False
+    service = fake_service([row])
+    async def old_snapshot(*, account): return [row], False
+    service._client.request_execution_snapshot = old_snapshot
+    assert (await service.get_broker_execution_snapshot()).executions[0].pending_price_revision is None
+    client = wire_client('success')
+    client._ib.client.serverVersion = lambda: 177
+    _, supported = await client.request_execution_snapshot(account='DU1')
+    assert supported is False

@@ -1291,7 +1291,7 @@ class TradingService:
                 raise TradingValidationError("Select an available broker account")
             generation = self._client._session_generation
             try:
-                fills = await self._client.request_execution_snapshot(account=account)
+                fills, revision_supported = await self._client.request_execution_snapshot(account=account)
             except asyncio.TimeoutError as exc:
                 raise TradingConnectionError("Broker execution snapshot timed out; reconnect before retrying") from exc
             await self._verify_risk_session(generation, accounts, "Broker session changed while reading execution snapshot")
@@ -1326,7 +1326,7 @@ class TradingService:
                     local_symbol=str(getattr(contract, "localSymbol", "") or ""), trading_class=str(getattr(contract, "tradingClass", "") or ""),
                     contract_exchange=str(getattr(contract, "exchange", "") or ""), execution_exchange=str(getattr(execution, "exchange", "") or ""),
                     expiry=str(getattr(contract, "lastTradeDateOrContractMonth", "") or ""),
-                    pending_price_revision=getattr(execution, "pendingPriceRevision", None) if isinstance(getattr(execution, "pendingPriceRevision", None), bool) else None,
+                    pending_price_revision=getattr(execution, "pendingPriceRevision", None) if revision_supported and isinstance(getattr(execution, "pendingPriceRevision", None), bool) else None,
                     currency=str(getattr(contract, "currency", "") or ""), multiplier=str(getattr(contract, "multiplier", "") or ""),
                     side=str(getattr(execution, "side", "") or ""), quantity=str(quantity), price=str(price),
                     executed_at=str(timestamp) if timestamp is not None else None))
