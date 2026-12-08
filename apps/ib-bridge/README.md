@@ -281,3 +281,9 @@ results may be cached for the current session. An attempted rule cannot be
 requested again by the same client after a failure or reconnect because the
 broker callback identifies only the rule, not a request; create a new client.
 These observations do not validate or authorize an order.
+
+`POST /api/v1/trading/contracts/market-rules/resolve` and MCP
+`trading_contract_venue_market_rule` resolve an exact contract ID and explicit
+venue to the broker's corresponding rule. A reference price can select a band;
+it does not validate a price or authorize an order. Broker mappings may be
+missing, stale or ambiguous and shared combination IDs are excluded.

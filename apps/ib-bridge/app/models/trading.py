@@ -1,3 +1,4 @@
+from decimal import Decimal
 from datetime import datetime
 from typing import Literal
 
@@ -195,6 +196,47 @@ class MarketRuleResponse(BaseModel):
     from_cache: bool
     notice: str = ("Rules may change and may be cached for this session; this observation "
                    "does not validate or authorize an order.")
+
+
+class ContractVenueMarketRuleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    exchange: str = Field(min_length=1, max_length=64)
+    reference_price: Decimal | None = Field(default=None, allow_inf_nan=False,
+                                             gt=Decimal("-1e100"), lt=Decimal("1e100"))
+
+    @field_validator("reference_price", mode="before")
+    @classmethod
+    def reject_boolean_price(cls, value):
+        if isinstance(value, bool) or (isinstance(value, str) and len(value) > 128):
+            raise ValueError("Reference price must be a bounded finite number")
+        return value
+
+    @field_validator("exchange")
+    @classmethod
+    def validate_exchange(cls, value: str) -> str:
+        if not value.isascii() or not value.isprintable() or any(char.isspace() for char in value):
+            raise ValueError("Exchange must be an explicit printable ASCII venue without whitespace")
+        return value.upper()
+
+
+class ContractVenueMarketRuleResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    market_rule_id: int | None = None
+    status: Literal["available", "venue_unavailable", "rule_unavailable", "bands_unavailable"]
+    increments: list[PriceIncrementItem] = Field(default_factory=list)
+    reference_price: Decimal | None = None
+    band_selection: Literal["not_requested", "selected", "below_first_band", "unavailable"] = "not_requested"
+    selected_band: PriceIncrementItem | None = None
+    observed_at: datetime | None = None
+    from_cache: bool | None = None
+    authorizes_execution: Literal[False] = False
+    notice: str = ("Broker mapping and bands are informational, may be cached or change, and do not "
+                   "validate a price or authorize an order.")
 
 
 class MarketDepthVenue(BaseModel):
