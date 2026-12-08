@@ -149,3 +149,21 @@ async def test_cancel_rejects_foreign_account_before_touching_subscription():
                                       _session_generation=1, is_connected=lambda: True)
     with pytest.raises(TradingValidationError, match='managed broker account'):
         await service.cancel_pnl_subscription(CancelPnLSubscriptionRequest(account='DU999'))
+
+
+@pytest.mark.asyncio
+async def test_account_pnl_rejects_mutated_managed_accounts():
+    service = TradingService(Settings(env='test'))
+    accounts = ['DU1']
+    calls = 0
+    async def managed():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            accounts.append('DU2')
+        return accounts
+    async def observe(**kwargs): return None, None
+    service._client = SimpleNamespace(managed_accounts=managed, account_pnl=observe,
+                                      _session_generation=1, is_connected=lambda: True)
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await service.get_account_pnl()
