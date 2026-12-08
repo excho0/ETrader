@@ -33,7 +33,7 @@ from app.db import (
     dump_json,
     initialize_database,
 )
-from app.core.errors import PreSendQuoteRejected, TradingConnectionError, TradingValidationError
+from app.core.errors import PreSendAccountObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.models.health import PublicHealthResponse, ReadinessResponse
 from app.models.trading import (
     AccountRiskSnapshotResponse,
@@ -3249,6 +3249,16 @@ class TradingService:
         if self._settings.ib_read_only:
             blockers.append("Broker connection is configured read-only; side-effecting order submission is blocked")
 
+        from app.services.risk.account_observation_deadline import require_recent_account_observation
+        if account_risk.summary_source != "request_scoped":
+            blockers.append("Request-scoped account observation is required for submission")
+        else:
+            try:
+                require_recent_account_observation(account_risk.summary_observed_at,
+                                                   self._settings.risk_account_observation_max_age_seconds)
+            except PreSendAccountObservationRejected as exc:
+                blockers.append(exc.message)
+
         policy_decision = "blocked" if blockers else "allowed_with_approval" if approval_required else "allowed"
         severity = "error" if blockers else "warning" if warnings or approval_required else "ok"
         execution_quality = snapshot.quote_quality
@@ -3275,6 +3285,8 @@ class TradingService:
             account=account_risk.account,
             base_currency=account_risk.base_currency,
             exchange_rate_to_base=fx_rate,
+            account_summary_source=account_risk.summary_source,
+            account_summary_observed_at=account_risk.summary_observed_at,
             estimated_notional_base=estimated_notional_base,
             estimated_resulting_position_notional_base=estimated_resulting_position_notional_base,
             concentration_after_trade_percent=concentration_after_trade_percent,
@@ -3665,6 +3677,11 @@ class TradingService:
                 raise TradingValidationError("; ".join(guardrails.blockers) or "Order blocked by guardrails")
             if not guardrails.con_id or (_expected_con_id is not None and guardrails.con_id != _expected_con_id):
                 raise TradingValidationError("Risk-checked contract does not match the position contract")
+            from app.services.risk.account_observation_deadline import require_recent_account_observation
+            if guardrails.account_summary_source != "request_scoped":
+                raise TradingValidationError("Request-scoped account observation is required for submission")
+            require_recent_account_observation(guardrails.account_summary_observed_at,
+                                               self._settings.risk_account_observation_max_age_seconds)
             if guardrails.policy_decision == "allowed_with_approval":
                 mandate = await self._consume_matching_approval_mandate(request, guardrails)
                 if mandate is None:
@@ -3678,14 +3695,22 @@ class TradingService:
                 raise TradingValidationError("Missing broker correlation reference")
             try:
                 submission = await self._submit_normalized_order(request, binding, guardrails.con_id, reference,
-                    market_quote_times=(guardrails.bid_received_at, guardrails.ask_received_at) if request.order_type == "MKT" else None)
+                    market_quote_times=(guardrails.bid_received_at, guardrails.ask_received_at) if request.order_type == "MKT" else None,
+                    account_observed_at=guardrails.account_summary_observed_at)
             except PreSendQuoteRejected:
                 # This exception is emitted solely by the synchronous quote
                 # check before the single MKT placeOrder side effect.
                 if request.order_type != "MKT":
                     raise
                 execution_guard.assert_owned()
-                submission_journal.record_pre_send_quote_rejection(_journal_operation, _journal_request, account=binding[1])
+                submission_journal.record_pre_send_rejection(_journal_operation, _journal_request, account=binding[1],
+                                                             reason="quote_rejected_before_send")
+                raise
+            except PreSendAccountObservationRejected:
+                # Raised only before the first placeOrder invocation, including bracket orders.
+                execution_guard.assert_owned()
+                submission_journal.record_pre_send_rejection(_journal_operation, _journal_request, account=binding[1],
+                                                             reason="account_observation_rejected_before_send")
                 raise
             submission_journal.complete(_journal_operation, _journal_request, submission)
             await self._write_audit_event(
@@ -4338,7 +4363,8 @@ class TradingService:
         return observation
 
     async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int,
-                                       broker_reference: str, *, market_quote_times: tuple[datetime | None, datetime | None] | None = None) -> OrderSubmissionResponse:
+                                       broker_reference: str, *, market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+                                       account_observed_at: datetime | None = None) -> OrderSubmissionResponse:
         async with self._request_lock:
             with PaperAcknowledgements(self._client, binding) as ack:
                 if request.order_type == "BRACKET":
@@ -4357,6 +4383,7 @@ class TradingService:
                         expected_binding=binding,
                         expected_con_id=con_id,
                         broker_reference=broker_reference,
+                        account_observed_at=account_observed_at,
                     )
                     if len(trades) != 3:
                         raise TradingValidationError("Unexpected order leg count; broker reconciliation is required")
@@ -4381,6 +4408,7 @@ class TradingService:
                         expected_con_id=con_id,
                         broker_reference=broker_reference,
                         market_quote_times=market_quote_times,
+                        account_observed_at=account_observed_at,
                     )
                     order_id = str(trade.order.orderId)
                     status = str(trade.orderStatus.status)

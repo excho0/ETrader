@@ -83,11 +83,13 @@ def complete(operation: str, request: BaseModel, response: OrderSubmissionRespon
             raise TradingValidationError("Submission journal changed unexpectedly; broker reconciliation required")
 
 
-def record_pre_send_quote_rejection(operation: str, request: BaseModel, *, account: str) -> None:
-    """Called only for the single-order synchronous quote guard before placeOrder."""
+def record_pre_send_rejection(operation: str, request: BaseModel, *, account: str, reason: str) -> None:
+    """Called only after a synchronous guard proves no broker call was entered."""
+    if reason not in {"quote_rejected_before_send", "account_observation_rejected_before_send"}:
+        raise TradingValidationError("Invalid pre-send rejection reason")
     request_id, fingerprint = _identity(operation, request)
     with database.atomic("IMMEDIATE"):
-        count = (SubmissionIntent.update(state="not_sent", response_json='{"reason":"quote_rejected_before_send"}')
+        count = (SubmissionIntent.update(state="not_sent", response_json=json.dumps({"reason": reason}))
                  .where((SubmissionIntent.request_id == request_id) & (SubmissionIntent.fingerprint == fingerprint)
                         & (SubmissionIntent.operation == operation) & (SubmissionIntent.account == account)
                         & (SubmissionIntent.state == "pending")).execute())

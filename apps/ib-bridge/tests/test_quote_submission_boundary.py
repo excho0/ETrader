@@ -51,7 +51,7 @@ async def test_market_quote_expiring_during_qualification_prevents_broker_side_e
         await broker.place_order(instrument_type=kind, symbol='AAPL', action='BUY', quantity=1, exchange='SMART',
                                  currency='USD', primary_exchange=None, order_type='MKT', limit_price=None,
                                  stop_price=None, time_in_force='DAY', expected_binding=(1, 'DU123'),
-                                 expected_con_id=10, broker_reference='test-ref', market_quote_times=(now, now))
+                                 expected_con_id=10, broker_reference='test-ref', market_quote_times=(now, now), account_observed_at=now)
     assert broker._ib.sent == []
 
 
@@ -86,3 +86,70 @@ def test_exception_from_entered_broker_call_is_not_treated_as_provably_unsent():
     with pytest.raises(TradingValidationError, match='outcome is uncertain') as exc:
         broker._place_bound_paper_order(Contract(conId=10), Order(orderType='MKT'), (1, 'DU123'), market_quote_times=(now, now))
     assert not isinstance(exc.value, PreSendQuoteRejected)
+
+
+@pytest.mark.parametrize(('kind', 'adapter'), [(InstrumentType.STOCK, StockProductAdapter),
+                                               (InstrumentType.FOREX, ForexProductAdapter)])
+@pytest.mark.parametrize('bracket', [False, True])
+async def test_account_observation_expiring_during_qualification_blocks_first_leg(monkeypatch, kind, adapter, bracket):
+    from ib_async import Order
+    broker = client()
+    broker._settings.risk_account_observation_max_age_seconds = 0.05
+    broker._ib.bracketOrder = lambda **kwargs: [Order(orderType='LMT'), Order(orderType='LMT'), Order(orderType='STP')]
+    async def qualification(*_):
+        await asyncio.sleep(0.07)
+        return Contract(conId=10, secType='STK')
+    monkeypatch.setattr(adapter, 'qualify_contract', qualification)
+    common = dict(instrument_type=kind, symbol='AAPL', action='BUY', quantity=1, exchange='SMART',
+                  currency='USD', primary_exchange=None, time_in_force='DAY', expected_binding=(1, 'DU123'),
+                  expected_con_id=10, broker_reference='test-ref', account_observed_at=datetime.now(UTC))
+    with pytest.raises(TradingValidationError, match='Account observation is stale'):
+        if bracket:
+            await broker.place_bracket_order(**common, entry_limit_price=1, take_profit_price=2, stop_loss_price=0.5)
+        else:
+            await broker.place_order(**common, order_type='LMT', limit_price=1, stop_price=None)
+    assert broker._ib.sent == []
+
+
+@pytest.mark.parametrize('stamp', [None, datetime(2020, 1, 1), datetime(2000, 1, 1, tzinfo=UTC),
+                                   datetime(2999, 1, 1, tzinfo=UTC)])
+def test_missing_naive_old_or_future_account_receipt_time_rejects_before_side_effect(stamp):
+    from ib_async import Order
+    broker = client()
+    with pytest.raises(TradingValidationError):
+        broker._place_bound_paper_order(Contract(conId=10), Order(orderType='LMT'), (1, 'DU123'),
+                                        account_observed_at=stamp, require_account_observation=True)
+    assert broker._ib.sent == []
+
+
+def test_account_deadline_exception_raised_by_entered_broker_call_is_uncertain():
+    from ib_async import Order
+    from app.core.errors import PreSendAccountObservationRejected
+    broker = client()
+    def fail(*_):
+        raise PreSendAccountObservationRejected('unexpected exception after entering broker call')
+    broker._ib.placeOrder = fail
+    with pytest.raises(TradingValidationError, match='outcome is uncertain') as error:
+        broker._place_bound_paper_order(Contract(conId=10), Order(orderType='LMT'), (1, 'DU123'),
+                                        account_observed_at=datetime.now(UTC), require_account_observation=True)
+    assert not isinstance(error.value, PreSendAccountObservationRejected)
+
+
+def test_account_deadline_is_rechecked_after_guard_persistence(monkeypatch):
+    from ib_async import Order
+    from app.services import execution_guard
+    from app.services.risk import account_observation_deadline
+    broker = client()
+    checked = []
+    def check(*_):
+        checked.append(True)
+        if len(checked) == 2:
+            from app.core.errors import PreSendAccountObservationRejected
+            raise PreSendAccountObservationRejected('expired while persisting guard')
+    monkeypatch.setattr(account_observation_deadline, 'require_recent_account_observation', check)
+    marked = []
+    monkeypatch.setattr(execution_guard, 'mark_effect_possible', lambda: marked.append(True))
+    with pytest.raises(TradingValidationError, match='expired while persisting guard'):
+        broker._place_bound_paper_order(Contract(conId=10), Order(orderType='LMT'), (1, 'DU123'),
+                                        account_observed_at=datetime.now(UTC), require_account_observation=True)
+    assert len(checked) == 2 and marked == [True] and broker._ib.sent == []

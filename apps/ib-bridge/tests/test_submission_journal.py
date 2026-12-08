@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -81,7 +82,7 @@ async def test_exception_after_broker_attempt_blocks_retry_and_other_ids(journal
     service = TradingService(Settings(env="test", ib_target_mode="paper", allow_paper_orders=True, ib_read_only=False))
     service._runtime = TradingRuntime()
     async def binding(): return (1, "DU123")
-    async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision="allowed", con_id=1)
+    async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision="allowed", con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
     async def submit(*args, **kwargs): raise ConnectionError("broker response lost")
     service._capture_paper_order_binding = binding
     service.get_execution_guardrails = guardrails
@@ -98,7 +99,7 @@ async def test_failed_intent_persistence_prevents_broker_submission(journal_db, 
     service._runtime = TradingRuntime()
     sent = []
     async def binding(): return (1, "DU123")
-    async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision="allowed", con_id=1)
+    async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision="allowed", con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
     async def submit(*args, **kwargs): sent.append(True)
     def fail(*args, **kwargs): raise OSError("database unavailable")
     service._capture_paper_order_binding = binding
@@ -115,7 +116,7 @@ async def test_cancelled_task_after_attempt_remains_unresolved(journal_db):
     service._runtime = TradingRuntime()
     entered = asyncio.Event()
     async def binding(): return (1, "DU123")
-    async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision="allowed", con_id=1)
+    async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision="allowed", con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
     async def submit(*args, **kwargs):
         entered.set()
         await asyncio.Event().wait()
@@ -214,7 +215,7 @@ async def test_missing_broker_ack_keeps_durable_intent_unresolved(journal_db):
                                       ib_read_only=False, ib_request_timeout_seconds=0.02))
     service._runtime = TradingRuntime()
     async def binding(): return (1, 'DU123')
-    async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision='allowed', con_id=1)
+    async def guardrails(_, *, expected_account): return SimpleNamespace(policy_decision='allowed', con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
     async def place(**kwargs):
         return SimpleNamespace(order=SimpleNamespace(orderId=1, account='DU123', orderRef=kwargs['broker_reference'] + '-0'),
                                contract=SimpleNamespace(conId=1), orderStatus=SimpleNamespace(status='PendingSubmit'))
@@ -231,7 +232,7 @@ async def test_missing_broker_ack_keeps_durable_intent_unresolved(journal_db):
 
 def test_pre_send_rejection_is_terminal_but_request_id_cannot_be_reused(journal_db):
     journal.begin('order', request(), account='DU123')
-    journal.record_pre_send_quote_rejection('order', request(), account='DU123')
+    journal.record_pre_send_rejection('order', request(), account='DU123', reason='quote_rejected_before_send')
     assert journal.unresolved().intents == []
     database.close()
     initialize_database(journal_db)
@@ -244,7 +245,7 @@ def test_pre_send_rejection_is_terminal_but_request_id_cannot_be_reused(journal_
 def test_pre_send_rejection_does_not_resolve_mismatched_intent(journal_db, account, changed):
     journal.begin('order', request(), account='DU123')
     with pytest.raises(TradingValidationError, match='journal changed'):
-        journal.record_pre_send_quote_rejection('order', request(quantity=2) if changed else request(), account=account)
+        journal.record_pre_send_rejection('order', request(quantity=2) if changed else request(), account=account, reason='quote_rejected_before_send')
     with pytest.raises(TradingValidationError, match='unresolved'):
         journal.begin('order', request('new-id'), account='DU123')
 
@@ -264,7 +265,7 @@ async def test_known_pre_send_rejection_does_not_block_other_request_ids(journal
     service._runtime = TradingRuntime()
     async def binding(): return (1, 'DU123')
     async def guardrails(_, *, expected_account):
-        return SimpleNamespace(policy_decision='allowed', con_id=1, bid_received_at=None, ask_received_at=None)
+        return SimpleNamespace(policy_decision='allowed', con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC), bid_received_at=None, ask_received_at=None)
     async def submit(*args, **kwargs): raise PreSendQuoteRejected('expired before submission')
     service._capture_paper_order_binding = binding
     service.get_execution_guardrails = guardrails
@@ -282,13 +283,13 @@ async def test_failure_to_persist_pre_send_result_keeps_intent_blocking(journal_
     service._runtime = TradingRuntime()
     async def binding(): return (1, 'DU123')
     async def guardrails(_, *, expected_account):
-        return SimpleNamespace(policy_decision='allowed', con_id=1, bid_received_at=None, ask_received_at=None)
+        return SimpleNamespace(policy_decision='allowed', con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC), bid_received_at=None, ask_received_at=None)
     async def submit(*args, **kwargs): raise PreSendQuoteRejected('expired')
     def fail(*args, **kwargs): raise OSError('storage failed')
     service._capture_paper_order_binding = binding
     service.get_execution_guardrails = guardrails
     service._submit_normalized_order = submit
-    monkeypatch.setattr(journal, 'record_pre_send_quote_rejection', fail)
+    monkeypatch.setattr(journal, 'record_pre_send_rejection', fail)
     req = OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT', client_request_id='mkt-1')
     with pytest.raises(OSError, match='storage failed'):
         await service.submit_order(req)
@@ -319,7 +320,7 @@ async def test_expired_quote_is_recorded_unsent_on_real_single_order_path(journa
     monkeypatch.setattr(StockProductAdapter, 'qualify_contract', qualification)
     async def guardrails(_, *, expected_account):
         old = datetime.now(UTC) - timedelta(seconds=2)
-        return SimpleNamespace(policy_decision='allowed', con_id=10, bid_received_at=old, ask_received_at=old)
+        return SimpleNamespace(policy_decision='allowed', con_id=10, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC), bid_received_at=old, ask_received_at=old)
     service.get_execution_guardrails = guardrails
     req = OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='MKT', client_request_id='mkt-real-path')
     with pytest.raises(PreSendQuoteRejected):
@@ -366,3 +367,147 @@ async def test_unresolved_observation_rejects_account_change_without_reconnect(j
     with pytest.raises(TradingValidationError, match="managed accounts changed"):
         await service.observe_unresolved_submission("req-1")
     assert len(journal.unresolved().intents) == 1
+
+
+@pytest.mark.parametrize('bracket', [False, True])
+async def test_expired_account_observation_at_first_broker_call_records_not_sent(journal_db, monkeypatch, bracket):
+    from eventkit import Event
+    from ib_async import Contract, Order
+    from app.core.errors import PreSendAccountObservationRejected
+    from app.services.ib_client import IBGatewayClient
+    from app.services.products.stocks import StockProductAdapter
+
+    settings = Settings(env='test', ib_target_mode='paper', ib_paper_account='DU123',
+                        allow_paper_orders=True, ib_read_only=False, risk_account_observation_max_age_seconds=0.05)
+    service = TradingService(settings)
+    service._runtime = TradingRuntime()
+    client = IBGatewayClient(settings)
+    sent = []
+    client._ib = SimpleNamespace(isConnected=lambda: True, managedAccounts=lambda: ['DU123'],
+        orderStatusEvent=Event(), placeOrder=lambda *args: sent.append(args),
+        bracketOrder=lambda **kwargs: [Order(orderType='LMT'), Order(orderType='LMT'), Order(orderType='STP')])
+    client._connected_mode = 'paper'
+    client._session_generation = 1
+    service._client = client
+    async def qualification(*_):
+        await asyncio.sleep(0.07)
+        return Contract(conId=10, secType='STK')
+    monkeypatch.setattr(StockProductAdapter, 'qualify_contract', qualification)
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision='allowed', con_id=10, account_summary_source='request_scoped',
+                               account_summary_observed_at=datetime.now(UTC))
+    service.get_execution_guardrails = guardrails
+    req = OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, client_request_id='late-account',
+                              order_type='BRACKET' if bracket else 'LMT', limit_price=None if bracket else 10,
+                              entry_limit_price=10 if bracket else None, take_profit_price=12 if bracket else None,
+                              stop_price=8 if bracket else None)
+    with pytest.raises(PreSendAccountObservationRejected):
+        await service.submit_order(req)
+    assert sent == [] and journal.unresolved().intents == []
+    from app.db import SubmissionIntent
+    row = SubmissionIntent.get_by_id('late-account')
+    assert row.state == 'not_sent' and 'account_observation_rejected_before_send' in row.response_json
+    with pytest.raises(TradingValidationError, match='rejected before submission'):
+        journal.replay('order', req, account='DU123')
+
+
+async def test_second_bracket_broker_exception_does_not_mark_intent_unsent(journal_db, monkeypatch):
+    from eventkit import Event
+    from ib_async import Contract, Order
+    from app.core.errors import PreSendAccountObservationRejected
+    from app.services import execution_guard
+    from app.services.ib_client import IBGatewayClient
+    from app.services.products.stocks import StockProductAdapter
+
+    settings = Settings(env='test', ib_target_mode='paper', ib_paper_account='DU123',
+                        allow_paper_orders=True, ib_read_only=False)
+    service = TradingService(settings)
+    service._runtime = TradingRuntime()
+    client = IBGatewayClient(settings)
+    calls = []
+    def place(contract, order):
+        calls.append(order)
+        if len(calls) == 2:
+            raise PreSendAccountObservationRejected('unexpected broker failure')
+        return SimpleNamespace(contract=contract, order=order)
+    client._ib = SimpleNamespace(isConnected=lambda: True, managedAccounts=lambda: ['DU123'],
+        orderStatusEvent=Event(), placeOrder=place,
+        bracketOrder=lambda **kwargs: [Order(orderType='LMT'), Order(orderType='LMT'), Order(orderType='STP')])
+    client._connected_mode = 'paper'
+    client._session_generation = 1
+    service._client = client
+    async def qualification(*_): return Contract(conId=10, secType='STK')
+    monkeypatch.setattr(StockProductAdapter, 'qualify_contract', qualification)
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision='allowed', con_id=10, account_summary_source='request_scoped',
+                               account_summary_observed_at=datetime.now(UTC))
+    service.get_execution_guardrails = guardrails
+    req = OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, client_request_id='partial-bracket',
+                              order_type='BRACKET', entry_limit_price=10, take_profit_price=12, stop_price=8)
+    with pytest.raises(TradingValidationError, match='outcome is uncertain'):
+        await service.submit_order(req)
+    assert len(calls) == 2 and journal.unresolved().intents[0].request_id == 'partial-bracket'
+    assert execution_guard.status()['phase'] == 'effect_possible'
+
+
+@pytest.mark.parametrize(('source', 'timestamp'), [
+    ('unavailable', datetime.now(UTC)), ('request_scoped', None),
+    ('request_scoped', datetime(2000, 1, 1, tzinfo=UTC)),
+    ('request_scoped', datetime(2999, 1, 1, tzinfo=UTC)),
+])
+async def test_invalid_account_receipt_never_creates_intent_or_sends(journal_db, source, timestamp):
+    service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    service._runtime = TradingRuntime()
+    sent = []
+    async def binding(): return (1, 'DU123')
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision='allowed', con_id=1, account_summary_source=source,
+                               account_summary_observed_at=timestamp)
+    async def submit(*args, **kwargs): sent.append(True)
+    service._capture_paper_order_binding = binding
+    service.get_execution_guardrails = guardrails
+    service._submit_normalized_order = submit
+    with pytest.raises(TradingValidationError):
+        await service.submit_order(request())
+    from app.db import SubmissionIntent
+    assert sent == [] and SubmissionIntent.select().count() == 0
+
+
+async def test_expiry_after_guard_write_keeps_guard_even_when_no_order_sent(journal_db, monkeypatch):
+    from eventkit import Event
+    from ib_async import Contract
+    from app.core.errors import PreSendAccountObservationRejected
+    from app.services import execution_guard
+    from app.services.ib_client import IBGatewayClient
+    from app.services.products.stocks import StockProductAdapter
+    from app.services.risk import account_observation_deadline
+
+    settings = Settings(env='test', ib_target_mode='paper', ib_paper_account='DU123',
+                        allow_paper_orders=True, ib_read_only=False)
+    service = TradingService(settings)
+    service._runtime = TradingRuntime()
+    client = IBGatewayClient(settings)
+    sent = []
+    client._ib = SimpleNamespace(isConnected=lambda: True, managedAccounts=lambda: ['DU123'],
+                                  orderStatusEvent=Event(), placeOrder=lambda *args: sent.append(args))
+    client._connected_mode = 'paper'
+    client._session_generation = 1
+    service._client = client
+    async def qualification(*_): return Contract(conId=10, secType='STK')
+    monkeypatch.setattr(StockProductAdapter, 'qualify_contract', qualification)
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision='allowed', con_id=10, account_summary_source='request_scoped',
+                               account_summary_observed_at=datetime.now(UTC))
+    service.get_execution_guardrails = guardrails
+    original = account_observation_deadline.require_recent_account_observation
+    count = []
+    def expire_after_guard(*args):
+        count.append(True)
+        if len(count) == 3:
+            raise PreSendAccountObservationRejected('expired after guard write')
+        original(*args)
+    monkeypatch.setattr(account_observation_deadline, 'require_recent_account_observation', expire_after_guard)
+    with pytest.raises(PreSendAccountObservationRejected, match='after guard write'):
+        await service.submit_order(request())
+    assert sent == [] and journal.unresolved().intents == []
+    assert execution_guard.status()['phase'] == 'effect_possible'

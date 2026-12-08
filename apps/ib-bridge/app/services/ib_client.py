@@ -7,7 +7,7 @@ from typing import Literal, TypedDict
 from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
 
 from app.core.config import Settings
-from app.core.errors import PreSendQuoteRejected, TradingConnectionError, TradingValidationError
+from app.core.errors import PreSendAccountObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import ComboHistoryRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest, PaperMarginPreviewRequest
 from app.services.products.quote_values import generic_quote_values
@@ -292,7 +292,9 @@ class IBGatewayClient:
 
     def _place_bound_paper_order(self, contract: Contract, order: Order, binding: tuple[int, str],
                                  order_reference: str | None = None, *,
-                                 market_quote_times: tuple[datetime | None, datetime | None] | None = None) -> Trade:
+                                 market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+                                 account_observed_at: datetime | None = None,
+                                 require_account_observation: bool = False) -> Trade:
         if getattr(order, "ocaGroup", ""):
             from app.services.oca_safety import require_verified_oca_controls
             require_verified_oca_controls()
@@ -300,6 +302,9 @@ class IBGatewayClient:
             raise TradingValidationError("Broker session changed during order preparation")
         if order.account and order.account != binding[1]:
             raise TradingValidationError("Order account does not match the verified broker session")
+        if require_account_observation:
+            from app.services.risk.account_observation_deadline import require_recent_account_observation
+            require_recent_account_observation(account_observed_at, self._settings.risk_account_observation_max_age_seconds)
         if order.orderType == "MKT":
             if market_quote_times is None or len(market_quote_times) != 2:
                 raise PreSendQuoteRejected("Market order is missing quote receipt times at submission")
@@ -315,9 +320,12 @@ class IBGatewayClient:
             order.orderRef = order_reference
         execution_guard.assert_owned()
         execution_guard.mark_effect_possible()
+        # Persisting the guard can block on SQLite. Recheck after it, before entering placeOrder.
+        if require_account_observation:
+            require_recent_account_observation(account_observed_at, self._settings.risk_account_observation_max_age_seconds)
         try:
             return self._ib.placeOrder(contract, order)
-        except PreSendQuoteRejected as exc:
+        except (PreSendQuoteRejected, PreSendAccountObservationRejected) as exc:
             # Once placeOrder is entered, even an unexpectedly typed exception
             # cannot prove that the broker did not receive the order.
             raise TradingValidationError("Broker submission outcome is uncertain") from exc
@@ -1000,6 +1008,7 @@ class IBGatewayClient:
         expected_con_id: int,
         broker_reference: str,
         market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+        account_observed_at: datetime | None = None,
     ) -> Trade:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -1022,6 +1031,7 @@ class IBGatewayClient:
             expected_con_id=expected_con_id,
             broker_reference=broker_reference,
             market_quote_times=market_quote_times,
+            account_observed_at=account_observed_at,
         )
 
     async def place_bracket_order(
@@ -1041,6 +1051,7 @@ class IBGatewayClient:
         expected_binding: tuple[int, str],
         expected_con_id: int,
         broker_reference: str,
+        account_observed_at: datetime | None = None,
     ) -> list[Trade]:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -1062,6 +1073,7 @@ class IBGatewayClient:
             binding=binding,
             expected_con_id=expected_con_id,
             broker_reference=broker_reference,
+            account_observed_at=account_observed_at,
         )
 
     async def place_position_exit_oca(

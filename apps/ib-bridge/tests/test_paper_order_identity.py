@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -91,7 +92,7 @@ async def test_reconnect_during_contract_qualification_is_blocked(monkeypatch):
     with pytest.raises(TradingValidationError):
         await client.place_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
                                  exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
-                                 limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
+                                 limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest", account_observed_at=datetime.now(UTC))
     assert client._ib.sent == []
 
 
@@ -104,7 +105,7 @@ async def test_changed_contract_during_qualification_is_blocked(monkeypatch):
         await client.place_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
                                  exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
                                  limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"),
-                                 expected_con_id=1, broker_reference="ETtest")
+                                 expected_con_id=1, broker_reference="ETtest", account_observed_at=datetime.now(UTC))
     assert client._ib.sent == []
 
 
@@ -117,7 +118,7 @@ async def test_order_bound_to_exact_account(monkeypatch, instrument, adapter):
     monkeypatch.setattr(adapter, "qualify_contract", qualification)
     await client.place_order(instrument_type=instrument, symbol="AAPL", action="BUY", quantity=1,
                              exchange="SMART", currency="USD", primary_exchange=None, order_type="LMT",
-                             limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
+                             limit_price=1, stop_price=None, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest", account_observed_at=datetime.now(UTC))
     assert len(client._ib.sent) == 1 and client._ib.sent[0][1].account == "DU123"
     assert client._ib.sent[0][1].orderRef == "ETtest-0"
 
@@ -139,7 +140,7 @@ async def test_bracket_binds_every_leg_and_oca_is_blocked(monkeypatch):
     monkeypatch.setattr(StockProductAdapter, "qualify_contract", qualification)
     await client.place_bracket_order(instrument_type=InstrumentType.STOCK, symbol="AAPL", action="BUY", quantity=1,
         exchange="SMART", currency="USD", primary_exchange=None, entry_limit_price=1, take_profit_price=2,
-        stop_loss_price=0.5, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest")
+        stop_loss_price=0.5, time_in_force="DAY", expected_binding=(1, "DU123"), expected_con_id=1, broker_reference="ETtest", account_observed_at=datetime.now(UTC))
     with pytest.raises(TradingValidationError, match="OCA submission is blocked"):
         await client.place_position_exit_oca(instrument_type=InstrumentType.STOCK, symbol="AAPL", quantity=1,
             exchange="SMART", currency="USD", primary_exchange=None, take_profit_price=2, stop_loss_price=0.5,
@@ -166,7 +167,7 @@ async def test_reconnect_during_risk_check_blocks_ordinary_order():
     async def guardrails(_, *, expected_account):
         assert expected_account == "DU123"
         client._session_generation += 1
-        return SimpleNamespace(policy_decision="allowed", con_id=1)
+        return SimpleNamespace(policy_decision="allowed", con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
     service.get_execution_guardrails = guardrails
     with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
         await service.submit_order(OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1,
@@ -196,7 +197,7 @@ async def test_reconnect_during_reduce_normalization_blocks_order():
         client._session_generation += 1
         return OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, position_intent="reduce", order_type="LMT", limit_price=1), 1
     async def guardrails(_, *, expected_account):
-        return SimpleNamespace(policy_decision="allowed", con_id=1)
+        return SimpleNamespace(policy_decision="allowed", con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
     service._normalize_reduce_position_request = normalize
     service.get_execution_guardrails = guardrails
     with pytest.raises(TradingValidationError, match="changed since the risk evaluation"):
@@ -211,7 +212,7 @@ async def test_reduce_rejects_changed_contract_between_position_and_risk():
     async def normalize(_):
         return OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=1, position_intent="reduce", order_type="LMT", limit_price=1), 1
     async def guardrails(_, *, expected_account):
-        return SimpleNamespace(policy_decision="allowed", con_id=2)
+        return SimpleNamespace(policy_decision="allowed", con_id=2, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
     service._normalize_reduce_position_request = normalize
     service.get_execution_guardrails = guardrails
     with pytest.raises(TradingValidationError, match="does not match the position contract"):
@@ -229,7 +230,7 @@ async def test_reconnect_during_close_normalization_blocks_order():
         client._session_generation += 1
         return SimpleNamespace(has_two_sided_market=True, bid=1, ask=2, con_id=1)
     async def guardrails(_, *, expected_account):
-        return SimpleNamespace(policy_decision="allowed", con_id=1)
+        return SimpleNamespace(policy_decision="allowed", con_id=1, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
     service.get_symbol_exposure = exposure
     service.get_instrument_snapshot = snapshot
     service.get_execution_guardrails = guardrails
@@ -279,5 +280,5 @@ async def test_bracket_with_oca_label_is_blocked_before_any_leg(monkeypatch, ada
         await client.place_bracket_order(instrument_type=instrument, symbol='AAPL', action='BUY', quantity=1,
             exchange='SMART', currency='USD', primary_exchange=None, entry_limit_price=1, take_profit_price=2,
             stop_loss_price=.5, time_in_force='DAY', expected_binding=(1, 'DU123'), expected_con_id=1,
-            broker_reference='ETtest')
+            broker_reference='ETtest', account_observed_at=datetime.now(UTC))
     assert client._ib.sent == []

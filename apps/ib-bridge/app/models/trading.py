@@ -1047,6 +1047,8 @@ class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
     account: str | None = None
     base_currency: str | None = None
     exchange_rate_to_base: float | None = None
+    account_summary_source: Literal["request_scoped", "unavailable"] = "unavailable"
+    account_summary_observed_at: datetime | None = None
     estimated_notional_base: float | None = None
     estimated_resulting_position_notional_base: float | None = None
     concentration_after_trade_percent: float | None = None

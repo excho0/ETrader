@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import asyncio
 import os
 import select
@@ -106,7 +107,7 @@ async def test_independent_service_runtimes_cannot_check_risk_concurrently(db):
         if request.client_request_id == 'first':
             entered.set()
             await release.wait()
-        return SimpleNamespace(policy_decision='allowed', con_id=123)
+        return SimpleNamespace(policy_decision='allowed', con_id=123, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
     async def submit(request, *_args, **_kwargs):
         return OrderSubmissionResponse(order_id='1', status='Submitted', symbol='ABC', action='BUY', quantity=1,
                                        order_type='LMT', time_in_force='DAY')

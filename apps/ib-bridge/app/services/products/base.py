@@ -53,6 +53,7 @@ class ProductAdapter(Protocol):
         expected_con_id: int,
         broker_reference: str,
         market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+        account_observed_at: datetime | None = None,
     ) -> Trade: ...
 
     async def place_bracket_order(
@@ -69,6 +70,7 @@ class ProductAdapter(Protocol):
         binding: tuple[int, str],
         expected_con_id: int,
         broker_reference: str,
+        account_observed_at: datetime | None = None,
     ) -> list[Trade]: ...
 
     async def place_position_exit_oca(
