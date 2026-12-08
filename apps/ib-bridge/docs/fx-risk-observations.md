@@ -21,3 +21,5 @@ uv run --locked python -m scripts.paper_account_multi_probe
 ```
 
 Add `--all-account-values` to request broader account updates. The result reports bounded counts of callbacks by account scope, model scope, and a small set of currency-related tags. `ready_marker_seen=false` means no readiness marker was observed; it does not mean the account is ready. The probe cancels its subscription and disconnects. It intentionally does not infer that currency coverage is complete, that a value was recently calculated, or that an account is safe to trade. IBKR describes account-update subscriptions and their callbacks in its [API documentation](https://interactivebrokers.github.io/tws-api/account_updates.html).
+
+To exercise the request-isolating observer instead of the raw callback probe, add `--isolated-observer`. It retains duplicate rows internally and rejects mismatched account/model callbacks, reported non-ready status, or changes to the broker session. Its output still contains counts only. A successful result does not remove the cross-currency risk block; callback completion is not evidence that all balances or broker-side valuations are current.

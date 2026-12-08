@@ -114,14 +114,46 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
                         ib.wrapper.accountUpdateMulti = original_callback
 
 
+async def inspect_paper_account_multi_observer(settings: Settings, *, explicit_client_id: str | None,
+                                               ledger_only: bool, client_factory=IBGatewayClient) -> dict[str, object]:
+    """Exercise the isolated observer while emitting only aggregate metadata."""
+    _validate_settings(settings, explicit_client_id)
+    if type(ledger_only) is not bool:
+        raise TradingValidationError('An explicit account-update mode is required')
+    client = client_factory(settings)
+    try:
+        await client.connect()
+        accounts = list(await client.managed_accounts())
+        if (client.connected_mode != 'paper' or len(accounts) != 1 or not isinstance(accounts[0], str)
+                or not accounts[0].startswith('DU') or accounts[0] != accounts[0].strip()
+                or (settings.ib_paper_account and settings.ib_paper_account != accounts[0])):
+            raise TradingValidationError('A sole matching Paper account is required')
+        observation = await client.observe_account_multi(account=accounts[0], ledger_only=ledger_only)
+        counts = {tag: 0 for tag in TAGS}
+        for row in observation.rows:
+            if row.tag in counts and row.currency not in ('', 'BASE'):
+                counts[row.tag] += 1
+        return {'status': 'observed', 'source': 'isolated_observer', 'ledger_only': ledger_only,
+                'row_count': len(observation.rows), 'selected_per_currency_tag_counts': counts,
+                'ready_marker_seen': observation.ready_marker_seen,
+                'coverage_verified': observation.completeness_verified,
+                'value_freshness_verified': observation.broker_value_freshness_verified,
+                'authorizes_execution': observation.authorizes_execution,
+                'notice': 'Callback counts do not prove completeness, valuation freshness, or trading readiness.'}
+    finally:
+        await client.disconnect()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Redacted read-only Paper account update probe')
     parser.add_argument('--all-account-values', action='store_true', help='request broader account values')
+    parser.add_argument('--isolated-observer', action='store_true', help='exercise the isolated request observer')
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)
     try:
-        result = asyncio.run(inspect_paper_account_multi(Settings(), explicit_client_id=os.environ.get('IB_CLIENT_ID'),
-                                                         ledger_only=not args.all_account_values))
+        probe = inspect_paper_account_multi_observer if args.isolated_observer else inspect_paper_account_multi
+        result = asyncio.run(probe(Settings(), explicit_client_id=os.environ.get('IB_CLIENT_ID'),
+                                   ledger_only=not args.all_account_values))
     except Exception as exc:
         print(json.dumps({'status': 'unavailable', 'error_type': type(exc).__name__,
                           'notice': 'Check Paper connection and account access without sharing credentials.'}))
