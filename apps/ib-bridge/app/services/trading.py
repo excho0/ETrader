@@ -310,9 +310,17 @@ class TradingService:
             if not self._client.is_connected():
                 raise TradingValidationError("Broker session unavailable for contract observation")
             generation = self._client._session_generation
-            yield
+            yield generation
             if not self._client.is_connected() or self._client._session_generation != generation:
                 raise TradingValidationError("Broker session changed during contract observation")
+
+    async def _verify_managed_session(self, generation: int, accounts: list[str], message: str) -> None:
+        if not self._client.is_connected() or self._client._session_generation != generation:
+            raise TradingValidationError(message)
+        accounts_after = list(await self._client.managed_accounts())
+        if (not self._client.is_connected() or self._client._session_generation != generation
+                or accounts_after != accounts):
+            raise TradingValidationError(message)
 
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
         async with self._contract_observation():
@@ -422,13 +430,14 @@ class TradingService:
 
     async def broker_margin_preview(self, query: BrokerMarginPreviewRequest) -> BrokerMarginPreviewResponse:
         try:
-            async with self._contract_observation():
-                accounts = await self._client.managed_accounts()
+            async with self._contract_observation() as generation:
+                accounts = list(await self._client.managed_accounts())
+                if not self._client.is_connected() or self._client._session_generation != generation:
+                    raise TradingValidationError("Broker session changed before margin preview")
                 if query.account not in accounts:
                     raise TradingValidationError("Requested account is not managed by the broker session")
                 contract, state = await self._client.broker_margin_preview(query)
-                if await self._client.managed_accounts() != accounts:
-                    raise TradingValidationError("Broker account list changed during margin preview")
+                await self._verify_managed_session(generation, accounts, "Broker session changed or account list changed during margin preview")
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
         if state is None:
@@ -636,7 +645,7 @@ class TradingService:
 
     async def get_generic_portfolio(self, requested_account: str | None = None) -> GenericPortfolioResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if requested_account:
                 if requested_account not in accounts:
                     raise TradingValidationError("Requested account is not available in the broker session")
@@ -645,8 +654,10 @@ class TradingService:
                 account = accounts[0]
             else:
                 raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
             portfolio = [item for item in await self._client.broker_portfolio() if item.account == account]
             positions = [item for item in await self._client.positions() if item.account == account and item.position]
+            await self._verify_managed_session(generation, accounts, "Broker session changed during portfolio observation")
         warnings: list[str] = []
         items = []
         for item in portfolio:
@@ -682,7 +693,7 @@ class TradingService:
 
     async def get_generic_open_orders(self, requested_account: str | None = None) -> GenericOpenOrdersResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if requested_account:
                 if requested_account not in accounts:
                     raise TradingValidationError("Requested account is not available in the broker session")
@@ -691,7 +702,9 @@ class TradingService:
                 account = accounts[0]
             else:
                 raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
             trades = await self._client.open_trades()
+            await self._verify_managed_session(generation, accounts, "Broker session changed during open-order observation")
         warnings: list[str] = []
         orders = []
         for trade in trades:
@@ -838,7 +851,7 @@ class TradingService:
 
         if connected:
             try:
-                accounts = await self._client.managed_accounts()
+                accounts = list(await self._client.managed_accounts())
             except Exception as exc:
                 self._logger.warning("Readiness check connected but managed_accounts failed: %s", exc)
 
@@ -985,15 +998,13 @@ class TradingService:
 
     async def get_account_pnl(self, *, account: str | None = None, model_code: str = "") -> AccountPnLResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             resolved_account = account or (accounts[0] if len(accounts) == 1 else None)
             if not resolved_account or resolved_account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
             generation = self._client._session_generation
             pnl, observed_at = await self._client.account_pnl(account=resolved_account, model_code=model_code)
-            if (not self._client.is_connected() or self._client._session_generation != generation
-                    or await self._client.managed_accounts() != accounts):
-                raise TradingValidationError("Broker session changed during P&L observation")
+            await self._verify_managed_session(generation, accounts, "Broker session changed during P&L observation")
             if (pnl is None) != (observed_at is None):
                 raise TradingValidationError("Broker P&L observation is incomplete")
             if pnl is not None and (pnl.account != resolved_account or pnl.modelCode != model_code):
@@ -1017,7 +1028,7 @@ class TradingService:
         model_code: str = "",
     ) -> SymbolPnLResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             resolved_account = account or (accounts[0] if len(accounts) == 1 else None)
             if not resolved_account or resolved_account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
@@ -1025,14 +1036,13 @@ class TradingService:
             contract = await self._client.qualify_contract(spec)
             if not contract.conId or contract.conId <= 0:
                 raise TradingValidationError("P&L requires a qualified broker contract ID")
+            await self._verify_managed_session(generation, accounts, "Broker session changed before P&L observation")
             pnl, observed_at = await self._client.symbol_pnl_single(
                 account=resolved_account,
                 model_code=model_code,
                 con_id=int(contract.conId),
             )
-            if (not self._client.is_connected() or self._client._session_generation != generation
-                    or await self._client.managed_accounts() != accounts):
-                raise TradingValidationError("Broker session changed during P&L observation")
+            await self._verify_managed_session(generation, accounts, "Broker session changed during P&L observation")
             if (pnl is None) != (observed_at is None):
                 raise TradingValidationError("Broker P&L observation is incomplete")
             if pnl is not None and (pnl.account != resolved_account or pnl.modelCode != model_code
@@ -1059,7 +1069,7 @@ class TradingService:
 
     async def get_generic_contract_pnl(self, query: GenericContractPnLRequest) -> GenericContractPnLResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             account = query.account or (accounts[0] if len(accounts) == 1 else None)
             if not account or account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
@@ -1071,16 +1081,10 @@ class TradingService:
             if len(matches) != 1 or not matches[0].secType or matches[0].secType in {'BAG', 'CONTFUT'}:
                 raise TradingValidationError("P&L requires one unique non-combination position contract")
             contract = matches[0]
-            accounts_after = await self._client.managed_accounts()
-            if (not self._client.is_connected() or self._client._session_generation != generation
-                    or accounts_after != accounts):
-                raise TradingValidationError("Broker session changed before contract P&L observation")
+            await self._verify_managed_session(generation, accounts, "Broker session changed before contract P&L observation")
             pnl, observed_at = await self._client.symbol_pnl_single(account=account, model_code=query.model_code,
                                                                     con_id=query.con_id)
-            accounts_after = await self._client.managed_accounts()
-            if (not self._client.is_connected() or self._client._session_generation != generation
-                    or accounts_after != accounts):
-                raise TradingValidationError("Broker session changed during contract P&L observation")
+            await self._verify_managed_session(generation, accounts, "Broker session changed during contract P&L observation")
             if (pnl is None) != (observed_at is None):
                 raise TradingValidationError("Broker P&L observation is incomplete")
             if pnl is not None and (pnl.account != account or pnl.modelCode != query.model_code
@@ -1126,15 +1130,13 @@ class TradingService:
 
     async def cancel_pnl_subscription(self, request: CancelPnLSubscriptionRequest) -> CancelPnLSubscriptionResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if request.account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
             generation = self._client._session_generation
             requested = await self._client.cancel_pnl_subscription(account=request.account,
                 model_code=request.model_code, con_id=request.con_id)
-            if (not self._client.is_connected() or self._client._session_generation != generation
-                    or await self._client.managed_accounts() != accounts):
-                raise TradingValidationError("Broker session changed during P&L cancellation")
+            await self._verify_managed_session(generation, accounts, "Broker session changed during P&L cancellation")
             return CancelPnLSubscriptionResponse(cancellation_requested=requested)
 
     async def get_supported_instrument_types(self) -> SupportedInstrumentTypesResponse:
@@ -1263,7 +1265,7 @@ class TradingService:
 
     async def get_recent_executions(self, requested_account: str | None = None) -> list[ExecutionReportResponse]:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if requested_account:
                 if requested_account not in accounts:
                     raise TradingValidationError("Requested account is not available in the broker session")
@@ -1372,7 +1374,7 @@ class TradingService:
         if requested_account is not None and not requested_account.strip():
             raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if requested_account:
                 if requested_account not in accounts:
                     raise TradingValidationError("Requested account is not available in the broker session")
@@ -1748,7 +1750,7 @@ class TradingService:
         if requested_account is not None and not requested_account.strip():
             raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if requested_account:
                 if requested_account not in accounts:
                     raise TradingValidationError("Requested account is not available in the broker session")
@@ -2406,16 +2408,14 @@ class TradingService:
 
     async def get_account_risk_snapshot(self) -> AccountRiskSnapshotResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if not accounts or any(not isinstance(account, str) or not account for account in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             generation = self._client._session_generation
             summary = await self._client.account_summary()
             positions = await self._client.positions()
             trades = await self._client.open_trades()
-            if (not self._client.is_connected() or self._client._session_generation != generation
-                    or await self._client.managed_accounts() != accounts):
-                raise TradingValidationError("Broker session changed during account risk observation")
+            await self._verify_managed_session(generation, accounts, "Broker session changed during account risk observation")
 
         account = accounts[0] if len(accounts) == 1 and self._preferred_account(summary) == accounts[0] else None
         base_currency = self._account_base_currency(summary, account)
@@ -2442,16 +2442,14 @@ class TradingService:
 
     async def get_portfolio_risk_snapshot(self) -> PortfolioRiskSnapshotResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if not accounts or any(not isinstance(account, str) or not account for account in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             generation = self._client._session_generation
             positions = await self._client.positions()
             summary = await self._client.account_summary()
             portfolio = await self._client.portfolio()
-            if (not self._client.is_connected() or self._client._session_generation != generation
-                    or await self._client.managed_accounts() != accounts):
-                raise TradingValidationError("Broker session changed during portfolio risk observation")
+            await self._verify_managed_session(generation, accounts, "Broker session changed during portfolio risk observation")
 
         account = accounts[0] if len(accounts) == 1 and self._preferred_account(summary) == accounts[0] else None
         base_currency = self._account_base_currency(summary, account)
@@ -2586,7 +2584,7 @@ class TradingService:
         primary_exchange: str | None,
     ) -> SymbolExposureResponse:
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if len(accounts) != 1:
                 raise TradingValidationError("Exposure requires exactly one managed account; account selection is not implemented")
             account = accounts[0]
@@ -2755,15 +2753,13 @@ class TradingService:
             raise TradingValidationError("Sizing requires a three-letter quote currency")
         if request.budget_type != "cash":
             async with self._request_lock:
-                accounts = await self._client.managed_accounts()
+                accounts = list(await self._client.managed_accounts())
                 if len(accounts) != 1 or not accounts[0]:
                     raise TradingValidationError("Percentage sizing requires exactly one managed account")
                 account = accounts[0]
                 generation = self._client._session_generation
                 summary = await self._client.account_summary()
-                if (not self._client.is_connected() or self._client._session_generation != generation
-                        or await self._client.managed_accounts() != accounts):
-                    raise TradingValidationError("Broker session changed during sizing")
+                await self._verify_managed_session(generation, accounts, "Broker session changed during sizing")
             if self._preferred_account(summary) != account:
                 raise TradingValidationError("Account summary does not identify the managed account")
             base_currency = self._account_base_currency(summary, account)
@@ -3481,7 +3477,7 @@ class TradingService:
             raise TradingValidationError("Approval mandate requires an explicit target matching the configured broker mode")
         async with self._request_lock:
             await self._client.ensure_connected()
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             generation = getattr(self._client, "_session_generation", None)
             mode = self._client.connected_mode
         if len(accounts) != 1 or mode != request.target_mode or generation is None:
@@ -3489,7 +3485,7 @@ class TradingService:
         account_risk = await self.get_account_risk_snapshot()
         async with self._request_lock:
             accounts_after = await self._client.managed_accounts()
-            if (accounts_after != accounts or self._client.connected_mode != mode
+            if (not self._client.is_connected() or accounts_after != accounts or self._client.connected_mode != mode
                     or getattr(self._client, "_session_generation", None) != generation):
                 raise TradingValidationError("Broker session changed during approval mandate creation")
         if (account_risk.account != accounts[0] or not account_risk.base_currency
@@ -3922,7 +3918,7 @@ class TradingService:
         if not intent.account:
             raise TradingValidationError("Legacy intent lacks a recorded broker account; manual verification is required")
         async with self._request_lock:
-            accounts = await self._client.managed_accounts()
+            accounts = list(await self._client.managed_accounts())
             if intent.account not in accounts:
                 raise TradingValidationError("Recorded account is not visible in this broker session")
             generation = self._client._session_generation

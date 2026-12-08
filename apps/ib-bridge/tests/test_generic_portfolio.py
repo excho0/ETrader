@@ -19,7 +19,8 @@ async def test_portfolio_preserves_derivative_and_reports_mismatch():
     async def accounts(): return ["DU1"]
     async def portfolio(): return [item]
     async def positions(): return [position]
-    service._client = SimpleNamespace(managed_accounts=accounts, broker_portfolio=portfolio, positions=positions)
+    service._client = SimpleNamespace(managed_accounts=accounts, broker_portfolio=portfolio, positions=positions,
+                                      _session_generation=1, is_connected=lambda: True)
     result = await service.get_generic_portfolio()
     assert result.reconciliation_complete
     assert result.items[0].sec_type == "OPT" and result.items[0].multiplier == "100"

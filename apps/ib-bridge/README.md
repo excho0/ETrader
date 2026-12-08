@@ -194,6 +194,8 @@ managed-account list during collection. They do not select an account from a
 partial summary when multiple accounts are managed. Account position and order
 counts are account-scoped and become `null` when identity is unavailable. These
 checks do not prove that cached broker collections form a complete snapshot.
+Session generation and connectivity are checked again after managed-account
+lookups, including if a reconnect returns the same account names.
 Account-summary, position and open-order caches are tied to the active broker
 connection generation; a disconnect or reconnect invalidates the observation.
 Quote and market-snapshot caches also require an active unchanged connection,

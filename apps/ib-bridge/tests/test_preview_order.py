@@ -658,6 +658,7 @@ async def test_mandate_creation_rejects_ambiguous_account_or_mode() -> None:
     service._client.managed_accounts = accounts
     service._client.connected_mode = "paper"
     service._client._session_generation = 1
+    service._client.is_connected = lambda: True
     with pytest.raises(TradingValidationError, match="one account"):
         await service.create_approval_mandate(ApprovalMandateRequest(max_order_notional=100, target_mode="paper", contract_ids=[123]))
     with pytest.raises(TradingValidationError, match="explicit target"):
@@ -680,6 +681,7 @@ async def test_submit_order_consumes_approved_mandate(tmp_path) -> None:
     service._client.managed_accounts = accounts
     service._client.connected_mode = "paper"
     service._client._session_generation = 1
+    service._client.is_connected = lambda: True
     await service.startup()
     try:
         mandate = await service.create_approval_mandate(

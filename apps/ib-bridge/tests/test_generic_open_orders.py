@@ -17,7 +17,8 @@ async def test_generic_orders_preserve_type_and_remaining_quantity():
     trade = Trade(contract=contract, order=order, orderStatus=OrderStatus(status="Submitted", filled=1, remaining=2))
     async def accounts(): return ["DU1"]
     async def trades(): return [trade]
-    service._client = SimpleNamespace(managed_accounts=accounts, open_trades=trades)
+    service._client = SimpleNamespace(managed_accounts=accounts, open_trades=trades,
+                                      _session_generation=1, is_connected=lambda: True)
     result = await service.get_generic_open_orders()
     assert result.orders[0].sec_type == "FUT" and result.orders[0].multiplier == "50"
     assert result.orders[0].filled_quantity == 1 and result.orders[0].remaining_quantity == 2
@@ -30,6 +31,7 @@ async def test_generic_orders_reject_unassigned_orders_across_accounts():
     trade = Trade(contract=Contract(secType="STK", conId=1), order=Order(account=""), orderStatus=OrderStatus())
     async def accounts(): return ["DU1", "DU2"]
     async def trades(): return [trade]
-    service._client = SimpleNamespace(managed_accounts=accounts, open_trades=trades)
+    service._client = SimpleNamespace(managed_accounts=accounts, open_trades=trades,
+                                      _session_generation=1, is_connected=lambda: True)
     with pytest.raises(TradingValidationError, match="account-less"):
         await service.get_generic_open_orders("DU1")
