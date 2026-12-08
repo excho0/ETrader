@@ -2359,6 +2359,10 @@ class TradingService:
         largest_position_notional: float | None = None
         total_gross_notional = 0.0
 
+        def risk_number(value):
+            # bool is a subclass of int, but it is not a broker quantity or valuation.
+            return None if isinstance(value, bool) else self._normalize_optional_float(value)
+
         # Neither broker collection alone proves that the other is complete.
         # Detect unmatched and ambiguous rows before reporting an aggregate.
         position_counts: dict[int, int] = {}
@@ -2371,14 +2375,14 @@ class TradingService:
                     continue
                 if row.account != account:
                     continue
-                quantity = self._normalize_optional_float(row.position)
+                quantity = risk_number(row.position)
                 if quantity is None:
                     warnings.append(f"A broker {label} has an invalid quantity.")
                     continue
                 if quantity == 0:
                     continue
                 contract_id = getattr(row.contract, 'conId', 0)
-                if not isinstance(contract_id, int) or isinstance(contract_id, bool) or contract_id <= 0:
+                if type(contract_id) is not int or not 0 < contract_id < 2147483647:
                     warnings.append(f"A broker {label} lacks a valid contract ID.")
                     continue
                 counts[contract_id] = counts.get(contract_id, 0) + 1
@@ -2390,29 +2394,35 @@ class TradingService:
         for position in positions:
             if position.account != account:
                 continue
-            quantity = self._normalize_optional_float(position.position)
-            average_cost = self._normalize_optional_float(position.avgCost)
+            quantity = risk_number(position.position)
+            average_cost = risk_number(position.avgCost)
             if quantity is None or quantity == 0:
                 continue
             if average_cost is None:
                 warnings.append(f"Average cost is unavailable for {position.contract.symbol}.")
                 continue
             contract_id = getattr(position.contract, 'conId', 0)
-            if not isinstance(contract_id, int) or isinstance(contract_id, bool) or contract_id <= 0:
+            if type(contract_id) is not int or not 0 < contract_id < 2147483647:
                 contract_id = 0
             sec_type = str(getattr(position.contract, 'secType', '') or '').upper()
-            matches = [item for item in portfolio if item.account == account and item.contract.conId
-                       and item.contract.conId == contract_id and item.position == quantity
+            matches = [item for item in portfolio if item.account == account
+                       and type(getattr(item.contract, 'conId', None)) is int
+                       and 0 < item.contract.conId < 2147483647 and item.contract.conId == contract_id
+                       and risk_number(item.position) is not None and risk_number(item.position) == quantity
                        and str(getattr(item.contract, 'secType', '') or '').upper() == sec_type
                        and getattr(item.contract, 'currency', None) == position.contract.currency]
-            # BAG IDs are shared across different leg definitions.
-            broker_item = matches[0] if len(matches) == 1 and position_counts.get(contract_id) == 1 and sec_type != 'BAG' else None
-            estimated_mark_price = self._normalize_optional_float(broker_item.marketPrice) if broker_item else None
-            market_value = self._normalize_optional_float(broker_item.marketValue) if broker_item else None
+            # BAG IDs are shared across different leg definitions. Duplicate rows
+            # make even a single apparent match ambiguous.
+            broker_item = (matches[0] if len(matches) == 1 and position_counts.get(contract_id) == 1
+                           and portfolio_counts.get(contract_id) == 1 and sec_type != 'BAG' else None)
+            estimated_mark_price = risk_number(broker_item.marketPrice) if broker_item else None
+            market_value = risk_number(broker_item.marketValue) if broker_item else None
+            if broker_item and isinstance(broker_item.marketPrice, bool):
+                warnings.append("Broker market price is invalid.")
             # Broker market value is not a product-independent gross exposure:
             # e.g. option premium and futures market value do not bound risk.
             basic_type = sec_type == 'STK'
-            estimated_notional = abs(market_value) if basic_type and market_value is not None else None
+            estimated_notional = abs(market_value) if basic_type and market_value is not None and market_value != 0 else None
             if not basic_type:
                 warnings.append(f"Gross exposure for broker security type {sec_type or '<missing>'} is not established.")
             currency = position.contract.currency
