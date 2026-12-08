@@ -10,6 +10,7 @@ from app.core.config import Settings
 from app.core.errors import PreSendQuoteRejected, TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import ContractDiscoveryRequest, InstrumentContractSpec
+from app.services.products.quote_values import generic_quote_values
 from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
 
@@ -506,6 +507,8 @@ class IBGatewayClient:
         return details
 
     async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
+        await self.ensure_connected()
+        generation = self._session_generation
         details = await self.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
         contracts = [item.contract for item in details if item.contract is not None and item.contract.conId == con_id]
         if len(contracts) != 1:
@@ -516,12 +519,16 @@ class IBGatewayClient:
         contract.exchange = exchange.upper()
 
         def has_quote(ticker: Ticker) -> bool:
-            return any(isinstance(v, (int, float)) and math.isfinite(float(v)) and v != -1
-                       for v in (ticker.bid, ticker.ask, ticker.last, ticker.close))
+            values = generic_quote_values(ticker)
+            return any(values[name] is not None for name in ("bid", "ask", "last", "close"))
 
-        ticker = await self.request_market_data(contract, market_data_type=1)
+        ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during contract quote")
         if not has_quote(ticker):
-            ticker = await self.request_market_data(contract, market_data_type=3)
+            ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during contract quote")
         return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
 
     async def request_historical_bars(
@@ -841,11 +848,11 @@ class IBGatewayClient:
             return self._place_bound_paper_order(trade.contract, order, binding)
         raise ValueError(f"Unable to find open order_id={order_id}")
 
-    async def request_market_data(self, contract: Contract, *, market_data_type: int) -> Ticker:
+    async def request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False) -> Ticker:
         async with self._market_data_lock:
-            return await self._request_market_data(contract, market_data_type=market_data_type)
+            return await self._request_market_data(contract, market_data_type=market_data_type, signed_quotes=signed_quotes)
 
-    async def _request_market_data(self, contract: Contract, *, market_data_type: int) -> Ticker:
+    async def _request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False) -> Ticker:
         await self.ensure_connected()
         symbol = getattr(contract, "symbol", None) or "?"
         exchange = getattr(contract, "exchange", None) or "?"
@@ -926,7 +933,7 @@ class IBGatewayClient:
         deadline = asyncio.get_running_loop().time() + self._settings.ib_market_data_timeout_seconds
         try:
             while True:
-                if (self.ticker_has_value(ticker) and
+                if ((any(generic_quote_values(ticker)[name] is not None for name in ("bid", "ask", "last", "close")) if signed_quotes else self.ticker_has_value(ticker)) and
                     (market_data_type != 1 or (ticker._etrader_bid_received_at is not None
                                                and ticker._etrader_ask_received_at is not None))):
                     self._logger.info(

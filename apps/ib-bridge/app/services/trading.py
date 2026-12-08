@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.core.instrument_types import InstrumentType
+from app.services.products.quote_values import generic_quote_values
 from app.db import (
     ApprovalMandateStore,
     AuditEventRecord,
@@ -383,10 +384,8 @@ class TradingService:
                     con_id=query.con_id, exchange=query.exchange)
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
-        def price(value: object) -> float | None:
-            number = self._normalize_optional_float(value)
-            return None if number == -1 else number
-        bid, ask, last, close = (price(getattr(ticker, field, None)) for field in ("bid", "ask", "last", "close"))
+        values = generic_quote_values(ticker)
+        bid, ask, last, close = (values[field] for field in ("bid", "ask", "last", "close"))
         return GenericContractQuoteResponse(
             con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
             currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
