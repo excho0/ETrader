@@ -9,18 +9,18 @@ from app.services.trading import TradingService
 
 
 def open_order(action='BUY', total=10, remaining=0):
-    return Trade(contract=Contract(conId=123, symbol='ABC'), order=Order(action=action, totalQuantity=total, account='DU123'),
+    return Trade(contract=Contract(conId=123, symbol='ABC'), order=Order(action=action, totalQuantity=total, account='DU123', orderType='LMT'),
                  orderStatus=OrderStatus(status='PendingSubmit', remaining=remaining))
 
 
-async def exposure_for(*, positions=None, orders=None, managed_accounts=None):
+async def exposure_for(*, positions=None, orders=None, managed_accounts=None, portfolio_rows=None):
     service = TradingService(Settings(env='test'))
     async def accounts(): return ['DU123'] if managed_accounts is None else managed_accounts
     async def qualify(_): return Contract(conId=123, symbol='ABC')
     async def positions_fn(): return positions or []
     async def trades(): return orders or []
     async def summary(): return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="USD", value="10000")]
-    async def portfolio(): return []
+    async def portfolio(): return portfolio_rows or []
     service._client = SimpleNamespace(account_summary=summary, portfolio=portfolio, managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, risk_open_trades=trades, _session_generation=1, is_connected=lambda: True)
     return await service.get_symbol_exposure(symbol='ABC', exchange='SMART', currency='USD', primary_exchange=None)
 
@@ -102,3 +102,26 @@ async def test_other_contract_orders_are_reported_and_other_accounts_ignored():
     assert result.other_open_orders_unvalued == 0
     assert result.other_open_order_base_currency == 'USD'
     assert result.other_open_order_estimated_base_notional == 200
+
+
+@pytest.mark.parametrize(('order_type', 'limit', 'aux', 'priced'), [
+    ('LMT', 100, 999, True), ('STP', 999, 100, True), ('STP LMT', 100, 110, True),
+    ('STP LMT', 100, 0, False), ('TRAIL', 100, 2, False), ('MKT', 100, 10, False),
+    ('', 100, 10, False),
+])
+@pytest.mark.parametrize('other_contract', [False, True])
+async def test_pending_order_price_requires_supported_type_and_fields(order_type, limit, aux, priced, other_contract):
+    trade = open_order(total=2, remaining=2)
+    trade.order.orderType, trade.order.lmtPrice, trade.order.auxPrice = order_type, limit, aux
+    if other_contract:
+        trade.contract = Contract(conId=999, secType='STK', currency='USD')
+    portfolio_rows = [SimpleNamespace(account='DU123', contract=trade.contract, marketPrice=100)] if other_contract else []
+    result = await exposure_for(orders=[trade], portfolio_rows=portfolio_rows)
+    if other_contract:
+        assert result.other_open_orders_unvalued == (0 if priced else 1)
+    else:
+        assert result.open_orders_without_known_price == (0 if priced else 1)
+        if priced and order_type in {'LMT', 'STP'}:
+            assert result.highest_known_open_order_price == 100
+        if priced and order_type == 'STP LMT':
+            assert result.highest_known_open_order_price == 110

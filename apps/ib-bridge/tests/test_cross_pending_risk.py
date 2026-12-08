@@ -12,7 +12,7 @@ def row(tag, value, currency, account='DU123'):
 
 def trade(con_id=2, sec_type='STK', currency='USD', limit=100, total=5, remaining=0, multiplier=''):
     return Trade(contract=Contract(conId=con_id, secType=sec_type, currency=currency, multiplier=multiplier),
-                 order=Order(action='BUY', totalQuantity=total, lmtPrice=limit, account='DU123'),
+                 order=Order(action='BUY', totalQuantity=total, lmtPrice=limit, account='DU123', orderType='LMT'),
                  orderStatus=OrderStatus(status='PendingSubmit', remaining=remaining))
 
 

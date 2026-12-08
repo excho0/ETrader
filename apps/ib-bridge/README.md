@@ -474,15 +474,18 @@ the connected API client; bulk cancellation refuses mixed-client selections.
 For visible orders on the same qualified contract, the highest usable reported
 limit or stop field is included in the pending and resulting-position valuation;
 the new order's own notional remains separately estimated. A visible same-contract
-order without a usable price blocks new submission. Stop and auxiliary fields may be triggers or
-other parameters; neither they nor sell limits cap future execution prices.
+order without a usable price blocks new submission. Only LMT, STP and STP LMT
+are currently valued, using their required type-specific price fields; trailing,
+market and other types remain unvalued even if an auxiliary field is populated.
+Stop triggers and sell limits do not cap future execution prices.
 These estimates do not establish complete cross-symbol or daily risk.
 
 Gross-risk estimates also include visible open orders on other stock and forex
 contracts when account, quantity, price and base-currency conversion are
 available. Orders that cannot be valued, including unsupported derivative
 units, block new submission rather than contributing zero. The estimate can
-use an order field or a matching portfolio mark; neither proves freshness or
+use the highest applicable order field or a matching portfolio mark, but a mark
+cannot make an unsupported or incomplete order type valued; neither proves freshness or
 bounds execution price. It does not prove complete broker visibility or daily
 exposure accounting, and can conservatively block a reducing order.
 
