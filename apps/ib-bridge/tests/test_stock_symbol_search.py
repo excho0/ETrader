@@ -1,0 +1,182 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from ib_async import Contract, ContractDescription
+from pydantic import ValidationError
+
+from app.core.config import Settings
+from app.core.errors import TradingConnectionError
+from app.models.trading import StockSymbolSearchRequest
+from app.services.ib_client import IBGatewayClient
+from app.services.trading import TradingService
+
+
+def descriptions(count):
+    return [ContractDescription(contract=Contract(conId=i + 1, symbol='ABC', secType='STK',
+             primaryExchange='NYSE', currency='USD', description='Example', issuerId='issuer'),
+             derivativeSecTypes=['OPT', 'WAR']) for i in range(count)]
+
+
+@pytest.mark.asyncio
+async def test_stock_search_returns_identity_and_explicit_truncation():
+    service = TradingService(Settings(env='test'))
+    async def search(pattern):
+        assert pattern == 'Acme'
+        return descriptions(16)
+    service._client = SimpleNamespace(search_stock_symbols=search)
+    result = await service.search_stock_symbols(StockSymbolSearchRequest(pattern=' Acme ', limit=2))
+    assert result.broker_returned_count == 16 and len(result.matches) == 2
+    assert result.truncated_by_limit and result.broker_may_have_more
+    assert result.matches[0].con_id == 1 and result.matches[0].derivative_sec_types == ['OPT', 'WAR']
+    assert 'not a complete securities catalog' in result.notice
+
+
+@pytest.mark.asyncio
+async def test_stock_search_paces_requests_and_distinguishes_timeout_from_empty():
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.02))
+    calls = []
+    ids = iter([101, 102])
+    async def connected(): pass
+    def matching(req_id, pattern):
+        calls.append(asyncio.get_running_loop().time())
+        if req_id == 101:
+            client.ib.wrapper.symbolSamples(req_id, [])
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.getReqId = lambda: next(ids)
+    client.ib.client.reqMatchingSymbols = matching
+    first, second = await asyncio.gather(client.search_stock_symbols('A'), client.search_stock_symbols('B'),
+                                          return_exceptions=True)
+    assert first == [] and isinstance(second, TradingConnectionError)
+    assert calls[1] - calls[0] >= 1.0
+    assert 101 not in client.ib.wrapper._results and 102 in client.ib.wrapper._futures
+
+
+def test_stock_search_rejects_empty_and_control_characters():
+    with pytest.raises(ValidationError):
+        StockSymbolSearchRequest(pattern='  ')
+    with pytest.raises(ValidationError):
+        StockSymbolSearchRequest(pattern='A\nB')
+    with pytest.raises(ValidationError):
+        StockSymbolSearchRequest(pattern='A', limit=17)
+
+
+@pytest.mark.asyncio
+async def test_stock_search_rejects_changed_session():
+    from app.core.errors import TradingValidationError
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    def matching(req_id, pattern):
+        client._session_generation += 1
+        client.ib.wrapper.symbolSamples(req_id, [])
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.getReqId = lambda: 101
+    client.ib.client.reqMatchingSymbols = matching
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await client.search_stock_symbols('ABC')
+
+
+@pytest.mark.parametrize('timeout', [0, -1, float('inf'), float('nan'), 301, True, '30'])
+async def test_search_rejects_invalid_timeout_before_connecting(timeout):
+    from unittest.mock import AsyncMock
+    from app.core.errors import TradingValidationError
+    client = IBGatewayClient(Settings(env='test').model_copy(update={'ib_request_timeout_seconds': timeout}))
+    client.ensure_connected = AsyncMock()
+    with pytest.raises(TradingValidationError, match='finite timeout'):
+        await client.search_stock_symbols('ABC')
+    client.ensure_connected.assert_not_awaited()
+
+
+async def test_search_deadline_is_bounded_and_private_errors_are_withheld():
+    from unittest.mock import AsyncMock
+    import traceback
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.02))
+    client.ensure_connected = AsyncMock()
+    client.is_connected = lambda: True
+    ids = iter([101, 102])
+    client.ib.client.getReqId = lambda: next(ids)
+    client.ib.client.reqMatchingSymbols = lambda *_: None
+    with pytest.raises(TradingConnectionError, match='timed out'):
+        await client.search_stock_symbols('ABC')
+    client._last_symbol_search_at = None
+    def fail(*_): raise RuntimeError('PRIVATE_SEARCH_CANARY')
+    client.ib.client.reqMatchingSymbols = fail
+    with pytest.raises(TradingConnectionError, match='failed') as error:
+        await client.search_stock_symbols('ABC')
+    assert 'PRIVATE_SEARCH_CANARY' not in ''.join(traceback.format_exception(error.value))
+    assert error.value.__context__ is None
+
+
+async def test_late_result_cleanup_and_foreign_collision():
+    from unittest.mock import AsyncMock
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.02))
+    client.ensure_connected = AsyncMock()
+    client.is_connected = lambda: True
+    client.ib.client.getReqId = lambda: 101
+    client.ib.client.reqMatchingSymbols = lambda *_: None
+    with pytest.raises(TradingConnectionError, match='timed out'):
+        await client.search_stock_symbols('ABC')
+    client.ib.wrapper.symbolSamples(101, [])
+    client._last_symbol_search_at = None
+    client.ib.client.getReqId = lambda: 102
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: client.ib.wrapper.symbolSamples(req_id, [])
+    assert await client.search_stock_symbols('ABC') == []
+    assert 101 not in client.ib.wrapper._results and 102 not in client.ib.wrapper._results
+    client._last_symbol_search_at = None
+    client.ib.client.getReqId = lambda: 103
+    foreign = client.ib.wrapper.startReq(103)
+    with pytest.raises(TradingConnectionError, match='identity'):
+        await client.search_stock_symbols('ABC')
+    assert client.ib.wrapper._futures[103] is foreign
+
+
+def test_search_endpoint_requires_read_access():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.deps import get_trading_service
+    from app.api.routes.trading import router
+    from app.core.config import get_settings
+    service = TradingService(Settings(env='test'))
+    async def search(_): return descriptions(1)
+    service._client = SimpleNamespace(search_stock_symbols=search)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_trading_service] = lambda: service
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, env='test', auth_enabled=True,
+                                                               auth_agent_token='read-only-test-token')
+    with TestClient(app) as http:
+        assert http.post('/trading/contracts/stock-symbol-search', json={'pattern': 'ABC'}).status_code == 401
+        response = http.post('/trading/contracts/stock-symbol-search', json={'pattern': 'ABC'},
+                             headers={'Authorization': 'Bearer read-only-test-token'})
+    assert response.status_code == 200 and response.json()['matches'][0]['con_id'] == 1
+
+
+async def test_pending_and_lifetime_request_limits_fail_closed():
+    from unittest.mock import AsyncMock
+    client = IBGatewayClient(Settings(env='test'))
+    client.ensure_connected = AsyncMock()
+    client.is_connected = lambda: True
+    client._symbol_search_generation = client._session_generation
+    for req_id in range(1, 65):
+        future = client.ib.wrapper.startReq(req_id)
+        client._symbol_search_pending[req_id] = (future, client.ib.wrapper._results[req_id])
+    with pytest.raises(TradingConnectionError, match='pending limit'):
+        await client.search_stock_symbols('ABC')
+    client._symbol_search_pending.clear()
+    client._symbol_search_used_ids = set(range(1, 4097))
+    with pytest.raises(TradingConnectionError, match='pending limit'):
+        await client.search_stock_symbols('ABC')
+
+
+async def test_used_request_identity_cannot_be_reused_in_same_session():
+    from unittest.mock import AsyncMock
+    client = IBGatewayClient(Settings(env='test'))
+    client.ensure_connected = AsyncMock()
+    client.is_connected = lambda: True
+    client._symbol_search_generation = client._session_generation
+    client._symbol_search_used_ids.add(101)
+    client.ib.client.getReqId = lambda: 101
+    with pytest.raises(TradingConnectionError, match='identity'):
+        await client.search_stock_symbols('ABC')

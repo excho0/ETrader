@@ -33,6 +33,8 @@ from app.models.trading import (
     GenericHistoryRequest,
     GenericHistoryResponse,
     MarketDepthVenuesResponse,
+    StockSymbolSearchRequest,
+    StockSymbolSearchResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     ComboQuoteRequest,
@@ -163,6 +165,12 @@ async def market_depth_venues(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> MarketDepthVenuesResponse:
     return await trading_service.get_market_depth_venues(limit)
+
+
+@router.post("/contracts/stock-symbol-search", response_model=StockSymbolSearchResponse)
+async def stock_symbol_search(query: StockSymbolSearchRequest, trading_service: TradingService = Depends(get_trading_service),
+                              _: object = Depends(require_http_scopes(READ_SCOPE))) -> StockSymbolSearchResponse:
+    return await trading_service.search_stock_symbols(query)
 
 
 @router.post("/contracts/quote", response_model=GenericContractQuoteResponse)
