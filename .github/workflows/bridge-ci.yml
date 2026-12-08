@@ -45,3 +45,19 @@ jobs:
           retention-days: 14
       - name: Build container
         run: docker build -t etrader-bridge-ci .
+      - name: Generate image SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: etrader-bridge-ci
+          format: spdx-json
+          output-file: ${{ runner.temp }}/etrader-image.spdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Upload image SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: etrader-image-sbom
+          path: ${{ runner.temp }}/etrader-image.spdx.json
+          if-no-files-found: error
+          retention-days: 14
