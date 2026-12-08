@@ -225,7 +225,10 @@ risk or execution support.
 `GET /api/v1/trading/account/risk/portfolio` matches broker portfolio values
 by account, contract, type, currency and quantity, and converts stock market
 values to the account base currency using reported exchange rates. Missing or
-ambiguous inputs suppress aggregate totals. `valuation_complete` means only
+ambiguous inputs suppress aggregate totals. Boolean quantities or valuations,
+invalid contract IDs, duplicate identity rows, and a zero reported stock value
+for a nonzero position are not treated as established stock exposure.
+`valuation_complete` means only
 that these cached rows were arithmetically matched: `broker_snapshot_verified`
 remains false, and freshness and account-wide FX coverage are not established.
 For derivatives and FX positions, broker market values may be shown but gross
