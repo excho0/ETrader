@@ -155,3 +155,19 @@ def test_lost_guard_cannot_reach_broker(db):
             database.execute_sql('DELETE FROM execution_guard')
             client._place_bound_paper_order(Contract(conId=123), Order(orderType='LMT'), (1, 'DU123'))
     assert sent == []
+
+
+def test_successful_return_after_possible_effect_keeps_guard_if_intent_unresolved(db):
+    from app.services import submission_journal
+    request = OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1, order_type='LMT',
+                                  limit_price=10, client_request_id='unresolved-guard')
+    with execution_guard.hold('order'):
+        submission_journal.begin('order', request, account='DU123')
+        execution_guard.mark_effect_possible()
+    status = execution_guard.status()
+    assert status['held'] and status['phase'] == 'effect_possible' and status['unresolved_intents'] == 1
+    with pytest.raises(TradingValidationError, match='unresolved guard'):
+        with execution_guard.hold('next'):
+            pass
+    with pytest.raises(TradingValidationError, match='cannot be proven safe'):
+        execution_guard.recover_pre_effect(status['guard_id'], 'operator')
