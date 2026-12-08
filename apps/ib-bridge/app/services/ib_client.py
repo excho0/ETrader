@@ -892,6 +892,7 @@ class IBGatewayClient:
             strike=query.strike, right=query.right.upper(), multiplier=query.multiplier,
             secIdType=query.sec_id_type.upper(), secId=query.sec_id, includeExpired=query.include_expired,
             description=query.description, issuerId=query.issuer_id,
+            comboLegsDescrip=query.combo_legs_description,
             deltaNeutralContract=(DeltaNeutralContract(conId=query.delta_neutral.con_id, delta=query.delta_neutral.delta,
                                   price=query.delta_neutral.price) if query.delta_neutral is not None else None),
             comboLegs=[ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action,

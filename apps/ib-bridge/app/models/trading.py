@@ -102,6 +102,7 @@ class ContractDiscoveryRequest(BaseModel):
     description: str = Field(default="", max_length=256)
     issuer_id: str = Field(default="", max_length=64)
     include_expired: bool = False
+    combo_legs_description: str = Field(default="", max_length=1024)
     combo_legs: list[ContractComboLeg] = Field(default_factory=list, max_length=100)
     delta_neutral: DeltaNeutralFields | None = None
     limit: int = Field(default=25, ge=1, le=100)
