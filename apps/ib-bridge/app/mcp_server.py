@@ -42,6 +42,8 @@ from app.models.trading import (
     GenericHistoryRequest,
     GenericHistoryResponse,
     MarketDepthVenuesResponse,
+    StockSymbolSearchRequest,
+    StockSymbolSearchResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
     ComboQuoteRequest,
@@ -237,6 +239,16 @@ async def cancel_pnl_subscription(request: CancelPnLSubscriptionRequest) -> Canc
     require_mcp_scopes(PREVIEW_SCOPE)
     async with current_trading_service() as service:
         return await service.cancel_pnl_subscription(request)
+
+
+@mcp.tool(name="trading_search_stock_symbols", title="Search stock symbols",
+          description="Search broker symbols and names; results require contract qualification.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def search_stock_symbols(query: StockSymbolSearchRequest) -> StockSymbolSearchResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.search_stock_symbols(query)
+
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
