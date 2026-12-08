@@ -1557,6 +1557,24 @@ class PositionExitOcaRequest(InstrumentTypeAwareModel):
     client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class OcaPairRiskPreviewResponse(BaseModel):
+    account: str
+    con_id: int
+    observed_position: float
+    observed_open_sell_quantity: float
+    quantity_per_leg: float
+    both_legs_and_observed_sells_position: float
+    potential_short_quantity: float
+    take_profit_guardrails: ExecutionGuardrailsResponse
+    stop_loss_guardrails: ExecutionGuardrailsResponse
+    observed_at: datetime
+    pair_approval_verified: bool = False
+    authorizes_execution: bool = False
+    notice: str = ("Independent full fills of both OCA legs and observed pending sells are a scenario, "
+                   "not a bound on execution, broker visibility, price or future position. Observations are not atomic. Per-leg guardrails "
+                   "do not evaluate combined pair limits or approve either leg. OCA submission remains blocked.")
+
+
 class PositionActionPlanResponse(BaseModel):
     normalized_order: OrderPreviewRequest
     preview: OrderPreviewResponse

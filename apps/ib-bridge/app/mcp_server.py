@@ -95,6 +95,7 @@ from app.models.trading import (
     PortfolioRiskSnapshotResponse,
     PnLSubscriptionsResponse,
     PositionExitOcaRequest,
+    OcaPairRiskPreviewResponse,
     PositionActionPlanResponse,
     PositionSnapshotResponse,
     PositionResponse,
@@ -1573,6 +1574,28 @@ async def submit_reduce_position(
                 client_request_id=client_request_id,
             )
         )
+
+
+@mcp.tool(
+    name="trading_preview_position_exit_oca",
+    title="Preview OCA Pair Risk",
+    description="Observe each OCA leg and an independent-fill scenario; this never authorizes submission.",
+    annotations=EXECUTION_PREVIEW,
+    structured_output=True,
+    meta={"category": "execution_preview", "risk_tier": "medium", "side_effects": "none"},
+)
+async def preview_position_exit_oca(
+    symbol: str, quantity: float, take_profit_price: float, stop_loss_price: float,
+    instrument_type: InstrumentType = InstrumentType.STOCK, exchange: str = "SMART", currency: str = "USD",
+    primary_exchange: str | None = None, time_in_force: str = "DAY",
+) -> OcaPairRiskPreviewResponse:
+    require_mcp_scopes(PREVIEW_SCOPE)
+    async with current_trading_service() as service:
+        return await service.preview_position_exit_oca(PositionExitOcaRequest(
+            instrument_type=instrument_type, symbol=symbol, quantity=quantity,
+            take_profit_price=take_profit_price, stop_loss_price=stop_loss_price,
+            exchange=exchange, currency=currency, primary_exchange=primary_exchange,
+            time_in_force=time_in_force))
 
 
 @mcp.tool(

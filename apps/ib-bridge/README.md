@@ -130,7 +130,12 @@ binds each order to that account, and rejects a changed session before submissio
 This checks configured target and session identity; a port alone does not prove
 the account is simulated, so verify the account in IBKR too. This does not make
 distributed risk decisions atomic or make partial multi-leg submissions recoverable.
-New OCA exits are blocked pending pair-aware risk, approval and recovery controls.
+`POST /api/v1/trading/positions/exit/oca/preview` and the MCP tool
+`trading_preview_position_exit_oca` require preview scope and return individual
+leg guardrails plus a hypothetical position if both legs and observed pending
+sells fill. The observations are non-atomic and may omit broker activity;
+the scenario is not an execution-price bound, pair approval or permission to
+submit. New OCA exits are blocked pending pair-aware risk, approval and recovery controls.
 Use TWS or Gateway to inspect and manage existing broker orders; completed
 idempotent responses can still be replayed without submitting new orders.
 Order replacement is blocked in all modes until modification acknowledgement and
