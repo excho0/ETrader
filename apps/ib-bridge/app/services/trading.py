@@ -100,6 +100,8 @@ from app.models.trading import (
     PolicyProfileResponse,
     PortfolioRiskItem,
     PortfolioRiskSnapshotResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
     PnLSubscriptionItem,
     PnLSubscriptionsResponse,
     PositionExitOcaRequest,
@@ -947,6 +949,20 @@ class TradingService:
                 for pnl in symbol_pnls
             )
             return PnLSubscriptionsResponse(subscriptions=subscriptions)
+
+    async def cancel_pnl_subscription(self, request: CancelPnLSubscriptionRequest) -> CancelPnLSubscriptionResponse:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if request.account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
+            await self._verify_risk_session(generation, accounts, "Broker session changed before P&L cancellation")
+            requested = await self._client.cancel_pnl_subscription(account=request.account,
+                model_code=request.model_code, con_id=request.con_id, expected_generation=generation, expected_accounts=accounts)
+            await self._verify_risk_session(generation, accounts, "Broker session changed during P&L cancellation")
+            return CancelPnLSubscriptionResponse(cancellation_requested=requested)
 
     async def get_supported_instrument_types(self) -> SupportedInstrumentTypesResponse:
         return SupportedInstrumentTypesResponse(

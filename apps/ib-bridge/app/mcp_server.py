@@ -77,6 +77,8 @@ from app.models.trading import (
     PolicyProfileResponse,
     PortfolioRiskSnapshotResponse,
     PnLSubscriptionsResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
     PositionExitOcaRequest,
     PositionActionPlanResponse,
     PositionSnapshotResponse,
@@ -225,6 +227,16 @@ async def contract_pnl(query: GenericContractPnLRequest) -> GenericContractPnLRe
 async def generic_contract_capabilities() -> ContractCapabilitiesResponse:
     require_mcp_scopes(READ_SCOPE)
     return contract_capabilities()
+
+
+@mcp.tool(name='trading_cancel_pnl_subscription', title='Release P&L Subscription',
+          description='Release a matching P&L subscription on this connection; does not cancel orders.',
+          annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False), structured_output=True,
+          meta={'category': 'portfolio', 'risk_tier': 'low', 'side_effects': 'cancels_pnl_subscription'})
+async def cancel_pnl_subscription(request: CancelPnLSubscriptionRequest) -> CancelPnLSubscriptionResponse:
+    require_mcp_scopes(PREVIEW_SCOPE)
+    async with current_trading_service() as service:
+        return await service.cancel_pnl_subscription(request)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
