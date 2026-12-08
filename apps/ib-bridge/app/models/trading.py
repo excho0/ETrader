@@ -401,7 +401,7 @@ class OptionChainsResponse(BaseModel):
     chains: list[OptionChainItem]
     total_chains: int
     truncated: bool
-    notice: str = "Expirations and strikes are broker-provided sets, not a guarantee that every combination exists or is tradable."
+    notice: str = "Expirations and strikes are broker-provided sets, not a guarantee that every combination exists or is tradable. Limits do not cap the upstream broker response."
 
 
 class GenericPortfolioItem(BaseModel):
