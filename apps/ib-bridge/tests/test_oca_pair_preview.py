@@ -1,10 +1,11 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
-from app.models.trading import ExecutionGuardrailsResponse, PositionExitOcaRequest, SymbolExposureResponse
+from app.models.trading import AccountRiskSnapshotResponse, ExecutionGuardrailsResponse, PositionExitOcaRequest, SymbolExposureResponse
 from app.services.trading import TradingService
 
 
@@ -28,6 +29,13 @@ def service_for(*, position=10, pending_sells=2, scenario='normal'):
         return SymbolExposureResponse(symbol='AAPL', con_id=-1 if scenario == 'invalid_contract' else 123, exchange='SMART', currency='USD',
             current_position=position + int(changed), average_cost=None, open_buy_quantity=0,
             open_sell_quantity=pending_sells, open_order_count=int(bool(pending_sells)),
+            highest_known_open_order_price=(200 if scenario == 'high_pending' else 100) if pending_sells and scenario != 'unpriced' else None,
+            open_orders_without_known_price=1 if scenario == 'unpriced' else 0,
+            unmodeled_position_count=1 if scenario == 'unmodeled' else 0,
+            other_open_order_count=1 if scenario in {'other_unpriced', 'other_valued', 'other_currency_mismatch', 'other_zero'} else 0,
+            other_open_orders_unvalued=1 if scenario == 'other_unpriced' else 0,
+            other_open_order_base_currency=('EUR' if scenario == 'other_currency_mismatch' else 'USD') if scenario in {'other_valued', 'other_currency_mismatch', 'other_zero'} else None,
+            other_open_order_estimated_base_notional=200 if scenario in {'other_valued', 'other_currency_mismatch'} else 0,
             net_open_order_quantity=-pending_sells, has_position=True, has_open_orders=bool(pending_sells),
             directional_exposure='long')
     async def guard(req, *, expected_account):
@@ -41,16 +49,28 @@ def service_for(*, position=10, pending_sells=2, scenario='normal'):
             account='DU999' if scenario == 'different_account' else 'DU123', action='SELL', quantity=req.quantity,
             order_type='MKT' if scenario == 'different_order' else req.order_type, time_in_force='DAY', allowed=True, policy_decision='allowed',
             approval_required=False, severity='ok', base_currency='EUR' if scenario == 'currency_mismatch' and req.order_type == 'STP' else 'USD',
-            estimated_notional_base=None if scenario == 'missing_notional' else req.quantity * (110 if req.order_type == 'LMT' else 100))
+            estimated_notional_base=None if scenario == 'missing_notional' else req.quantity * (110 if req.order_type == 'LMT' else 100),
+            exchange_rate_to_base=1)
+    async def account_risk():
+        calls.append('account_risk')
+        return AccountRiskSnapshotResponse(account='DU999' if scenario == 'risk_account_mismatch' else 'DU123',
+            base_currency='EUR' if scenario == 'risk_currency_mismatch' else 'USD',
+            summary_source='unavailable' if scenario == 'risk_source_missing' else 'request_scoped',
+            summary_observed_at=None if scenario == 'risk_source_missing' else datetime.now(UTC),
+            net_liquidation=None if scenario == 'net_missing' else 1_000_000,
+            gross_position_value=None if scenario == 'gross_missing' else 0,
+            position_count=1, open_order_count=0, connected_mode='paper', max_order_quantity=1000,
+            paper_order_submission_enabled=False)
     service.get_symbol_exposure = exposure
     service.get_execution_guardrails = guard
+    service.get_account_risk_snapshot = account_risk
     return service, calls
 
 
 async def test_preview_models_independent_fills_and_never_authorizes():
     service, calls = service_for()
     result = await service.preview_position_exit_oca(request())
-    assert calls == ['exposure', 'LMT', 'STP', 'exposure']
+    assert calls == ['exposure', 'LMT', 'STP', 'account_risk', 'exposure']
     assert result.both_legs_and_observed_sells_position == -4
     assert result.potential_short_quantity == 4
     assert not result.pair_approval_verified and not result.authorizes_execution
@@ -185,3 +205,73 @@ def test_pair_policy_propagates_blocked_leg():
     result = estimate_pair_policy(take_profit=leg, stop_loss=leg, open_order_count=0,
                                   position_if_both=Decimal(1), profile=service._policy_profile())
     assert any('individual leg is blocked' in item for item in result.blockers)
+
+
+async def test_pair_position_concentration_and_gross_proxy_compare_limits():
+    service, _ = service_for()
+    service._settings.risk_max_position_notional = 1000
+    service._settings.risk_max_symbol_concentration_pct = .1
+    service._settings.risk_max_daily_new_exposure = 1500
+    result = await service.preview_position_exit_oca(request())
+    assert result.combined_estimated_position_base == 1100
+    assert result.estimated_pair_concentration_percent == pytest.approx(.11)
+    assert result.estimated_pair_gross_proxy_base == 1540
+    assert any('position notional limit' in item for item in result.partial_pair_policy_blockers)
+    assert any('concentration limit' in item for item in result.partial_pair_policy_blockers)
+    assert any('gross proxy limit' in item for item in result.partial_pair_policy_blockers)
+    assert result.authorizes_execution is False
+
+
+@pytest.mark.parametrize('scenario', ['unpriced', 'risk_currency_mismatch', 'risk_source_missing'])
+async def test_pair_missing_price_or_identity_never_becomes_zero_exposure(scenario):
+    service, _ = service_for(scenario=scenario)
+    result = await service.preview_position_exit_oca(request())
+    assert result.combined_estimated_position_base is None
+    assert result.estimated_pair_concentration_percent is None and result.estimated_pair_gross_proxy_base is None
+    assert result.partial_pair_policy_blockers and not result.authorizes_execution
+
+
+@pytest.mark.parametrize('scenario', ['gross_missing', 'unmodeled', 'other_unpriced'])
+async def test_pair_unmodeled_or_missing_gross_does_not_produce_gross_proxy(scenario):
+    service, _ = service_for(scenario=scenario)
+    result = await service.preview_position_exit_oca(request())
+    assert result.combined_estimated_position_base == 1100
+    assert result.estimated_pair_gross_proxy_base is None
+    assert any('gross exposure proxy is unavailable' in item for item in result.partial_pair_policy_blockers)
+
+
+async def test_pair_missing_net_liquidation_does_not_guess_concentration():
+    service, _ = service_for(scenario='net_missing')
+    result = await service.preview_position_exit_oca(request())
+    assert result.combined_estimated_position_base == 1100 and result.estimated_pair_concentration_percent is None
+    assert any('net liquidation' in item for item in result.partial_pair_policy_blockers)
+
+
+async def test_pair_rejects_other_account_risk_snapshot():
+    service, _ = service_for(scenario='risk_account_mismatch')
+    with pytest.raises(TradingValidationError, match='account-risk observation does not match'):
+        await service.preview_position_exit_oca(request())
+
+
+async def test_higher_pending_price_increases_pair_position_and_gross_estimates():
+    service, _ = service_for(scenario='high_pending')
+    result = await service.preview_position_exit_oca(request())
+    assert result.combined_estimated_position_base == 2000
+    assert result.estimated_pair_gross_proxy_base == 1720
+
+
+async def test_other_contract_pending_orders_are_included_only_with_matching_currency():
+    service, _ = service_for(scenario='other_valued')
+    result = await service.preview_position_exit_oca(request())
+    assert result.estimated_pair_gross_proxy_base == 1740
+    service, _ = service_for(scenario='other_currency_mismatch')
+    result = await service.preview_position_exit_oca(request())
+    assert result.estimated_pair_gross_proxy_base is None
+    assert any('gross exposure proxy is unavailable' in item for item in result.partial_pair_policy_blockers)
+
+
+async def test_other_order_without_positive_valuation_does_not_create_gross_proxy():
+    service, _ = service_for(scenario='other_zero')
+    result = await service.preview_position_exit_oca(request())
+    assert result.estimated_pair_gross_proxy_base is None
+    assert any('gross exposure proxy is unavailable' in item for item in result.partial_pair_policy_blockers)

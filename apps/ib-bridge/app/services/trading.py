@@ -3437,11 +3437,15 @@ class TradingService:
         stop_loss = await self.get_execution_guardrails(
             OrderPreviewRequest(**common, order_type="STP", stop_price=request.stop_loss_price),
             expected_account=accounts[0])
+        account_risk = await self.get_account_risk_snapshot()
         final_exposure = await self.get_symbol_exposure(instrument_type=request.instrument_type, symbol=request.symbol,
             exchange=request.exchange, currency=request.currency, primary_exchange=request.primary_exchange)
         async with self._request_lock:
             await self._verify_risk_session(generation, accounts, "Broker session changed during OCA preview")
-        fields = ("con_id", "current_position", "open_sell_quantity", "open_buy_quantity", "open_order_count")
+        fields = ("con_id", "current_position", "open_sell_quantity", "open_buy_quantity", "open_order_count",
+                  "highest_known_open_order_price", "open_orders_without_known_price", "unmodeled_position_count",
+                  "other_open_order_count", "other_open_orders_unvalued", "other_open_order_base_currency",
+                  "other_open_order_estimated_base_notional")
         if any(getattr(exposure, field) != getattr(final_exposure, field) for field in fields):
             raise TradingValidationError("OCA preview exposure changed during observation")
         if self._client.connected_mode != mode:
@@ -3463,12 +3467,23 @@ class TradingService:
             raise TradingValidationError("OCA preview scenario exceeds supported range") from exc
         if not math.isfinite(projected) or not math.isfinite(short):
             raise TradingValidationError("OCA preview scenario exceeds supported range")
-        from app.services.oca_pair_policy import estimate_pair_policy
+        if account_risk.account is not None and account_risk.account != accounts[0]:
+            raise TradingValidationError("OCA preview account-risk observation does not match the selected account")
+        if account_risk.connected_mode != mode:
+            raise TradingValidationError("OCA preview account-risk mode does not match the broker session")
+        from app.services.oca_pair_policy import estimate_pair_exposure, estimate_pair_policy
+        profile = self._policy_profile()
         pair = estimate_pair_policy(take_profit=take_profit, stop_loss=stop_loss,
-            open_order_count=exposure.open_order_count, position_if_both=both, profile=self._policy_profile())
+            open_order_count=exposure.open_order_count, position_if_both=both, profile=profile)
+        pair_exposure = estimate_pair_exposure(take_profit=take_profit, stop_loss=stop_loss, pair=pair,
+            exposure=exposure, account_risk=account_risk, quantity=request.quantity, position_if_both=both, profile=profile)
         return OcaPairRiskPreviewResponse(account=accounts[0], con_id=exposure.con_id,
             combined_estimated_notional_base=pair.combined_notional, estimate_base_currency=pair.base_currency,
-            pair_approval_may_be_required=pair.approval_may_be_required, partial_pair_policy_blockers=pair.blockers,
+            pair_approval_may_be_required=pair.approval_may_be_required,
+            combined_estimated_position_base=pair_exposure.position_base,
+            estimated_pair_concentration_percent=pair_exposure.concentration_percent,
+            estimated_pair_gross_proxy_base=pair_exposure.gross_proxy_base,
+            partial_pair_policy_blockers=pair.blockers + pair_exposure.blockers,
             observed_position=position, observed_open_sell_quantity=open_sells, quantity_per_leg=request.quantity,
             both_legs_and_observed_sells_position=projected, potential_short_quantity=short,
             take_profit_guardrails=take_profit, stop_loss_guardrails=stop_loss, observed_at=datetime.now(UTC))

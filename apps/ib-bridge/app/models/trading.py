@@ -1566,6 +1566,9 @@ class OcaPairRiskPreviewResponse(BaseModel):
     both_legs_and_observed_sells_position: float
     potential_short_quantity: float
     combined_estimated_notional_base: float | None = None
+    combined_estimated_position_base: float | None = None
+    estimated_pair_concentration_percent: float | None = None
+    estimated_pair_gross_proxy_base: float | None = None
     estimate_base_currency: str | None = None
     pair_approval_may_be_required: bool | None = None
     partial_pair_policy_blockers: list[str] = Field(default_factory=list)
@@ -1577,7 +1580,8 @@ class OcaPairRiskPreviewResponse(BaseModel):
     notice: str = ("Independent full fills of both OCA legs and observed pending sells are a scenario, "
                    "not a bound on execution, broker visibility, price or future position. Observations are not atomic. Per-leg guardrails "
                    "and combined estimates do not establish full pair limits or approval. Aggregate notional "
-                   "is twice the larger observed leg estimate, not a price bound or cumulative daily exposure. "
+                   "is twice the larger observed leg estimate. Position, concentration and gross are partial proxies, "
+                   "not price bounds, complete broker exposure or cumulative daily exposure. "
                    "OCA submission remains blocked.")
 
 

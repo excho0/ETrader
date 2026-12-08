@@ -135,8 +135,11 @@ distributed risk decisions atomic or make partial multi-leg submissions recovera
 leg guardrails plus a hypothetical position if both legs and observed pending
 sells fill. It compares twice the larger observed leg notional estimate with the
 configured per-trade and approval thresholds and counts both new orders. These
-partial checks are deliberately conservative comparisons, not a price bound,
-a complete pair-risk assessment, cumulative daily exposure or pair approval.
+partial checks compare an observed-price position estimate, concentration and
+gross-exposure proxy against their configured limits when the required account,
+price, conversion and pending-order data are available. Missing or inconsistent
+data stay unavailable; none of these estimates is a price bound, complete
+pair-risk assessment, cumulative daily exposure or pair approval.
 Observations are non-atomic and may omit broker activity; the preview never
 authorizes submission. New OCA exits are blocked pending pair-aware risk,
 approval and recovery controls.
