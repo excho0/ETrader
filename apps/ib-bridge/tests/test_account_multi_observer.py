@@ -195,3 +195,14 @@ async def test_replaced_callbacks_fail_closed(when):
     with pytest.raises(TradingConnectionError, match="callbacks changed|ambiguous"):
         await observer.observe(account="DU123", ledger_only=True)
     assert client.cancelled == ([] if when == "before" else [123])
+
+
+async def test_existing_request_identity_is_never_overwritten():
+    client = Client()
+    observer = AccountMultiObserver(client)
+    existing = client.ib.wrapper.startReq(123)
+    with pytest.raises(TradingConnectionError, match="conflicting"):
+        await observer.observe(account="DU123", ledger_only=True)
+    assert client.ib.wrapper._futures[123] is existing and not existing.done()
+    assert not observer.owned and not client.cancelled
+    client.ib.wrapper._endReq(123)
