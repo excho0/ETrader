@@ -1,0 +1,213 @@
+import json
+import subprocess
+
+import pytest
+
+from scripts.deployment_preflight import _inspect, assess
+
+
+AGENT_SECRET = "agent-private-token-0123456789abcdef"
+EXEC_SECRET = "execute-private-token-0123456789abcd"
+
+
+def container(environment=None, host="127.0.0.1", mode="bridge"):
+    env = {
+        "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false", "MCP_STDIO_AUTH_BYPASS": "false",
+        "ALLOW_LIVE_ORDERS": "false", "ALLOW_PAPER_ORDERS": "false", "ENABLE_PAPER_MARGIN_PREVIEW": "false", "IB_READ_ONLY": "true", "ENV": "prod",
+        "IB_TARGET_MODE": "paper", "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
+    }
+    env.update(environment or {})
+    return {"Config": {"Env": [f"{key}={value}" for key, value in env.items()]},
+            "State": {"Running": True}, "HostConfig": {"NetworkMode": mode},
+            "NetworkSettings": {"Ports": {"8040/tcp": [{"HostIp": host, "HostPort": "8040"}]}}}
+
+
+def test_safe_explicit_configuration_and_no_credential_leak():
+    result = assess(container(), container(host="::1"))
+    assert result["blocker_count"] == 0
+    serialized = json.dumps(result)
+    assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
+    assert "does not verify" in result["notice"]
+    assert "broker-side read-only enforcement" in result["notice"]
+
+
+def test_wildcard_ipv4_ipv6_and_auth_bypasses_are_blockers():
+    bridge = container({"AUTH_ENABLED": "false", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "true",
+                        "MCP_STDIO_AUTH_BYPASS": "true", "ALLOW_LIVE_ORDERS": "true", "ENABLE_PAPER_MARGIN_PREVIEW": "true"}, host="0.0.0.0")
+    result = assess(bridge, container(host="::"))
+    codes = {item["code"] for item in result["findings"]}
+    assert {"bridge_port_exposed", "broker_port_exposed", "auth_unsafe", "mcp_http_bypass_unsafe",
+            "mcp_stdio_bypass_unsafe", "live_orders_unsafe", "paper_margin_preview_unsafe"} <= codes
+    assert AGENT_SECRET not in json.dumps(result)
+
+
+def test_missing_explicit_settings_and_missing_broker_are_not_reported_safe():
+    bridge = container()
+    bridge["Config"]["Env"] = []
+    result = assess(bridge, None)
+    codes = {item["code"] for item in result["findings"]}
+    assert {"auth_unknown", "mcp_http_bypass_unknown", "mcp_stdio_bypass_unknown", "live_orders_unknown",
+            "tokens_invalid", "environment_not_prod", "target_not_explicit", "broker_not_inspected", "paper_margin_preview_unknown"} <= codes
+    assert result["blocker_count"] > 0
+
+
+def test_host_network_and_stopped_or_unhealthy_containers_are_blocked():
+    bridge = container(mode="host")
+    bridge["State"] = {"Running": False, "Health": {"Status": "unhealthy"}}
+    codes = {item["code"] for item in assess(bridge, container())["findings"]}
+    assert {"bridge_host_network", "bridge_not_running", "bridge_unhealthy"} <= codes
+
+
+def test_docker_errors_never_include_raw_output(monkeypatch):
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, "docker", output=AGENT_SECRET, stderr=EXEC_SECRET)
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(RuntimeError) as result:
+        _inspect("bridge")
+    assert AGENT_SECRET not in str(result.value) and EXEC_SECRET not in str(result.value)
+
+
+@pytest.mark.parametrize("target", ["bridge", "broker"])
+def test_shared_container_network_is_not_mistaken_for_unpublished_ports(target):
+    bridge, broker = container(), container()
+    shared = bridge if target == "bridge" else broker
+    shared["HostConfig"]["NetworkMode"] = "container:another-container"
+    shared["NetworkSettings"]["Ports"] = {}
+    result = assess(bridge, broker)
+    assert f"{target}_shared_network" in {item["code"] for item in result["findings"]}
+    assert "another-container" not in json.dumps(result)
+
+
+def test_invalid_network_mode_is_unknown():
+    bridge = container()
+    bridge["HostConfig"]["NetworkMode"] = 1
+    assert "bridge_network_unknown" in {item["code"] for item in assess(bridge, container())["findings"]}
+
+
+@pytest.mark.parametrize(('value', 'expected'), [('true', 'paper_margin_preview_unsafe'), ('invalid', 'paper_margin_preview_unknown')])
+def test_preview_must_be_explicitly_disabled(value, expected):
+    result = assess(container({'ENABLE_PAPER_MARGIN_PREVIEW': value}), container())
+    assert expected in {item['code'] for item in result['findings']}
+    assert result['blocker_count'] > 0
+
+def test_case_insensitive_shadowing_cannot_pass_preflight(monkeypatch):
+    from app.core.config import Settings
+
+    bridge = container()
+    bridge["Config"]["Env"] += ["env=dev", "auth_enabled=false"]
+    # Reproduce the effective settings resolution rather than assuming how case variants are handled.
+    for entry in bridge["Config"]["Env"]:
+        key, _, value = entry.partition("=")
+        monkeypatch.setenv(key, value)
+    runtime = Settings(_env_file=None)
+    assert runtime.env == "dev" and not runtime.auth_enabled
+    result = assess(bridge, container())
+    assert result["blocker_count"] > 0
+    assert "environment_ambiguous" in {item["code"] for item in result["findings"]}
+    assert AGENT_SECRET not in json.dumps(result) and EXEC_SECRET not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["AUTH_ENABLED=true"],
+        ["auth_enabled=true"],
+        ["ENV=prod"],
+        ["env=prod"],
+        ["AUTH_AGENT_TOKEN=" + AGENT_SECRET],
+        ["auth_agent_token=" + AGENT_SECRET],
+        [None],
+        ["NO_EQUALS"],
+        ["=missing_key"],
+        ["INVALID=bad\x00value"],
+    ],
+)
+def test_duplicate_case_variant_or_malformed_environment_fails_closed_without_values(extra):
+    bridge = container()
+    bridge["Config"]["Env"] += extra
+    result = assess(bridge, container())
+    assert "environment_ambiguous" in {item["code"] for item in result["findings"]}
+    assert result["blocker_count"] > 0
+    assert AGENT_SECRET not in json.dumps(result) and EXEC_SECRET not in json.dumps(result)
+
+
+def test_unrelated_case_variant_does_not_make_security_configuration_ambiguous():
+    bridge = container()
+    bridge["Config"]["Env"] += ["EXAMPLE=one", "example=two"]
+    assert "environment_ambiguous" not in {
+        item["code"] for item in assess(bridge, container())["findings"]
+    }
+
+
+@pytest.mark.parametrize("env", [None, {}, "not-a-list"])
+def test_invalid_container_environment_is_blocked(env):
+    bridge = container()
+    bridge["Config"]["Env"] = env
+    result = assess(bridge, container())
+    assert "environment_ambiguous" in {item["code"] for item in result["findings"]}
+    assert result["blocker_count"] > 0
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "code"),
+    [
+        ("ENV", "PROD", "environment_not_prod"),
+        ("IB_TARGET_MODE", "PAPER", "target_not_explicit"),
+        ("IB_TARGET_MODE", "LIVE", "target_not_explicit"),
+    ],
+)
+def test_preflight_rejects_values_runtime_literals_do_not_accept(key, value, code):
+    result = assess(container({key: value}), container())
+    assert code in {item["code"] for item in result["findings"]}
+    assert result["blocker_count"] > 0
+
+
+def test_uppercase_literal_values_do_not_match_runtime_settings():
+    from pydantic import ValidationError
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, env="PROD")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, env="test", ib_target_mode="PAPER")
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "code"),
+    [
+        ("AUTH_ENABLED", " true ", "auth_unknown"),
+        ("MCP_STDIO_AUTH_BYPASS", " false ", "mcp_stdio_bypass_unknown"),
+        ("ALLOW_LIVE_ORDERS", " false ", "live_orders_unknown"),
+    ],
+)
+def test_whitespace_padded_booleans_are_not_mistaken_for_effective_values(key, value, code):
+    result = assess(container({key: value}), container())
+    assert code in {item["code"] for item in result["findings"]}
+    assert result["blocker_count"] > 0
+
+
+@pytest.mark.parametrize(('key', 'value', 'expected'), [
+    ('IB_READ_ONLY', 'false', 'broker_read_only_unsafe'),
+    ('IB_READ_ONLY', 'invalid', 'broker_read_only_unknown'),
+    ('IB_READ_ONLY', ' true ', 'broker_read_only_unknown'),
+    ('ALLOW_PAPER_ORDERS', 'true', 'paper_orders_unsafe'),
+    ('ALLOW_PAPER_ORDERS', 'invalid', 'paper_orders_unknown'),
+    ('ALLOW_PAPER_ORDERS', ' false ', 'paper_orders_unknown'),
+])
+def test_preflight_requires_explicit_safe_paper_settings(key, value, expected):
+    result = assess(container({key: value}), container())
+    assert expected in {finding['code'] for finding in result['findings'] if finding['severity'] == 'blocker'}
+    assert result['blocker_count'] > 0
+    assert AGENT_SECRET not in json.dumps(result) and EXEC_SECRET not in json.dumps(result)
+
+
+@pytest.mark.parametrize(('key', 'expected'), [
+    ('IB_READ_ONLY', 'broker_read_only_unknown'),
+    ('ALLOW_PAPER_ORDERS', 'paper_orders_unknown'),
+])
+def test_missing_paper_safety_setting_is_a_blocker(key, expected):
+    bridge = container()
+    bridge['Config']['Env'] = [item for item in bridge['Config']['Env'] if not item.startswith(key + '=')]
+    result = assess(bridge, container())
+    assert expected in {finding['code'] for finding in result['findings'] if finding['severity'] == 'blocker'}
+    assert result['blocker_count'] > 0

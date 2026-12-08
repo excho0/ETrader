@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from uuid import uuid4
 
 from ib_async import Contract, Order, Stock
 
 from app.models.trading import InstrumentContractSpec
 from app.services.products.base import ProductAdapter
+from app.services.products.qualification_session import (capture_qualification_session, require_qualification_session,
+                                                         require_qualified_identity)
 
 
 class StockProductAdapter(ProductAdapter):
@@ -51,6 +55,7 @@ class StockProductAdapter(ProductAdapter):
         spec: InstrumentContractSpec,
     ) -> Contract:
         await client.ensure_connected()
+        broker, generation = capture_qualification_session(client)
         candidate_specs = self._candidate_specs(spec)
 
         errors: list[str] = []
@@ -61,18 +66,22 @@ class StockProductAdapter(ProductAdapter):
                 currency=spec.currency,
                 primaryExchange=candidate["primaryExchange"],
             )
+            require_qualification_session(client, broker, generation)
             try:
-                qualified = await client.ib.qualifyContractsAsync(contract)
-            except Exception as exc:
+                qualified = await broker.qualifyContractsAsync(contract)
+            except Exception:
+                require_qualification_session(client, broker, generation)
+                # Broker exception text can contain account or other private data.
                 errors.append(
                     f"{contract.exchange}/{getattr(contract, 'primaryExchange', None) or '-'} -> "
-                    f"{exc.__class__.__name__}: {exc}"
+                    "broker request failed; details withheld"
                 )
                 continue
 
-            qualified_contracts = [item for item in qualified if item is not None]
-            if qualified_contracts:
-                return qualified_contracts[0]
+            require_qualification_session(client, broker, generation)
+            if qualified == []:
+                continue
+            return require_qualified_identity(qualified, security_type="STK", symbol=spec.symbol, currency=spec.currency)
 
         raise ValueError(
             f"Unable to qualify contract for symbol={spec.symbol}; tried "
@@ -146,8 +155,14 @@ class StockProductAdapter(ProductAdapter):
         limit_price: float | None,
         stop_price: float | None,
         time_in_force: str,
+        binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
+        market_quote_times: tuple[datetime | None, datetime | None] | None = None,
+        account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "STK")
         order = Order()
         order.action = action
         order.totalQuantity = quantity
@@ -160,7 +175,8 @@ class StockProductAdapter(ProductAdapter):
         if order_type == "STP LMT":
             order.lmtPrice = limit_price
             order.auxPrice = stop_price
-        return client.ib.placeOrder(qualified_contract, order)
+        return client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-0", market_quote_times=market_quote_times,
+            account_observed_at=account_observed_at, require_account_observation=True)
 
     async def place_bracket_order(
         self,
@@ -173,8 +189,13 @@ class StockProductAdapter(ProductAdapter):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
+        account_observed_at: datetime | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "STK")
         orders = client.ib.bracketOrder(
             action=action,
             quantity=quantity,
@@ -182,10 +203,15 @@ class StockProductAdapter(ProductAdapter):
             takeProfitPrice=take_profit_price,
             stopLossPrice=stop_loss_price,
         )
+        # Reject any OCA-labelled bracket before sending its first leg.
+        if any(getattr(order, "ocaGroup", "") for order in orders):
+            from app.services.oca_safety import require_verified_oca_controls
+            require_verified_oca_controls()
         trades: list = []
-        for order in orders:
+        for index, order in enumerate(orders):
             order.tif = time_in_force
-            trades.append(client.ib.placeOrder(qualified_contract, order))
+            trades.append(client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-{index}",
+                account_observed_at=account_observed_at, require_account_observation=(index == 0)))
         return trades
 
     async def place_position_exit_oca(
@@ -197,8 +223,14 @@ class StockProductAdapter(ProductAdapter):
         take_profit_price: float,
         stop_loss_price: float,
         time_in_force: str,
+        binding: tuple[int, str],
+        expected_con_id: int,
+        broker_reference: str,
     ):
+        from app.services.oca_safety import require_verified_oca_controls
+        require_verified_oca_controls()
         qualified_contract = await self.qualify_contract(client, spec)
+        client._assert_expected_contract(qualified_contract, expected_con_id, "STK")
         oca_group = f"etrader-exit-{spec.symbol}-{uuid4()}"
 
         take_profit = Order()
@@ -219,6 +251,6 @@ class StockProductAdapter(ProductAdapter):
         stop_loss.ocaGroup = oca_group
         stop_loss.ocaType = 1
 
-        tp_trade = client.ib.placeOrder(qualified_contract, take_profit)
-        sl_trade = client.ib.placeOrder(qualified_contract, stop_loss)
+        tp_trade = client._place_bound_paper_order(qualified_contract, take_profit, binding, f"{broker_reference}-0")
+        sl_trade = client._place_bound_paper_order(qualified_contract, stop_loss, binding, f"{broker_reference}-1")
         return oca_group, tp_trade, sl_trade

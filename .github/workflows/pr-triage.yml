@@ -13,9 +13,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
+      - name: Explain non-default PR targets
+        if: github.event.action == 'opened' || github.event.action == 'reopened'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const {data: repository} = await github.rest.repos.get({owner, repo});
+            const defaultBranch = repository.default_branch;
+            const baseBranch = context.payload.pull_request.base.ref;
+            if (baseBranch === defaultBranch) return;
+
+            const marker = '<!-- etrader-pr-base-guidance-v1 -->';
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: context.issue.number
+            });
+            if (comments.some(comment => comment.body?.includes(marker))) return;
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: context.issue.number,
+              body: `${marker}\nThis PR targets \`${baseBranch}\`, while the repository default branch is \`${defaultBranch}\`. If this is intentionally stacked, link the parent PR and state the merge order so the change can be tracked through to \`${defaultBranch}\`. Otherwise, change the base branch to \`${defaultBranch}\`.`
+            });
       - name: Assign author when permitted
         if: github.event.action == 'opened' && github.event.pull_request.user.type != 'Bot' && toJSON(github.event.pull_request.assignees) == '[]'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const {owner, repo} = context.repo;

@@ -32,5 +32,66 @@ jobs:
         run: |
           uv export --locked --no-dev --no-hashes --no-emit-project --format requirements-txt --output-file "$RUNNER_TEMP/etrader-requirements.txt" > /dev/null
           uv run --locked pip-audit --disable-pip --no-deps --progress-spinner off -r "$RUNNER_TEMP/etrader-requirements.txt"
+      - name: Export lock-derived Python dependency SBOM
+        run: |
+          uv export --locked --no-dev --no-emit-project --format cyclonedx1.5 --output-file "$RUNNER_TEMP/etrader-python-lock.cdx.json" > /dev/null
+          python -c 'import json, os; p=os.path.join(os.environ["RUNNER_TEMP"], "etrader-python-lock.cdx.json"); b=json.load(open(p)); assert b["bomFormat"] == "CycloneDX" and b["specVersion"] == "1.5" and b.get("components")'
+      - name: Upload Python dependency SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: etrader-python-lock-sbom
+          path: ${{ runner.temp }}/etrader-python-lock.cdx.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Build container
         run: docker build -t etrader-bridge-ci .
+      - name: Test isolated non-root container
+        run: |
+          args=(--rm --network none
+            -e ENV=prod -e AUTH_ENABLED=true
+            -e AUTH_AGENT_TOKEN=synthetic-agent-token-0123456789
+            -e AUTH_EXECUTE_TOKEN=synthetic-execute-token-0123456789
+            -e MCP_HTTP_LOCALHOST_AUTH_BYPASS=false -e MCP_STDIO_AUTH_BYPASS=false
+            -e IB_TARGET_MODE=paper -e IB_READ_ONLY=true -e AUTO_CONNECT_ON_STARTUP=false -e IB_AUTO_RECONNECT=false
+            -e ALLOW_PAPER_ORDERS=false -e ALLOW_LIVE_ORDERS=false -e ENABLE_PAPER_MARGIN_PREVIEW=false)
+          docker run "${args[@]}" etrader-bridge-ci python -m scripts.container_smoke
+          docker run "${args[@]}" etrader-bridge-ci sh scripts/container_http_smoke.sh
+      - name: Generate image SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: etrader-bridge-ci
+          format: spdx-json
+          output-file: ${{ runner.temp }}/etrader-image.spdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Upload image SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: etrader-image-sbom
+          path: ${{ runner.temp }}/etrader-image.spdx.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Smoke test isolated container
+        run: |
+          docker run --rm --network none \
+            -e ENV=test -e AUTH_ENABLED=true \
+            -e AUTH_AGENT_TOKEN=synthetic-agent-token-0123456789 \
+            -e AUTH_EXECUTE_TOKEN=synthetic-execute-token-0123456789 \
+            -e MCP_HTTP_LOCALHOST_AUTH_BYPASS=false -e MCP_STDIO_AUTH_BYPASS=false \
+            -e AUTO_CONNECT_ON_STARTUP=false -e IB_AUTO_RECONNECT=false \
+            -e IB_TARGET_MODE=paper -e IB_READ_ONLY=true \
+            -e ALLOW_PAPER_ORDERS=false -e ALLOW_LIVE_ORDERS=false \
+            etrader-bridge-ci python -m scripts.container_release_smoke
+      - name: Package the tested image for publication
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: python scripts/image_artifact.py create --directory "$RUNNER_TEMP/etrader-tested-image" --commit "$GITHUB_SHA" --image etrader-bridge-ci:latest
+      - name: Upload tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: etrader-tested-image
+          path: ${{ runner.temp }}/etrader-tested-image/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

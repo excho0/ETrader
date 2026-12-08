@@ -80,13 +80,18 @@ Mandates should stay narrow:
 
 For one-off trades, create a one-use mandate with a short expiry instead of using a separate approval model.
 
+Mandate creation, approval, rejection, revocation and consumption commit their
+SQLite state and audit event together. Audit actors are self-reported labels,
+not independently verified identities. This transaction does not cover broker
+activity or prove order submission, acknowledgement or execution.
+
 ## Environment
 
 Typical local settings:
 
 ```sh
-IB_TARGET_MODE=auto
-IB_PREFERRED_MODE=live
+IB_TARGET_MODE=paper
+IB_PREFERRED_MODE=paper
 IB_GATEWAY_HOST=127.0.0.1
 IB_GATEWAY_PAPER_PORT=4002
 IB_GATEWAY_LIVE_PORT=4001
@@ -97,8 +102,10 @@ IB_TWS_HOST=docker.host.internal
 IB_TWS_PAPER_PORT=7497
 IB_TWS_LIVE_PORT=7496
 IB_CLIENT_ID=11
-IB_READ_ONLY=false
-ALLOW_PAPER_ORDERS=true
+IB_PAPER_ACCOUNT=your-paper-account-id
+IB_READ_ONLY=true
+ALLOW_PAPER_ORDERS=false
+ENABLE_PAPER_MARGIN_PREVIEW=false
 ALLOW_LIVE_ORDERS=false
 ENV=dev
 AUTH_ENABLED=true
@@ -110,25 +117,172 @@ MCP_HTTP_ISSUER_URL=http://localhost:8040
 MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
 ```
 
+`IB_REQUEST_TIMEOUT_SECONDS` defaults to 30 and must be finite, greater than zero,
+and no more than 300 seconds. Update existing configurations outside this range
+before deploying; invalid values prevent startup. Account-summary observation
+uses this as a per-step timeout, subject to cooperative async cancellation.
+
 ## Live Safety
 
-Live order creation is blocked by default even if the bridge is connected to a live broker session.
+Real-money order submission is **not ready**. Keep `ALLOW_LIVE_ORDERS=false`
+and `IB_READ_ONLY=true` until the outstanding risk, reconciliation and
+operational blockers have been resolved and independently reviewed. A live
+connection or successful preview does not establish that execution is safe.
 
-To permit new live orders, all of the following should be true:
+Configured trade, position, gross exposure and approval-notional limits are in
+the verified account's base currency. Guardrail responses retain the original
+instrument-currency estimates and also show converted base-currency estimates and
+the exchange rate used. Missing account identity or FX blocks comparison rather
+than treating an unconverted number as safe. Existing approval mandates that lack
+an account and base-currency scope cannot be used and must be recreated.
 
-- `IB_TARGET_MODE=live` or the bridge actually resolves to `connected_mode=live`
-- `IB_READ_ONLY=false`
-- `ALLOW_LIVE_ORDERS=true`
-- the execute token is used
-- approval and preview flows pass
-- approval mandates, if used, are scoped narrowly and reviewed before approval
+Paper order creation requires an explicit `IB_PAPER_ACCOUNT` that
+matches the sole managed account in the connected paper-target session. The
+bridge captures that session before order risk evaluation,
+binds each order to that account, and rejects a changed session before submission.
+This checks configured target and session identity; a port alone does not prove
+the account is simulated, so verify the account in IBKR too. This does not make
+distributed risk decisions atomic or make partial multi-leg submissions recoverable.
+`POST /api/v1/trading/positions/exit/oca/preview` and the MCP tool
+`trading_preview_position_exit_oca` require preview scope and return individual
+leg guardrails plus a hypothetical position if both legs and observed pending
+sells fill. It compares twice the larger observed leg notional estimate with the
+configured per-trade and approval thresholds and counts both new orders. These
+partial checks compare an observed-price position estimate, concentration and
+gross-exposure proxy against their configured limits when the required account,
+price, conversion and pending-order data are available. Missing or inconsistent
+data stay unavailable. The local account-observation age must not exceed
+`RISK_ACCOUNT_OBSERVATION_MAX_AGE_SECONDS` (default 30); this does not prove the
+underlying broker values are fresh. None of these estimates is a price bound, complete
+pair-risk assessment, cumulative daily exposure or pair approval.
+Observations are non-atomic and may omit broker activity; the preview never
+authorizes submission. `POST /api/v1/trading/positions/exit/oca/approval-mandate`
+and `trading_create_oca_pair_approval_mandate` create a one-use pending Paper
+approval request for an exact pair and request ID. Review its account, contract,
+prices, quantity, venue and non-atomic risk estimates before approving with the
+execute scope. Its fingerprint detects accidental scope inconsistency; it is not
+a cryptographic signature against a database administrator. Pair scopes now
+also bind all normalized request metadata. Older version-1 pair scopes remain
+readable but cannot prepare an intent; create a new request ID and mandate.
+An internal, uncalled primitive can atomically consume a version-2 pair mandate,
+record its audit event and create a pending intent under the durable execution
+guard. Do not invoke it manually: a pending intent blocks later submissions,
+and it is not permission to contact the broker. Pair mandates cannot approve a
+single order, and the OCA submission path remains blocked pending integration,
+partial-send recovery and broker verification.
+Use TWS or Gateway to inspect and manage existing broker orders; completed
+idempotent responses can still be replayed without submitting new orders.
+Order replacement is blocked in all modes until modification acknowledgement and
+risk checks are implemented and verified.
+For paper submissions the resolved contract ID must agree across the position,
+conflict, available quote and final order qualification. Reductions also recheck
+the position direction and remaining quantity before submission.
 
-Operational rule:
+Within one bridge process, creation, reduction and position-close
+requests serialize their checks and submission. This lock does not cover other
+processes, broker UI or other clients, and it does not prove that broker state is
+fresh or that an interrupted submission was not accepted. Use one bridge worker;
+do not treat the lock as a substitute for durable reservations and reconciliation.
 
-- `cancel`, `flatten`, and `close-position` remain the preferred emergency actions
-- do not enable `ALLOW_LIVE_ORDERS` until you have completed a paper smoke pass and a live runbook review
+All order submissions, close/reduce operations and OCA exits require
+a unique caller-provided `client_request_id`. Persist and reuse the same ID with
+the exact same request when retrying. Before a broker side effect the bridge stores
+a durable intent; an interrupted or otherwise unresolved attempt blocks subsequent
+order submissions, including requests with different IDs. Check the broker's own
+orders and executions before recovery. A stored response is only the last response
+observed by the bridge, not proof that the broker ultimately accepted or filled an
+order. Automatic reconciliation and clearing of unresolved intents are not yet
+implemented; keep LIVE disabled and do not delete the database to bypass a block.
+New order legs receive a derived broker `orderRef`, and diagnostic tools can look
+for matching account-scoped orders and fills cached by the current session. The
+reference and account are stored with the intent; older intents without an account
+need manual verification. A missing cached match does not prove non-submission.
+Replacements keep their original order reference and are not matched by this tool.
+These observations cannot clear an intent or establish broker-history completeness.
+
+Live order submission through the ordinary guardrail path is additionally blocked until
+the system can measure and verify cumulative daily exposure. Live order replacement is
+also blocked until it has equivalent risk checks. A gross-position snapshot is not a
+daily exposure counter. `ALLOW_LIVE_ORDERS=true` cannot override this blocker. Treat
+this as a production blocker, not a configurable limit.
+
+For read-only live-account observation and the required review, see the
+[production runbook](../../docs/production-runbook.md). If order state or
+connectivity is uncertain, inspect and manage orders directly in TWS or Gateway;
+the bridge may be disconnected or unable to see orders from other clients.
+
+Account and portfolio risk observations reject a changed broker session or
+managed-account list during collection. They do not select an account from a
+partial summary when multiple accounts are managed. Account position and order
+counts are account-scoped and become `null` when identity is unavailable. These
+checks do not prove that cached broker collections form a complete snapshot.
+Account-summary, position and open-order caches are tied to the active broker
+connection generation; a disconnect or reconnect invalidates the observation.
+Quote and market-snapshot caches also require an active unchanged connection,
+including when serving a cache hit; this does not guarantee quote freshness or
+broker entitlements.
+
+
+Historical bars with missing, nonfinite or inconsistent OHLC values are rejected
+instead of filling missing prices with zero. Level maps now expose explicitly
+named range and previous-bar fields. Legacy current-price, session, prior-day,
+rolling-day and VWAP fields remain `null` because session coverage is not
+established. A range volume-weighted bar average is available only for trade
+bars with usable broker averages and volume; it is not a verified session VWAP.
+Historical caches are scoped to the broker connection generation. Composite
+requests fail if the connection changes between frames, and their outer
+deadlines account for the number of broker requests and live/delayed fallback.
+
+Account and instrument P&L observations require a fresh callback from the
+selected managed broker account. If no callback arrives before the configured
+market-data timeout, values including position are `null`. `observed_at` is
+the local callback receipt time, not a broker timestamp or a guarantee that the
+data remains current. Requests open or reuse broker P&L subscriptions.
+For other broker position types, `trading_contract_pnl` and
+`POST /api/v1/trading/contracts/pnl` accept a contract ID, exchange and optional
+managed account/model. Combination and continuous-future IDs are excluded;
+missing callbacks return null values, not zero. Value and P&L currency are not
+independently established, and this observation is not derivative risk or
+execution support.
+The connection is limited to `PNL_MAX_ACTIVE_SUBSCRIPTIONS` (default 50).
+Use `trading_pnl_subscriptions` or `GET /api/v1/trading/pnl/subscriptions` to
+inspect local subscriptions, and `trading_cancel_pnl_subscription` or
+`POST /api/v1/trading/pnl/subscriptions/cancel` with account, model code and
+optional contract ID to release one. Cancellation requests do not cancel orders
+and do not prove broker acknowledgement. Other clients and connections are not
+covered by this local limit.
 
 ## Authentication
+
+Before a production rollout, inspect the running Docker settings without printing
+tokens or account data:
+
+```sh
+uv run python scripts/deployment_preflight.py --bridge etrader-ib-bridge --broker etrader-ib-tws
+```
+
+Use the gateway container name if applicable. An external broker cannot be
+inspected by this command and must be verified separately. Missing explicit
+security settings are reported as blockers, because image defaults can differ.
+This conservative check requires explicit `IB_READ_ONLY=true` and
+`ALLOW_PAPER_ORDERS=false`; enabling Paper submissions or omitting either setting
+is a blocker. `IB_READ_ONLY` is a bridge setting, not verification that TWS or
+Gateway enforces read-only access for this or other clients. Verify the broker
+setting separately. This check is for a read-only migration, not order authorization.
+Security-relevant environment names must appear once, in canonical uppercase:
+case variants or duplicate entries are blocked because application settings are
+case-insensitive and could resolve to a different value. Malformed environment
+records are also blocked without reporting their contents.
+The command exits 1 for blockers and 2 if Docker inspection fails. A clean report
+does not establish firewall coverage, credential strength, broker account mode,
+order safety, or readiness for live trading. This command does not change settings.
+
+The configured bridge log handlers suppress routine broker payloads, redact
+broker and trading diagnostics, and omit access-log URLs and client addresses.
+Known numeric IBKR error codes remain visible when available. This limits detail
+in logs and does not sanitize other containers, third-party handlers or historical
+log files. The separate audit database can contain sensitive trading details and
+must have its own access and retention controls.
 
 The service uses a simplified scoped token model:
 
@@ -145,10 +299,129 @@ Approval tools do not bypass execute-scope protection. Creating or reading a man
 
 HTTP routes are versioned under `/api/v1`.
 
+`POST /api/v1/trading/contracts/discover` and MCP `trading_discover_contracts`
+send an identifying contract description to IBKR's contract-details API. They
+return broker identifiers and product metadata, including derivative expiry,
+strike, multiplier, trading hours and combo legs when provided by IBKR. Use
+specific identifiers to avoid large ambiguous searches. IOPT warrants and
+structured products require a `con_id` or `local_symbol`. Contract IDs supplied
+in JSON/MCP must be integers between 1 and 2147483646; strings, booleans and
+floating-point values are rejected. Discovery reserves zero for a query identified
+by other fields. Update clients that previously sent IDs as strings before deploying.
+Results depend on the
+broker, account and entitlements; truncation limits the response, not the amount
+of data requested from IBKR. Discovery is read-only and does **not** indicate
+that a contract is supported by ETrader's quote, history, risk or execution
+paths. Generic read paths cover additional types with documented limitations;
+execution paths are restricted to stocks and forex and remain safety-blocked. In particular, the
+broker's shared combo contract ID is not a unique identity for a combination.
+Additional broker-supplied fields include security identifiers, underlying and
+expiration metadata, price magnifiers, optional delta-neutral components and
+bond details. Bond flags with the library's default false and a zero coupon are
+reported unknown because absence cannot be distinguished from an actual value.
+IBKR may omit fields or require entitlements; discovery does not validate order
+eligibility, pricing, contract risk or execution. See the [IBKR contract details
+reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
+The stock and FX qualification paths require one broker result with a valid
+contract ID and matching product type, symbol and currency. Comparison ignores
+case and surrounding whitespace, but does not infer symbol aliases; a broker
+canonicalization that changes the symbol is rejected and must be reviewed.
+This is stricter than accepting the first result, and may require clients to
+provide the broker's canonical symbol. Qualification does not authorize orders.
+
+Discovery accepts finite signed option strikes and delta-neutral reference
+prices because some futures markets can have negative prices. This does not
+change order validation or enable any product for execution.
+Venue-to-market-rule mappings are reported only when broker lists can be paired safely; missing or ambiguous mappings carry a warning. This does not validate an order.
+`GET /api/v1/trading/contracts/market-rules/{id}` and MCP `trading_market_rule`
+read broker price-band increments for a rule ID. Select the rule for the
+intended venue from contract discovery. The result includes the local observation
+time and whether it was reused from this client session. Because IBKR callbacks
+identify a rule rather than a unique request, a rule is requested at most once
+per client object; a failed request or reconnect requires a new client object
+before requesting that rule again. A client object also has a bounded number of
+unique rule observations; after the limit, create a new client object. Availability depends on the broker and a
+cached rule may change. These observations do not validate an order or establish
+trading permission. See [IBKR minimum increments](https://interactivebrokers.github.io/tws-api/minimum_increment.html).
+
+`POST /api/v1/trading/contracts/market-rules/resolve` and MCP
+`trading_contract_venue_market_rule` resolve one exact contract ID and an
+explicit venue to its broker-reported price bands. For example, the request
+body is `{"con_id": 265598, "exchange": "SMART", "reference_price": "100.00"}`.
+The optional decimal reference price selects the reported band at or below that
+price; it does not determine whether the price is a valid tick. Ambiguous
+mappings or changed broker sessions fail closed; missing venue or rule
+information is reported explicitly. Shared combination contract IDs require explicit leg
+identity and are not supported by this operation. The result is informational
+and never validates a price or authorizes execution.
+
+
+`POST /api/v1/trading/contracts/quote` and MCP `trading_generic_contract_quote`
+request a read-only quote by uniquely resolved contract ID and exchange, with a
+delayed-data fallback. Combo and continuous-future IDs are excluded from this
+generic path. Quote availability and freshness depend on IBKR permissions and
+reported data mode; a quote does not imply risk or order-execution support.
+Nonpositive bid, ask and last prices require a positive broker size to be
+reported. The displayed values do not establish execution-time freshness.
+Option model, bid, ask and last Greeks are returned separately when IBKR has
+already supplied them; they may be absent even when a price is available.
+`POST /api/v1/trading/contracts/history` and MCP
+`trading_generic_contract_history` request historical bars for one uniquely
+resolved contract, including an explicitly identified continuous future.
+Combination history is not implemented in this path. Response limits retain
+the latest bars and do not limit the upstream broker response. The source does
+not currently report historical data mode, so it is labeled `unknown`.
+`GET /api/v1/trading/contracts/market-depth-venues` and MCP
+`trading_market_depth_venues` list the broker's depth venue catalogue. This is
+not a depth subscription or proof of entitlement, contract coverage, complete
+books or execution support. IBKR's response has no request ID; after a timeout
+or cancellation the bridge requires a reconnect before retrying this request.
+
+`POST /api/v1/trading/contracts/option-chains` and MCP
+`trading_discover_option_chains` return IBKR option-chain parameters for a
+qualified underlying. A reported strike and expiry do not guarantee that their
+combination exists; qualify the individual option before using it. Response
+limits do not limit the upstream broker response.
+`GET /api/v1/trading/contracts/portfolio` and MCP `trading_generic_portfolio`
+expose account-scoped cached portfolio contracts, including derivative identity
+and explicit combination legs. Cached observations cannot prove broker snapshot
+completeness, current valuation or product-specific risk; reconciliation is
+therefore always reported incomplete. Multi-account sessions require an account.
+`GET /api/v1/trading/contracts/open-orders` and MCP `trading_generic_open_orders`
+show account-scoped orders visible in the current broker session, including
+contract identity and explicit legs. Orders from other sessions may be absent;
+an order without a broker-reported account is rejected as ambiguous.
+`GET /api/v1/trading/contracts/capabilities` and MCP
+`trading_contract_capabilities` list implemented paths by security type.
+Conditional paths do not establish broker availability, permissions, complete
+data or readiness for execution. LIVE execution remains blocked.
+`POST /api/v1/trading/contracts/stock-symbol-search` and MCP
+`trading_search_stock_symbols` search broker symbol/name candidates. Results can
+include other security types, so inspect `sec_type` and qualify a contract before
+use. The application limits returned matches; broker completeness is unknown and pacing applies to this connection only. Request IDs remain reserved for the client lifetime, including across reconnects; create a new client when the lifetime limit is reached or the broker object is replaced.
+`POST /api/v1/trading/contracts/combo-history` and MCP
+`trading_combo_contract_history` request broker-derived historical bars for
+explicit combination legs. Availability depends on the broker and entitlements;
+the returned data mode is unknown and the data does not approve execution.
+
+`GET /api/v1/trading/account/risk/portfolio` matches broker portfolio values
+by account, contract, type, currency and quantity, and converts stock market
+values to the account base currency using reported exchange rates. Missing or
+ambiguous inputs suppress aggregate totals. Boolean quantities or valuations,
+invalid contract IDs, duplicate identity rows, and a zero reported stock value
+for a nonzero position are not treated as established stock exposure.
+`valuation_complete` means only
+that these cached rows were arithmetically matched: `broker_snapshot_verified`
+remains false, and freshness and account-wide FX coverage are not established.
+For derivatives and FX positions, broker market values may be shown but gross
+exposure is not established; their presence makes aggregate valuation
+incomplete. Do not use these observations to authorize trades.
+
 Examples:
 
 - `GET /api/v1/`
 - `GET /api/v1/health`
+- `GET /api/v1/health/details` (diagnostics scope)
 - `GET /api/v1/trading/account`
 - `GET /api/v1/trading/orders/open`
 - `POST /api/v1/trading/orders/submit`
@@ -156,12 +429,310 @@ Examples:
 - `POST /api/v1/trading/orders/approval-mandate`
 - `POST /api/v1/trading/orders/approval-mandate/{mandate_id}/approve`
 
+The unauthenticated health endpoint returns only status and connection state and
+does not initiate a broker connection. Detailed account IDs, broker endpoint,
+client ID and policy diagnostics moved to the authenticated details endpoint;
+clients consuming those fields from `/health` must migrate. If authentication
+is deliberately disabled, the details endpoint is also unauthenticated, so do
+not expose that configuration outside a trusted isolated environment.
+
+The HTTP app and its process-wide MCP server must use identical authentication
+and MCP transport settings. App startup rejects mismatched settings instead of
+silently using different credentials or bypass policies. Configure these values
+before importing the server and restart the process after changing them. The app
+copies and revalidates supplied settings, including production requirements.
+
 ## Single-Client Model
 
 The trading app should own the broker session.
 
 - One shared IB client session is used by both REST and MCP.
-- Order placement, status, cancel, replace, and exit management should go through the app.
+- Order placement, status, cancellation, and exit management should go through the app. Order replacement is blocked until broker acknowledgement and risk checks are verified.
 - Separate external IB clients are acceptable only for manual debugging, not for normal automation.
 
 This keeps order visibility, approvals, audit logging, and lifecycle management consistent.
+
+Cancellation requests require the configured, writable paper account and an
+unchanged broker session. Bulk cancellation rejects the entire visible set if
+any order has an unknown or different account. It can cancel protective orders;
+inspect the selection before using it. Cancellation is asynchronous: the
+bulk response now uses `requested_order_ids` instead of `canceled_order_ids`; migrate
+consumers because those IDs indicate requests, not broker-confirmed cancellations.
+The `position_close_requests_submitted` audit event likewise records submissions,
+not confirmed flat positions; inspect broker orders and positions after success or
+failure, including when a bulk action stops after a partial submission.
+Bulk position close preserves each observed account, contract ID and primary
+exchange, validates the batch before submission, and rejects a requalified
+contract or verified Paper account that differs from the observed position.
+Positions may change after observation, and this does not prove a fill or a
+complete broker snapshot.
+If a request fails partway through, some cancellations may already have been
+sent; inspect the broker directly. LIVE cancellation is blocked until a
+protective-order and emergency policy has been reviewed.
+
+A paper submission remains unresolved until a matching broker status callback
+is observed for every leg, with the expected account, contract and order
+reference in the same session. A callback acknowledges receipt; it does not
+prove a fill or a final order state. Timeout, disconnect, or partial leg
+acknowledgement leaves the durable intent unresolved and blocks subsequent
+submissions; inspect broker state before recovery. Replacement is blocked until
+modification acknowledgement and risk checks are implemented. Existing
+unresolved intents are not cleared by these observations.
+
+Order submission, reduction, close, OCA and cancellation paths
+acquire a durable execution guard before broker-dependent checks. Cooperating
+updated processes sharing one reliable SQLite file cannot evaluate and submit
+concurrently. A process crash leaves the guard in place. Operators can inspect
+`GET /api/v1/trading/execution-guard` (diagnostics scope) or the MCP tool
+`trading_execution_guard_status`. The execute-scoped recovery endpoint
+`POST /api/v1/trading/execution-guard/recover-pre-effect` accepts the displayed
+`guard_id` and an `actor` label; MCP exposes `trading_recover_pre_effect_guard`.
+The actor is a self-reported audit label, not a verified human identity. Recovery
+is audited atomically and succeeds only if the original owner no longer holds
+the POSIX lock, the guard is provably pre-effect, the original lock file is
+intact, and no submission intent remains unresolved. It cannot recover legacy,
+effect-possible, or otherwise ambiguous guards. Investigate broker orders, fills,
+pending intents and partial cancellations in those cases; do not delete the guard
+or lock file as a shortcut. Keep the SQLite database and its `.execution.lock`
+file on the same reliable filesystem shared by cooperating processes; POSIX lock
+semantics on network filesystems require independent verification. Migration 011
+marks existing guards unknown, and older bridge versions fail closed when they
+try to create a guard after migration. Upgrade all processes together. The guard
+does not coordinate separate databases or external broker clients, or guarantee
+fresh broker state; LIVE remains blocked.
+
+Approval mandate decisions and use counts are read and updated in short SQLite
+write transactions. Bridge processes sharing the same SQLite database cannot
+consume the same final use or overwrite a newer revocation using a stale cache.
+This coordination does not extend across separate database files, unverified
+network filesystems, external broker clients, or deployments running older code.
+An approval can be consumed even if a later order step fails; inspect before
+creating another approval.
+
+Account risk and percentage sizing require one identifiable account and an
+unambiguous base currency; monetary fields are read only from that account and
+currency. Conflicting duplicate fields or exchange rates are unavailable rather
+than guessed. The unique NetLiquidation currency is used when IBKR does not
+provide an explicit base currency; this inference and account-summary freshness
+require broker validation before LIVE use.
+
+
+Paper market-order risk checks require a valid, positive, uncrossed bid and ask
+and compute the spread from those prices even if a prior close is available.
+This check does not establish per-side quote freshness or bound the eventual
+execution price; live execution remains blocked pending stronger controls.
+
+Market orders require recent, independently received live bid and ask price
+updates; `RISK_QUOTE_MAX_AGE_SECONDS` defaults to 5 seconds (maximum 60).
+The check applies even if delayed market orders are otherwise enabled. Receipt
+times are local application observations, not exchange timestamps or guarantees
+of executable prices. Missing, stale, future or mismatched timestamps fail
+closed. These checks do not establish LIVE readiness.
+
+The market-order bid and ask receipt times are checked again after contract
+qualification and after persisting the execution guard, before the broker
+submission call. The connection and Paper account binding are also checked again
+after persistence. If either quote side has expired during preparation,
+submission fails closed. Receipt time
+still does not guarantee exchange freshness or bound the execution price.
+
+Bridge market-data requests are serialized and detach stale cached ticker objects
+before a new subscription. Returned observations are snapshots. This prevents a
+prior subscription's values from being presented as new by this bridge, but does
+not establish external market-data entitlement, exchange freshness or execution
+price; other clients and subscriptions remain outside this protection.
+
+If the final quote-age guard rejects a single market order before entering the
+broker call, the matching durable intent is recorded as `not_sent`. That request
+ID remains consumed. If rejection occurs after the guard was marked
+`effect_possible`, the guard remains held even though the call was not entered;
+it blocks new submissions pending operator investigation. If the journal update
+fails, or the broker call was entered, the intent remains unresolved and also
+blocks new submissions pending reconciliation.
+
+The position-limit estimate considers each visible buy and sell order as
+independently fillable, including the proposed order. It can therefore block a
+reduction when existing exposure already exceeds policy. Still-open orders with
+zero or unavailable remaining quantity are conservatively counted at their full
+size. The gross check includes visible same-contract orders at the reference
+price; it does not cover all pending orders, external clients, execution-price
+changes or actual daily turnover. LIVE remains blocked pending reconciliation.
+
+Exposure checks request IBKR's current all-open-orders snapshot and combine it
+with session-cached orders. This widens visibility to other API clients but is
+not a subscription, cannot guarantee manual or external order coverage, and can
+be stale immediately. Snapshot timeout or cancellation blocks further snapshot
+requests until reconnect. Cancellation remains limited to orders associated with
+the connected API client; bulk cancellation refuses mixed-client selections.
+
+For visible orders on the same qualified contract, the highest usable reported
+limit or stop field is included in the pending and resulting-position valuation;
+the new order's own notional remains separately estimated. A visible same-contract
+order without a usable price blocks new submission. Only LMT, STP and STP LMT
+are currently valued, using their required type-specific price fields; trailing,
+market and other types remain unvalued even if an auxiliary field is populated.
+Stop triggers and sell limits do not cap future execution prices.
+These estimates do not establish complete cross-symbol or daily risk.
+
+Gross-risk estimates also include visible open orders on other stock and forex
+contracts when account, quantity, price and base-currency conversion are
+available. Orders that cannot be valued, including unsupported derivative
+units, block new submission rather than contributing zero. The estimate can
+use the highest applicable order field or a matching portfolio mark, but a mark
+cannot make an unsupported or incomplete order type valued; neither proves freshness or
+bounds execution price. It does not prove complete broker visibility or daily
+exposure accounting, and can conservatively block a reducing order.
+
+New orders are also blocked when an observed nonzero position has an unmodeled
+security type or multiplier. Broker gross position value alone is not a verified
+product exposure model. Missing position account identity is an error. Multiple
+nonzero position rows with the same account and contract ID are rejected as
+ambiguous instead of being summed.
+
+The execution-quality endpoint summarizes the quantity-weighted price of
+identifiable cached fills for one account, client, permanent order and contract.
+It does not use the current market price as an execution-time benchmark or
+infer slippage, order completion or commissions; `quality` is `unknown`. Missing,
+conflicting or corrected execution IDs, pending price revisions and shared BAG
+identities are rejected. The cache may be incomplete and this summary is not
+broker reconciliation. Existing consumers must handle the changed semantics and
+nullable instrument type. See [IBKR execution corrections](https://interactivebrokers.github.io/tws-api/executions_commissions.html).
+
+Recent execution reads are account-scoped, limited to the last 25 cached fills,
+and do not mutate order history. A fill may be partial or later corrected; even
+an empty response does not prove the broker has no other executions. In a
+multi-account session specify the account. Previous bridge versions may have
+written `broker_fill` lifecycle events labeled `Filled` for partial fills;
+verify those historical entries against broker order status and executions.
+Order-status lookup now reports a cached fill as `UNKNOWN` when no open trade is
+visible, because the fill alone does not establish final order status. Lookup
+requires a numeric broker order ID and one selected account; provide the
+optional `account` and `client_id` when needed. Conflicting clients, permanent
+IDs, contract IDs or missing identity cause an error instead of selecting an
+arbitrary order. Shared BAG IDs are not used to correlate separate combo
+records. The response is still a cached session observation and cannot prove
+that no other orders or fills exist; composite bracket IDs are not accepted.
+
+Market-session status without a contract is `unknown`; fixed weekday and clock
+hours do not establish holidays, early closes or venue-specific trading. Supply
+`con_id` and `exchange` to inspect one broker contract's indicative trading and
+liquid schedules. Missing coverage, invalid/ambiguous time zones and malformed
+or incomplete schedules produce unknown rather than a guessed state. Order-type
+eligibility is not inferred. Broker schedules can be stale and are not trading
+authorization. See [IBKR contract schedules](https://interactivebrokers.github.io/tws-api/contract_details.html).
+Consumers must handle nullable session and permission fields.
+
+Portfolio risk valuation cross-checks known position and portfolio rows by
+account, contract and quantity. `valuation_complete` only describes those
+observed rows; both collections come from broker caches and matching or empty
+collections cannot prove freshness or completeness. Accordingly the response
+also reports `broker_snapshot_verified=false`; it is not a trading authorization.
+Portfolio risk rows retain the broker security type, contract ID and multiplier.
+For types other than stocks and forex, `instrument_type` is null and any
+matched `broker_market_value` is shown only as broker-reported value; it is not
+treated as gross exposure or a loss bound. Aggregate valuation stays incomplete
+until product-specific risk is implemented. Combination IDs are not matched by
+ID alone because different leg sets may share the same ID.
+
+The broker reconciliation endpoint is an observational comparison, not proof
+of reconciliation: its order IDs can collide across clients, account scope and
+snapshot completeness are unverified, and it does not reconcile executions.
+It does not update lifecycle history and reports `reconciliation_complete=false`
+and `healthy=false`. Earlier versions may have written `BrokerMissing` lifecycle
+events based on incomplete observations; investigate those records against the
+broker rather than treating them as evidence of a terminal order.
+
+For an `OPT` or `FOP` generic quote, `model_sensitivity` is available only when
+IBKR supplies a usable multiplier and model delta. It reports the estimated
+premium change for one long contract per one unit of underlying price movement
+in the option quote currency. It is not maximum loss, margin, portfolio delta,
+assignment risk or execution approval. Greek timestamps are not established by
+the generic quote time; live data may require subscriptions for both option and
+underlying. Derivative execution remains disabled.
+
+For combination market data, `POST /api/v1/trading/contracts/combo-quote` and
+`trading_combo_contract_quote` accept a symbol, currency, exchange and ordered
+list of explicit legs (contract ID, ratio, action and leg exchange). The bridge
+requests a read-only BAG quote and falls back to delayed data when necessary.
+Signed bid/ask values, including zero and -1, are retained only when their
+reported size is positive; a missing size is not treated as a usable side.
+A previous close or last trade alone does not end the wait for a sized side.
+The result does not establish quote freshness, entitlement, fillability, risk
+limits or permission to trade. Availability depends on IBKR, venue and account
+subscriptions; this path has not been verified with a live broker subscription.
+See [IBKR spread contracts](https://interactivebrokers.github.io/tws-api/spread_contracts.html)
+and [market-data requests](https://interactivebrokers.github.io/tws-api/md_request.html).
+For inspection when combo history is unavailable, use
+`POST /api/v1/trading/contracts/combo-leg-history` or
+`trading_combo_leg_history` with the same input. Each leg is qualified and
+requested independently, with partial failures and bounded per-leg results.
+If the broker session changes, all collected bars are discarded. `complete`
+means each leg returned bars during the same session; it does not establish
+timestamp alignment, equal currency, data freshness, a combo price, or trading
+support. Do not add or subtract leg OHLC values as if they were observed combo
+trades. Availability must be verified per product and venue.
+
+
+Bridge-managed console and file handlers suppress routine Peewee SQL debug
+records and redact Peewee diagnostic messages and tracebacks. This does not
+sanitize historical logs, the SQLite database itself, separately configured
+handlers, or logs from other containers; protect and retain those separately.
+
+### Container base maintenance
+
+The Python base image uses a pinned multi-platform digest and the installer
+version is pinned to match CI. Dependabot checks the Dockerfile weekly and can
+propose base updates; review and rebuild those PRs promptly for security fixes.
+Operating-system packages are still resolved from the configured distribution
+repositories at build time, so this does not make the build bit-for-bit
+reproducible or replace image scanning and release provenance.
+
+### Submission status fields
+
+The policy profile separates configured order flags from current Paper binding
+prerequisites. `paper_order_submission_enabled` is false unless the existing
+local broker binding passes its Paper, writable connection and account checks;
+a true value is not an order approval and can change immediately. The account
+risk snapshot uses the same Paper status. LIVE submission is hard-blocked and
+`live_order_submission_enabled` remains false even if its configuration flag is
+true. Clients relying on the earlier flag-only meaning must handle this change.
+
+### Experimental Paper margin preview
+
+The guarded broker what-if path is disabled by default and supports only an
+explicit read-only Paper configuration with all order submission disabled. It
+is not an executable order or risk approval and has not been verified against
+a broker in its current implementation. See [Paper margin preview](docs/paper-margin-preview.md)
+for prerequisites, limitations and the broker API reference.
+
+Option-chain request IDs remain reserved for the client lifetime to discard late callbacks. Local response limits do not cap upstream broker data; large or malformed observations fail closed.
+
+Account-summary and account-multi observations retain their owned request IDs
+for the client lifetime to discard late callbacks, including across reconnects.
+A reused ID or lifetime limit requires a new client. Local receipt time does not
+prove account-data freshness or completeness and never authorizes an order.
+
+Configured bridge log handlers suppress routine IB account/portfolio payloads
+and redact sensitive broker, database, transport, trading, audit and framework
+warning/error details; numeric IB error codes are retained when recognizable. Access
+logs omit paths and client addresses. This applies only to bridge-managed log
+handlers; it does not sanitize historical logs or application databases, or cover
+separately configured third-party handlers and other containers. Restrict access
+and define retention separately before production rollout.
+
+The [experimental daily exposure ledger](docs/daily-exposure-ledger.md) is an
+internal, unreconciled storage prototype; it is not connected to order
+submission and cannot authorize trades. LIVE execution remains blocked.
+
+`POST /api/v1/trading/contracts/combo-history` and MCP
+`trading_combo_contract_history` request broker-derived history for explicit,
+ordered combination legs. Results depend on contract qualification, venue,
+entitlements and broker retention; data mode is unknown, and response limits do
+not cap the upstream broker response. This is not combination execution support
+or order approval.
+
+Contract IDs supplied in JSON requests must be integer numbers from 1 through
+2147483646. Boolean, fractional and string values are rejected rather than
+coerced. Contract discovery also accepts `0` as an unset sentinel when a
+separate explicit identity is provided. This is a compatibility change for
+clients that previously supplied numeric strings or booleans.

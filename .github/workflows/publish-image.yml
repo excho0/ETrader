@@ -4,11 +4,12 @@ on:
     workflows: ['Bridge CI']
     types: [completed]
 permissions:
+  actions: read
   contents: read
   packages: write
 jobs:
   publish:
-    # Only rebuild a successful push to dev; never run pull request artifacts.
+    # Only publish artifacts from successful same-repository pushes to dev.
     if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'dev' && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
@@ -16,14 +17,26 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
-      - name: Build and publish immutable image
+      - name: Download tested image from the triggering run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: etrader-tested-image
+          path: ${{ runner.temp }}/etrader-tested-image
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify and publish tested image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+          artifact="$RUNNER_TEMP/etrader-tested-image"
+          expected_id="$(python apps/ib-bridge/scripts/image_artifact.py verify --directory "$artifact" --commit "$COMMIT_SHA" --image etrader-bridge-ci:latest)"
+          docker image load --input "$artifact/bridge-image.tar"
+          actual_id="$(docker image inspect --format '{{.Id}}' etrader-bridge-ci:latest)"
+          test "$actual_id" = "$expected_id"
           image="ghcr.io/${GITHUB_REPOSITORY,,}/ib-bridge"
+          docker image tag etrader-bridge-ci:latest "$image:$COMMIT_SHA"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build --tag "$image:$COMMIT_SHA" apps/ib-bridge
           docker push "$image:$COMMIT_SHA"
-          docker logout ghcr.io
