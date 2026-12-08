@@ -8,6 +8,8 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from decimal import Decimal
+from fractions import Fraction
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
@@ -17,7 +19,10 @@ from peewee import ModelSelect
 from pydantic import BaseModel
 
 from app.core.config import Settings
+from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
+from app.services.risk import account_value_execution_gate
+from app.services.products.quote_values import generic_quote_values
 from app.db import (
     ApprovalMandateStore,
     AuditEventRecord,
@@ -28,7 +33,7 @@ from app.db import (
     initialize_database,
 )
 from app.core.errors import TradingConnectionError, TradingValidationError
-from app.models.health import ReadinessResponse
+from app.models.health import PublicHealthResponse, ReadinessResponse
 from app.models.trading import (
     AccountRiskSnapshotResponse,
     AccountPnLResponse,
@@ -45,6 +50,41 @@ from app.models.trading import (
     CancelAllOrdersResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
+    ContractDiscoveryRequest,
+    ContractDiscoveryResponse,
+    OptionChainRequest,
+    OptionChainItem,
+    OptionChainsResponse,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
+    PriceIncrementItem,
+    MarketRuleResponse,
+    ContractVenueMarketRuleRequest,
+    ContractVenueMarketRuleResponse,
+    MarketDepthVenue,
+    MarketDepthVenuesResponse,
+    StockSymbolSearchRequest,
+    StockSymbolSearchResponse,
+    StockSymbolMatch,
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
+    ComboQuoteRequest,
+    ComboQuoteResponse,
+    ComboHistoryRequest,
+    ComboHistoryResponse,
+    OptionGreeks,
+    OptionModelSensitivity,
+    GenericOpenOrderItem,
+    GenericOpenOrdersResponse,
+    GenericContractPnLRequest,
+    GenericContractPnLResponse,
+    GenericPortfolioItem,
+    GenericPortfolioResponse,
+    ContractComboLeg,
+    DeltaNeutralFields,
+    SecurityIdentifier,
+    BondContractDetails,
+    DiscoveredContract,
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
@@ -73,6 +113,8 @@ from app.models.trading import (
     PolicyProfileResponse,
     PortfolioRiskItem,
     PortfolioRiskSnapshotResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
     PnLSubscriptionItem,
     PnLSubscriptionsResponse,
     PositionExitOcaRequest,
@@ -207,6 +249,21 @@ class _NullIBGatewayClient:
     async def managed_accounts(self) -> list[str]:
         return []
 
+    async def resolve_contract_venue_market_rule(self, query: ContractVenueMarketRuleRequest):
+        raise TradingConnectionError("Trading service is not available")
+
+    async def get_market_rule(self, market_rule_id: int):
+        raise TradingConnectionError("Trading service is not available")
+
+    async def option_chains(self, query: OptionChainRequest):
+        raise TradingConnectionError("IB client is not available in test mode")
+
+    async def combo_contract_history(self, query: ComboHistoryRequest):
+        raise TradingConnectionError("IB client is not available in test mode")
+
+    async def discover_contracts(self, query: ContractDiscoveryRequest):
+        raise TradingConnectionError("IB client is not available in test mode")
+
     async def account_pnl(self, *, account: str, model_code: str = ""):
         raise TradingConnectionError("IB client is not available in test mode")
 
@@ -253,6 +310,496 @@ class TradingService:
         self._read_inflight: dict[str, asyncio.Task[Any]] = {}
         self._read_cache_lock = asyncio.Lock()
 
+    @classmethod
+    def _market_rule_response(cls, market_rule_id: int, observation) -> MarketRuleResponse:
+        values = []
+        edges = set()
+        for item in observation.increments or []:
+            edge = cls._normalize_optional_float(item.lowEdge)
+            increment = cls._normalize_optional_float(item.increment)
+            if edge is None or increment is None or increment <= 0 or edge in edges:
+                raise TradingValidationError("Broker returned an invalid market rule increment")
+            edges.add(edge)
+            values.append(PriceIncrementItem(low_edge=edge, increment=increment))
+        return MarketRuleResponse(market_rule_id=market_rule_id, available=bool(values),
+                                  increments=sorted(values, key=lambda item: item.low_edge),
+                                  observed_at=observation.observed_at, from_cache=observation.from_cache)
+
+    async def resolve_contract_venue_market_rule(self, query: ContractVenueMarketRuleRequest) -> ContractVenueMarketRuleResponse:
+        """Resolve a venue-aligned rule in one session; this never validates an order."""
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            generation = self._client._session_generation
+            if type(generation) is not int or generation <= 0:
+                raise TradingValidationError("A valid broker session is required for market-rule resolution")
+            broker = self._client.ib
+
+            def check_session():
+                if (not self._client.is_connected() or self._client._session_generation != generation
+                        or self._client.ib is not broker):
+                    raise TradingValidationError("Broker session changed during contract market-rule resolution")
+
+            check_session()
+            details = await self._client.discover_contracts(
+                ContractDiscoveryRequest(con_id=query.con_id, exchange=query.exchange))
+            check_session()
+            if len(details) != 1 or getattr(details[0], "contract", None) is None:
+                raise TradingValidationError("Market-rule resolution requires exactly one broker contract")
+            detail = details[0]
+            contract = detail.contract
+            if (type(getattr(contract, "conId", None)) is not int or contract.conId != query.con_id
+                    or not isinstance(getattr(contract, "secType", None), str) or not contract.secType.strip()):
+                raise TradingValidationError("Broker contract identity does not match the request")
+            if contract.secType.strip().upper() == "BAG":
+                raise TradingValidationError("Combination contract market-rule resolution requires explicit leg identity")
+            response = dict(con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol or "",
+                            currency=contract.currency or "", exchange=query.exchange, reference_price=query.reference_price,
+                            band_selection="unavailable" if query.reference_price is not None else "not_requested")
+            exchanges_raw = getattr(detail, "validExchanges", None) or ""
+            rules_raw = getattr(detail, "marketRuleIds", None) or ""
+            if not isinstance(exchanges_raw, str) or not isinstance(rules_raw, str):
+                raise TradingValidationError("Broker exchange-to-rule mapping is invalid")
+            if not exchanges_raw and not rules_raw:
+                return ContractVenueMarketRuleResponse(**response, status="rule_unavailable")
+            venues = [part.strip().upper() for part in exchanges_raw.split(",")]
+            rules = [part.strip() for part in rules_raw.split(",")]
+            if (len(venues) != len(rules) or len(venues) > 512
+                    or any(not venue or not venue.isascii() or not venue.isprintable()
+                           or any(char.isspace() for char in venue) for venue in venues)
+                    or len(set(venues)) != len(venues)):
+                raise TradingValidationError("Broker exchange-to-rule mapping is ambiguous")
+            if query.exchange not in venues:
+                return ContractVenueMarketRuleResponse(**response, status="venue_unavailable")
+            raw_id = rules[venues.index(query.exchange)]
+            if not raw_id:
+                return ContractVenueMarketRuleResponse(**response, status="rule_unavailable")
+            if not raw_id.isascii() or not raw_id.isdecimal() or len(raw_id) > 10 or not 0 < int(raw_id) < 2147483647:
+                raise TradingValidationError("Broker market-rule ID is invalid")
+            rule_id = int(raw_id)
+            observation = await self._client.market_rule(rule_id)
+            check_session()
+            resolved = self._market_rule_response(rule_id, observation)
+            if query.reference_price is not None and resolved.available:
+                eligible = [band for band in resolved.increments
+                            if Decimal(str(band.low_edge)) <= query.reference_price]
+                if eligible:
+                    response.update(band_selection="selected", selected_band=eligible[-1])
+                else:
+                    response.update(band_selection="below_first_band")
+            return ContractVenueMarketRuleResponse(**response, market_rule_id=rule_id,
+                status="available" if resolved.available else "bands_unavailable", increments=resolved.increments,
+                observed_at=resolved.observed_at, from_cache=resolved.from_cache)
+
+    async def get_market_rule(self, market_rule_id: int) -> MarketRuleResponse:
+        if type(market_rule_id) is not int or not 0 < market_rule_id < 2147483647:
+            raise TradingValidationError("Market rule ID must be a positive broker ID")
+        observation = await self._client.market_rule(market_rule_id)
+        values = []
+        edges = set()
+        for item in observation.increments:
+            edge = self._normalize_optional_float(item.lowEdge)
+            increment = self._normalize_optional_float(item.increment)
+            if edge is None or increment is None or increment <= 0 or edge in edges:
+                raise TradingValidationError("Broker returned an invalid market rule increment")
+            edges.add(edge)
+            values.append(PriceIncrementItem(low_edge=edge, increment=increment))
+        return MarketRuleResponse(market_rule_id=market_rule_id, available=bool(values),
+                                  increments=sorted(values, key=lambda item: item.low_edge),
+                                  observed_at=observation.observed_at, from_cache=observation.from_cache)
+
+    async def discover_contracts(self, query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
+        async with self._request_lock:
+            details = await self._client.discover_contracts(query)
+        results: list[DiscoveredContract] = []
+        for item in details[:query.limit]:
+            contract = item.contract
+            if contract is None:
+                continue
+            warnings: list[str] = []
+            neutral = None
+            raw_neutral = contract.deltaNeutralContract
+            if raw_neutral is not None:
+                try:
+                    neutral = DeltaNeutralFields(con_id=raw_neutral.conId, delta=raw_neutral.delta, price=raw_neutral.price)
+                except (AttributeError, TypeError, ValueError):
+                    warnings.append("Broker returned incomplete or invalid delta-neutral metadata.")
+            identifiers = []
+            for identifier in item.secIdList or []:
+                tag, value = getattr(identifier, "tag", None), getattr(identifier, "value", None)
+                if isinstance(tag, str) and tag and isinstance(value, str) and value:
+                    identifiers.append(SecurityIdentifier(type=tag, value=value))
+                else:
+                    warnings.append("Broker returned an incomplete security identifier.")
+            bond = None
+            if contract.secType.upper() == "BOND":
+                coupon = self._normalize_optional_float(item.coupon)
+                bond = BondContractDetails(
+                    cusip=item.cusip or None, ratings=item.ratings or None,
+                    description_appendix=item.descAppend or None, bond_type=item.bondType or None,
+                    coupon_type=item.couponType or None, coupon=coupon if coupon not in (None, 0) else None,
+                    maturity=item.maturity or None, issue_date=item.issueDate or None,
+                    callable_reported=True if item.callable else None, putable_reported=True if item.putable else None,
+                    convertible_reported=True if item.convertible else None, next_option_date=item.nextOptionDate or None,
+                    next_option_type=item.nextOptionType or None,
+                    next_option_partial_reported=True if item.nextOptionPartial else None, notes=item.notes or None,
+                )
+            results.append(DiscoveredContract(
+                con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
+                exchange=contract.exchange, primary_exchange=contract.primaryExchange,
+                currency=contract.currency, local_symbol=contract.localSymbol,
+                trading_class=contract.tradingClass, expiry=contract.lastTradeDateOrContractMonth,
+                strike=contract.strike, right=contract.right, multiplier=contract.multiplier,
+                sec_id_type=contract.secIdType or "", sec_id=contract.secId or "",
+                description=contract.description or "", issuer_id=contract.issuerId or "",
+                combo_legs_description=contract.comboLegsDescrip or "", delta_neutral=neutral,
+                combo_legs=[ContractComboLeg(con_id=leg.conId, ratio=leg.ratio, action=leg.action,
+                    exchange=leg.exchange, open_close=leg.openClose, short_sale_slot=leg.shortSaleSlot,
+                    designated_location=leg.designatedLocation, exempt_code=leg.exemptCode)
+                    for leg in contract.comboLegs],
+                long_name=item.longName, min_tick=self._normalize_optional_float(item.minTick),
+                min_size=self._normalize_optional_float(item.minSize),
+                size_increment=self._normalize_optional_float(item.sizeIncrement),
+                order_types=item.orderTypes, valid_exchanges=item.validExchanges,
+                market_rule_ids=item.marketRuleIds, time_zone=item.timeZoneId,
+                trading_hours=item.tradingHours, liquid_hours=item.liquidHours,
+                underlying_con_id=item.underConId,
+                underlying_symbol=item.underSymbol, underlying_sec_type=item.underSecType,
+                contract_month=item.contractMonth, real_expiration_date=item.realExpirationDate,
+                last_trade_time=item.lastTradeTime, market_name=item.marketName, stock_type=item.stockType,
+                price_magnifier=item.priceMagnifier if isinstance(item.priceMagnifier, int) and 0 < item.priceMagnifier < 2147483647 else None,
+                suggested_size_increment=(value if (value := self._normalize_optional_float(item.suggestedSizeIncrement)) is not None and value > 0 else None),
+                economic_value_rule=item.evRule,
+                economic_value_multiplier=self._normalize_optional_float(item.evMultiplier) or None,
+                security_identifiers=identifiers, bond=bond, metadata_warnings=warnings,
+            ))
+        return ContractDiscoveryResponse(results=results, returned_count=len(results),
+                                         total_matches=len(details), truncated=len(details) > query.limit)
+
+    async def get_market_depth_venues(self, limit: int = 100) -> MarketDepthVenuesResponse:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise TradingValidationError("Venue limit must be between 1 and 500")
+        async with self._request_lock:
+            rows = await self._client.market_depth_venues()
+        return MarketDepthVenuesResponse(
+            venues=[MarketDepthVenue(exchange=row.exchange, sec_type=row.secType,
+                listing_exchange=row.listingExch, service_data_type=row.serviceDataType,
+                aggregation_group=row.aggGroup) for row in rows[:limit]],
+            total_returned_by_broker=len(rows), truncated=len(rows) > limit,
+        )
+
+    async def search_stock_symbols(self, query: StockSymbolSearchRequest) -> StockSymbolSearchResponse:
+        async with self._request_lock:
+            descriptions = await self._client.search_stock_symbols(query.pattern)
+        matches = []
+        for item in descriptions[:query.limit]:
+            contract = item.contract
+            if contract is None:
+                raise TradingConnectionError("Broker symbol search returned an incomplete contract")
+            matches.append(StockSymbolMatch(
+                con_id=contract.conId, symbol=contract.symbol, sec_type=contract.secType,
+                primary_exchange=contract.primaryExchange, currency=contract.currency,
+                description=contract.description, issuer_id=contract.issuerId,
+                derivative_sec_types=list(item.derivativeSecTypes or []),
+            ))
+        return StockSymbolSearchResponse(
+            pattern=query.pattern, matches=matches, broker_returned_count=len(descriptions),
+            truncated_by_limit=len(descriptions) > len(matches), broker_may_have_more=True,
+        )
+
+    async def get_combo_history(self, query: ComboHistoryRequest) -> ComboHistoryResponse:
+        try:
+            async with self._request_lock:
+                contract, bars = await self._client.combo_contract_history(query)
+        except ValueError:
+            failed = True
+        else:
+            failed = False
+        if failed:
+            raise TradingValidationError("Combination history request failed")
+        selected = bars[-query.max_bars:]
+        return ComboHistoryResponse(
+            symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+            legs=[leg.model_copy(update={"exchange": leg.exchange.upper()}) for leg in query.legs],
+            timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show.upper(),
+            use_rth=query.use_rth, total_bars=len(bars), truncated=len(bars) > len(selected),
+            bars=[self._normalize_historical_bar(bar) for bar in selected],
+        )
+
+    async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
+        try:
+            async with self._request_lock:
+                contract, ticker, data_mode = await self._client.generic_contract_quote(
+                    con_id=query.con_id, exchange=query.exchange)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        def greeks(value: object) -> OptionGreeks | None:
+            if value is None:
+                return None
+            def field(name: str, sentinel: int) -> float | None:
+                number = self._normalize_optional_float(getattr(value, name, None))
+                return None if number == sentinel else number
+            return OptionGreeks(
+                implied_volatility=field("impliedVol", -1), delta=field("delta", -2),
+                gamma=field("gamma", -2), vega=field("vega", -2), theta=field("theta", -2),
+                option_price=field("optPrice", -1), underlying_price=field("undPrice", -1),
+                present_value_dividends=field("pvDividend", -1),
+            )
+        values = generic_quote_values(ticker)
+        bid, ask, last, close = (values[field] for field in ("bid", "ask", "last", "close"))
+        quote_time = getattr(ticker, "time", None)
+        model_greeks = greeks(getattr(ticker, "modelGreeks", None))
+        sensitivity = None
+        if contract.secType in {"OPT", "FOP"} and data_mode in {"live", "delayed"} and contract.currency:
+            try:
+                multiplier = float(contract.multiplier)
+            except (TypeError, ValueError, OverflowError):
+                multiplier = float("nan")
+            delta = model_greeks.delta if model_greeks is not None else None
+            if (math.isfinite(multiplier) and 0 < multiplier <= 1e9 and delta is not None
+                    and math.isfinite(delta) and -1 <= delta <= 1):
+                sensitivity = OptionModelSensitivity(
+                    multiplier=multiplier, model_delta=delta, quote_currency=contract.currency,
+                    premium_change_per_underlying_unit_for_one_long_contract=delta * multiplier,
+                )
+        return GenericContractQuoteResponse(
+            con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
+            currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
+            bid=bid, ask=ask, last=last, close=close,
+            quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
+            model_greeks=model_greeks, model_sensitivity=sensitivity,
+            bid_greeks=greeks(getattr(ticker, "bidGreeks", None)),
+            ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
+            last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
+            quote_available=any(value is not None for value in (bid, ask, last, close)),
+        )
+
+    async def get_combo_quote(self, query: ComboQuoteRequest) -> ComboQuoteResponse:
+        async with self._request_lock:
+            contract, ticker, data_mode, note = await self._client.combo_contract_quote(query)
+
+        def side(price: object, size: object) -> tuple[float | None, float | None]:
+            price_value = self._normalize_optional_float(price)
+            size_value = self._normalize_optional_float(size)
+            if isinstance(price, bool) or isinstance(size, bool) or price_value is None or size_value is None or size_value <= 0:
+                return None, None
+            return price_value, size_value
+
+        bid, bid_size = side(ticker.bid, ticker.bidSize)
+        ask, ask_size = side(ticker.ask, ticker.askSize)
+        quote_time = getattr(ticker, "time", None)
+        return ComboQuoteResponse(
+            symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+            legs=[leg.model_copy(update={"exchange": leg.exchange.upper()}) for leg in query.legs],
+            data_mode=data_mode, bid=bid, bid_size=bid_size, ask=ask, ask_size=ask_size,
+            quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
+            quote_available=bid is not None or ask is not None, availability_note=note,
+        )
+
+    async def get_generic_history(self, query: GenericHistoryRequest) -> GenericHistoryResponse:
+        try:
+            async with self._request_lock:
+                contract, bars = await self._client.generic_contract_history(query)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        selected = bars[-query.max_bars:]
+        return GenericHistoryResponse(
+            con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
+            currency=contract.currency, exchange=contract.exchange, timeframe=query.timeframe,
+            duration=query.duration, what_to_show=query.what_to_show.upper(), use_rth=query.use_rth,
+            total_bars=len(bars), truncated=len(bars) > len(selected),
+            bars=[self._normalize_historical_bar(bar) for bar in selected],
+        )
+
+    async def get_option_chains(self, query: OptionChainRequest) -> OptionChainsResponse:
+        try:
+            async with self._request_lock:
+                underlying, chains = await self._client.option_chains(query)
+        except ValueError:
+            failed = True
+        else:
+            failed = False
+        if failed:
+            raise TradingValidationError("Option chain discovery failed")
+        items = []
+        for chain in chains[:query.max_chains]:
+            raw_id = chain.underlyingConId
+            if isinstance(raw_id, bool) or not (isinstance(raw_id, int) or
+                    (isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdecimal() and len(raw_id) <= 10)):
+                raise TradingValidationError("Option chain underlying identity is invalid")
+            if int(raw_id) != underlying.conId:
+                raise TradingValidationError("Option chain underlying does not match resolved contract")
+            expirations = sorted(set(chain.expirations))
+            strikes = sorted({float(value) for value in chain.strikes if math.isfinite(float(value))})
+            items.append(OptionChainItem(
+                exchange=chain.exchange, underlying_con_id=int(raw_id),
+                trading_class=chain.tradingClass, multiplier=chain.multiplier,
+                expirations=expirations[:query.max_expirations], strikes=strikes[:query.max_strikes],
+                total_expirations=len(expirations), total_strikes=len(strikes),
+                truncated=len(expirations) > query.max_expirations or len(strikes) > query.max_strikes,
+            ))
+        return OptionChainsResponse(underlying_con_id=underlying.conId, underlying_symbol=underlying.symbol,
+            underlying_sec_type=underlying.secType, chains=items, total_chains=len(chains),
+            truncated=len(chains) > query.max_chains or any(item.truncated for item in items))
+
+    async def get_generic_portfolio(self, requested_account: str | None = None) -> GenericPortfolioResponse:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
+            portfolio = await self._client.portfolio()
+            positions = await self._client.positions()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during portfolio observation")
+        warnings = ["Broker snapshot completeness and valuation freshness have not been established."]
+        for row in [*portfolio, *positions]:
+            if not isinstance(row.account, str) or not row.account.strip():
+                raise TradingValidationError("Broker portfolio or position lacks account identity")
+        selected_portfolio = [row for row in portfolio if row.account == account]
+        selected_positions = [row for row in positions if row.account == account]
+        items = []
+        for item in selected_portfolio:
+            contract = item.contract
+            quantity = self._normalize_optional_float(item.position)
+            if quantity is None:
+                raise TradingValidationError("Broker portfolio contains an invalid position quantity")
+            if not contract.conId or contract.secType == "BAG":
+                warnings.append("A portfolio item lacks a uniquely reconcilable contract ID (including BAG contracts).")
+            items.append(GenericPortfolioItem(
+                account=item.account, con_id=contract.conId, sec_type=contract.secType,
+                symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+                local_symbol=contract.localSymbol, trading_class=contract.tradingClass,
+                expiry=contract.lastTradeDateOrContractMonth, strike=contract.strike,
+                right=contract.right, multiplier=contract.multiplier,
+                combo_legs=[ContractComboLeg(con_id=leg.conId, ratio=leg.ratio, action=leg.action,
+                    exchange=leg.exchange, open_close=leg.openClose, short_sale_slot=leg.shortSaleSlot,
+                    designated_location=leg.designatedLocation, exempt_code=leg.exemptCode)
+                    for leg in contract.comboLegs],
+                position=quantity, market_price=self._normalize_optional_float(item.marketPrice),
+                market_value=self._normalize_optional_float(item.marketValue),
+                average_cost=self._normalize_optional_float(item.averageCost),
+                unrealized_pnl=self._normalize_optional_float(item.unrealizedPNL),
+                realized_pnl=self._normalize_optional_float(item.realizedPNL),
+            ))
+        def identities(rows):
+            result = []
+            for row in rows:
+                quantity = self._normalize_optional_float(row.position)
+                if quantity is None:
+                    raise TradingValidationError("Broker position contains an invalid quantity")
+                if quantity:
+                    result.append((row.contract.conId, row.contract.secType, quantity))
+            return sorted(result)
+        if identities(selected_positions) != identities(selected_portfolio):
+            warnings.append("Portfolio cache does not match the broker positions snapshot.")
+        if any(not row.contract.conId or row.contract.secType == "BAG" for row in selected_positions):
+            warnings.append("At least one position cannot be uniquely reconciled by contract ID.")
+        return GenericPortfolioResponse(account=account, items=items, reconciliation_complete=False, warnings=warnings)
+
+    async def get_generic_contract_pnl(self, query: GenericContractPnLRequest) -> GenericContractPnLResponse:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            account = query.account or (accounts[0] if len(accounts) == 1 else None)
+            if not account or account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
+            details = await self._client.discover_contracts(ContractDiscoveryRequest(
+                con_id=query.con_id, exchange=query.exchange))
+            matches = [item.contract for item in details if item.contract is not None
+                       and item.contract.conId == query.con_id]
+            if len(matches) != 1 or not matches[0].secType or matches[0].secType in {'BAG', 'CONTFUT'}:
+                raise TradingValidationError("P&L requires one unique non-combination position contract")
+            contract = matches[0]
+            await self._verify_risk_session(generation, accounts, "Broker session changed before contract P&L observation")
+            pnl, observed_at = await self._client.observe_generic_pnl_single(account=account, model_code=query.model_code,
+                                                                    con_id=query.con_id)
+            await self._verify_risk_session(generation, accounts, "Broker session changed during contract P&L observation")
+            if (pnl is None) != (observed_at is None):
+                raise TradingValidationError("Broker P&L observation is incomplete")
+            if pnl is not None and (pnl.account != account or pnl.modelCode != query.model_code
+                                    or pnl.conId != query.con_id):
+                raise TradingValidationError("Broker P&L identity does not match the requested position")
+            return GenericContractPnLResponse(account=account, model_code=query.model_code,
+                con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol,
+                exchange=query.exchange.upper(), contract_currency=contract.currency,
+                position=self._normalize_optional_float(getattr(pnl, 'position', None)),
+                value=self._normalize_optional_float(getattr(pnl, 'value', None)),
+                daily_pnl=self._normalize_optional_float(getattr(pnl, 'dailyPnL', None)),
+                unrealized_pnl=self._normalize_optional_float(getattr(pnl, 'unrealizedPnL', None)),
+                realized_pnl=self._normalize_optional_float(getattr(pnl, 'realizedPnL', None)),
+                observed_at=observed_at.isoformat() if observed_at else None,
+                notice=("No new broker callback arrived; values and value currency are unavailable. "
+                        "This is not product risk or trading approval." if observed_at is None else
+                        "Local receipt time is not broker data time; value and P&L currencies, completeness "
+                        "and freshness are not independently verified. This is not product risk or trading approval."))
+
+    async def get_generic_open_orders(self, requested_account: str | None = None) -> GenericOpenOrdersResponse:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
+            trades = await self._client.open_trades()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during open-order observation")
+        warnings: list[str] = []
+        orders = []
+        for trade in trades:
+            order, contract, status = trade.order, trade.contract, trade.orderStatus
+            order_account = getattr(order, "account", "")
+            if not isinstance(order_account, str) or not order_account.strip():
+                raise TradingValidationError("Cannot attribute a broker open order without an account identity")
+            if order_account and order_account != account:
+                continue
+            quantity = self._normalize_optional_float(order.totalQuantity)
+            if quantity is None or quantity < 0:
+                raise TradingValidationError("Broker open order has invalid quantity")
+            if not contract.conId or contract.secType == "BAG":
+                warnings.append("An open order lacks a uniquely reconcilable contract ID (including BAG contracts).")
+            orders.append(GenericOpenOrderItem(
+                account=order_account or None, con_id=contract.conId, sec_type=contract.secType,
+                symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
+                local_symbol=contract.localSymbol, trading_class=contract.tradingClass,
+                expiry=contract.lastTradeDateOrContractMonth, strike=contract.strike, right=contract.right,
+                multiplier=contract.multiplier,
+                combo_legs=[ContractComboLeg(con_id=leg.conId, ratio=leg.ratio, action=leg.action,
+                    exchange=leg.exchange, open_close=leg.openClose, short_sale_slot=leg.shortSaleSlot,
+                    designated_location=leg.designatedLocation, exempt_code=leg.exemptCode)
+                    for leg in contract.comboLegs],
+                order_id=order.orderId, perm_id=order.permId, client_id=order.clientId,
+                action=order.action, order_type=order.orderType, status=status.status,
+                total_quantity=quantity, filled_quantity=self._normalize_optional_float(status.filled),
+                remaining_quantity=self._normalize_optional_float(status.remaining),
+                limit_price=self._normalize_optional_float(order.lmtPrice),
+                stop_price=self._normalize_optional_float(order.auxPrice),
+                time_in_force=order.tif, parent_id=order.parentId, oca_group=order.ocaGroup,
+            ))
+        return GenericOpenOrdersResponse(account=account, orders=orders, warnings=warnings)
+
+    async def _verify_risk_session(self, generation: int, accounts: list[str], message: str) -> None:
+        if not self._client.is_connected() or self._client._session_generation != generation:
+            raise TradingValidationError(message)
+        accounts_after = list(await self._client.managed_accounts())
+        if (not self._client.is_connected() or self._client._session_generation != generation
+                or accounts_after != accounts):
+            raise TradingValidationError(message)
+
     async def startup(self) -> None:
         initial_mode = self._settings.resolved_database_mode()
         initialize_database(self._settings.resolved_database_path(initial_mode))
@@ -288,7 +835,9 @@ class TradingService:
             self._runtime.last_broker_sync_at = datetime.now(UTC)
         except Exception as exc:
             detail = self._format_exception_detail(exc)
-            raise TradingConnectionError(f"Unable to connect to IB Gateway: {detail}") from exc
+        else:
+            return
+        raise TradingConnectionError(f"Unable to connect to IB Gateway: {detail}")
 
     async def disconnect(self) -> None:
         await self._client.disconnect()
@@ -336,9 +885,14 @@ class TradingService:
             handshake_error=handshake_error,
         )
 
+    def public_health(self) -> PublicHealthResponse:
+        connected = self._client.is_connected()
+        return PublicHealthResponse(status="ready" if connected else "degraded", connected=connected)
+
     async def readiness(self) -> ReadinessResponse:
         connected = self._client.is_connected()
         accounts: list[str] = []
+        stable = False
         if not connected:
             try:
                 await self.ensure_connected()
@@ -348,19 +902,29 @@ class TradingService:
                 connected = self._client.is_connected()
 
         if connected:
+            generation = self._client._session_generation
             try:
-                accounts = await self._client.managed_accounts()
+                observed_accounts = list(await self._client.managed_accounts())
+                stable = (self._client.is_connected() and self._client._session_generation == generation
+                          and self._client.connected_mode in {"paper", "live"}
+                          and (self._settings.ib_target_mode == "auto" or self._client.connected_mode == self._settings.ib_target_mode)
+                          and bool(observed_accounts)
+                          and all(isinstance(item, str) and item.strip() for item in observed_accounts)
+                          and len(set(observed_accounts)) == len(observed_accounts))
+                if stable:
+                    accounts = observed_accounts
             except Exception as exc:
-                self._logger.warning("Readiness check connected but managed_accounts failed: %s", exc)
+                self._logger.warning("Readiness check connected but managed_accounts failed: %s", self._format_exception_detail(exc))
 
-        status = "ready" if connected else "degraded"
+        connected = self._client.is_connected()
+        status = "ready" if connected and stable else "degraded"
         return ReadinessResponse(
             status=status,
             connected=connected,
             target_mode=self._settings.ib_target_mode,
-            connected_mode=self._client.connected_mode,
-            host=self._client.connected_host or self._client.connection_candidates()[0]["host"],
-            port=self._client.connected_port or self._client.connection_candidates()[0]["port"],
+            connected_mode=self._client.connected_mode if stable else None,
+            host=(self._client.connected_host if stable else None) or self._client.connection_candidates()[0]["host"],
+            port=(self._client.connected_port if stable else None) or self._client.connection_candidates()[0]["port"],
             client_id=self._settings.ib_client_id,
             managed_accounts=accounts,
             reconnect_state=self._runtime.reconnect_state,
@@ -480,19 +1044,28 @@ class TradingService:
 
     async def get_account_pnl(self, *, account: str | None = None, model_code: str = "") -> AccountPnLResponse:
         async with self._request_lock:
-            resolved_account = account
-            if not resolved_account:
-                summary = await self._client.account_summary()
-                resolved_account = self._preferred_account(summary)
-            if not resolved_account:
-                raise TradingValidationError("Unable to determine IB account for P&L subscription")
-            pnl = await self._client.account_pnl(account=resolved_account, model_code=model_code)
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            resolved_account = account or (accounts[0] if len(accounts) == 1 else None)
+            if not resolved_account or resolved_account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
+            pnl, observed_at = await self._client.account_pnl(account=resolved_account, model_code=model_code)
+            await self._verify_risk_session(generation, accounts, "Broker session changed during P&L observation")
+            if (pnl is None) != (observed_at is None):
+                raise TradingValidationError("Broker P&L observation is incomplete")
+            if pnl is not None and (pnl.account != resolved_account or pnl.modelCode != model_code):
+                raise TradingValidationError("Broker P&L identity does not match the requested account")
             return AccountPnLResponse(
                 account=str(getattr(pnl, "account", None) or resolved_account),
                 model_code=str(getattr(pnl, "modelCode", None) or model_code),
                 daily_pnl=self._normalize_optional_float(getattr(pnl, "dailyPnL", None)),
                 unrealized_pnl=self._normalize_optional_float(getattr(pnl, "unrealizedPnL", None)),
                 realized_pnl=self._normalize_optional_float(getattr(pnl, "realizedPnL", None)),
+                observed_at=observed_at.isoformat() if observed_at else None,
+                notice=("Timestamp is local receipt time, not broker data time; completeness and ongoing freshness are unverified."
+                        if observed_at else "No fresh broker P&L callback arrived before timeout; values are unavailable."),
             )
 
     async def get_symbol_pnl(
@@ -503,18 +1076,28 @@ class TradingService:
         model_code: str = "",
     ) -> SymbolPnLResponse:
         async with self._request_lock:
-            resolved_account = account
-            if not resolved_account:
-                summary = await self._client.account_summary()
-                resolved_account = self._preferred_account(summary)
-            if not resolved_account:
-                raise TradingValidationError("Unable to determine IB account for symbol P&L subscription")
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            resolved_account = account or (accounts[0] if len(accounts) == 1 else None)
+            if not resolved_account or resolved_account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
             contract = await self._client.qualify_contract(spec)
-            pnl = await self._client.symbol_pnl_single(
+            await self._verify_risk_session(generation, accounts, "Broker session changed during P&L observation")
+            if not contract.conId or contract.conId <= 0:
+                raise TradingValidationError("P&L requires a qualified broker contract ID")
+            pnl, observed_at = await self._client.symbol_pnl_single(
                 account=resolved_account,
                 model_code=model_code,
                 con_id=int(contract.conId),
             )
+            await self._verify_risk_session(generation, accounts, "Broker session changed during P&L observation")
+            if (pnl is None) != (observed_at is None):
+                raise TradingValidationError("Broker P&L observation is incomplete")
+            if pnl is not None and (pnl.account != resolved_account or pnl.modelCode != model_code
+                                    or pnl.conId != contract.conId):
+                raise TradingValidationError("Broker P&L identity does not match the requested position")
             return SymbolPnLResponse(
                 instrument_type=spec.instrument_type,
                 account=str(getattr(pnl, "account", None) or resolved_account),
@@ -529,6 +1112,9 @@ class TradingService:
                 realized_pnl=self._normalize_optional_float(getattr(pnl, "realizedPnL", None)),
                 position=self._normalize_optional_float(getattr(pnl, "position", None)),
                 value=self._normalize_optional_float(getattr(pnl, "value", None)),
+                observed_at=observed_at.isoformat() if observed_at else None,
+                notice=("Timestamp is local receipt time, not broker data time; completeness and ongoing freshness are unverified."
+                        if observed_at else "No fresh broker P&L callback arrived before timeout; values are unavailable."),
             )
 
     async def get_pnl_subscriptions(self) -> PnLSubscriptionsResponse:
@@ -554,6 +1140,20 @@ class TradingService:
                 for pnl in symbol_pnls
             )
             return PnLSubscriptionsResponse(subscriptions=subscriptions)
+
+    async def cancel_pnl_subscription(self, request: CancelPnLSubscriptionRequest) -> CancelPnLSubscriptionResponse:
+        async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            if request.account not in accounts:
+                raise TradingValidationError("Select a managed broker account for P&L")
+            generation = self._client._session_generation
+            await self._verify_risk_session(generation, accounts, "Broker session changed before P&L cancellation")
+            requested = await self._client.cancel_pnl_subscription(account=request.account,
+                model_code=request.model_code, con_id=request.con_id, expected_generation=generation, expected_accounts=accounts)
+            await self._verify_risk_session(generation, accounts, "Broker session changed during P&L cancellation")
+            return CancelPnLSubscriptionResponse(cancellation_requested=requested)
 
     async def get_supported_instrument_types(self) -> SupportedInstrumentTypesResponse:
         return SupportedInstrumentTypesResponse(
@@ -633,8 +1233,10 @@ class TradingService:
             wide_spread_bps=profile.wide_spread_bps,
             require_approval_for_all=profile.require_approval_for_all,
             approval_trade_notional=profile.approval_trade_notional,
-            paper_order_submission_enabled=self._settings.allow_paper_orders,
-            live_order_submission_enabled=self._settings.allow_live_orders,
+            paper_order_submission_enabled=False,
+            live_order_submission_enabled=False,
+            paper_order_submission_configured=self._settings.allow_paper_orders,
+            live_order_submission_configured=self._settings.allow_live_orders,
         )
 
     async def get_positions(self) -> list[PositionResponse]:
@@ -1649,12 +2251,13 @@ class TradingService:
 
             intraday_bars = intraday.bars
             daily_bars = daily.bars
-            current_bar = intraday_bars[-1] if intraday_bars else None
-            prior_daily_bar = daily_bars[-2] if len(daily_bars) >= 2 else None
-            latest_daily_bar = daily_bars[-1] if daily_bars else None
+            intraday_ordered = self._historical_bars_ordered(intraday_bars)
+            daily_ordered = self._historical_bars_ordered(daily_bars)
+            current_bar = intraday_bars[-1] if intraday_bars and intraday_ordered else None
+            prior_daily_bar = daily_bars[-2] if len(daily_bars) >= 2 and daily_ordered else None
             rolling_window = daily_bars[-5:] if daily_bars else []
-
-            intraday_vwap = self._volume_weighted_average_price(intraday_bars)
+            range_average = (self._volume_weighted_average_price(intraday_bars)
+                             if what_to_show.upper() == 'TRADES' else None)
 
             return LevelMapResponse(
                 instrument_type=spec.instrument_type,
@@ -1668,17 +2271,17 @@ class TradingService:
                 daily_duration=daily_duration,
                 what_to_show=what_to_show,
                 use_rth=use_rth,
-                current_price=current_bar.close if current_bar else (latest_daily_bar.close if latest_daily_bar else None),
-                current_time=current_bar.time if current_bar else None,
-                session_open=intraday_bars[0].open if intraday_bars else None,
-                session_high=max((bar.high for bar in intraday_bars), default=None),
-                session_low=min((bar.low for bar in intraday_bars), default=None),
-                prior_close=prior_daily_bar.close if prior_daily_bar else None,
-                prior_day_high=prior_daily_bar.high if prior_daily_bar else None,
-                prior_day_low=prior_daily_bar.low if prior_daily_bar else None,
-                rolling_5d_high=max((bar.high for bar in rolling_window), default=None),
-                rolling_5d_low=min((bar.low for bar in rolling_window), default=None),
-                intraday_vwap=intraday_vwap,
+                range_first_open=intraday_bars[0].open if intraday_bars and intraday_ordered else None,
+                range_high=max((bar.high for bar in intraday_bars), default=None),
+                range_low=min((bar.low for bar in intraday_bars), default=None),
+                last_historical_bar_close=current_bar.close if current_bar else None,
+                last_historical_bar_time=current_bar.time if current_bar else None,
+                previous_daily_bar_close=prior_daily_bar.close if prior_daily_bar else None,
+                previous_daily_bar_high=prior_daily_bar.high if prior_daily_bar else None,
+                previous_daily_bar_low=prior_daily_bar.low if prior_daily_bar else None,
+                last_five_daily_bars_high=max((bar.high for bar in rolling_window), default=None) if daily_ordered else None,
+                last_five_daily_bars_low=min((bar.low for bar in rolling_window), default=None) if daily_ordered else None,
+                range_volume_weighted_average=range_average,
                 intraday_bar_count=len(intraday_bars),
                 daily_bar_count=len(daily_bars),
             )
@@ -1687,140 +2290,317 @@ class TradingService:
 
     async def get_account_risk_snapshot(self) -> AccountRiskSnapshotResponse:
         async with self._request_lock:
-            summary = await self._client.account_summary()
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            generation = self._client._session_generation
+            # Do not use the shared ib_async cache for this risk snapshot. A
+            # completed request is still not proof that broker valuations are
+            # current or complete, and multi-account selection is unsupported.
+            summary, summary_observed_at = (await self._client.observe_account_summary(account=accounts[0])
+                                            if len(accounts) == 1 else ([], None))
+            if len(accounts) == 1 and (not isinstance(summary_observed_at, datetime)
+                    or summary_observed_at.tzinfo is None or summary_observed_at.utcoffset() is None):
+                raise TradingValidationError("Account summary observation time is invalid")
             positions = await self._client.positions()
             trades = await self._client.open_trades()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during account risk observation")
 
-        account = self._preferred_account(summary)
-        base_currency = self._summary_value(summary, "RealCurrency", account=account, currency="BASE")
-        if base_currency is None:
-            base_currency = self._summary_value(summary, "Currency", account="All", currency="BASE")
+        account = accounts[0] if len(accounts) == 1 and self._portfolio_preferred_account(summary) == accounts[0] else None
+        base_currency = self._portfolio_account_base_currency(summary, account)
         profile = self._policy_profile()
 
         return AccountRiskSnapshotResponse(
             account=account,
+            summary_source="request_scoped" if summary_observed_at is not None else "unavailable",
+            summary_observed_at=summary_observed_at,
+            broker_value_freshness_verified=False,
             base_currency=base_currency,
-            net_liquidation=self._summary_float(summary, "NetLiquidation", account=account),
-            available_funds=self._summary_float(summary, "AvailableFunds", account=account),
-            buying_power=self._summary_float(summary, "BuyingPower", account=account),
-            total_cash_value=self._summary_float(summary, "TotalCashValue", account=account),
-            gross_position_value=self._summary_float(summary, "GrossPositionValue", account=account),
-            cushion=self._summary_float(summary, "Cushion", account=account),
-            position_count=len(positions),
-            open_order_count=len(trades),
+            net_liquidation=self._portfolio_base_currency_amount(summary, "NetLiquidation", account, base_currency),
+            available_funds=self._portfolio_base_currency_amount(summary, "AvailableFunds", account, base_currency),
+            buying_power=self._portfolio_base_currency_amount(summary, "BuyingPower", account, base_currency),
+            total_cash_value=self._portfolio_base_currency_amount(summary, "TotalCashValue", account, base_currency),
+            gross_position_value=self._portfolio_base_currency_amount(summary, "GrossPositionValue", account, base_currency),
+            cushion=self._portfolio_summary_float(summary, "Cushion", account=account, currency="") if account else None,
+            position_count=(sum(item.account == account for item in positions)
+                            if account and all(isinstance(getattr(item, 'account', None), str) and item.account.strip() for item in positions) else None),
+            open_order_count=(sum(item.order.account == account for item in trades)
+                              if account and all(isinstance(getattr(getattr(item, 'order', None), 'account', None), str) and item.order.account.strip() for item in trades) else None),
             connected_mode=self._client.connected_mode,
             max_order_quantity=self._settings.max_order_quantity,
-            paper_order_submission_enabled=self._settings.allow_paper_orders,
+            paper_order_submission_enabled=False,
+            paper_order_submission_configured=self._settings.allow_paper_orders,
             policy_mode=profile.name,
         )
 
     async def get_portfolio_risk_snapshot(self) -> PortfolioRiskSnapshotResponse:
         async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
+                raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
+            generation = self._client._session_generation
             positions = await self._client.positions()
             summary = await self._client.account_summary()
+            portfolio = await self._client.portfolio()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during portfolio risk observation")
 
-        net_liquidation = self._summary_float(summary, "NetLiquidation", account=self._preferred_account(summary))
+        account = accounts[0] if len(accounts) == 1 and self._portfolio_preferred_account(summary) == accounts[0] else None
+        base_currency = self._portfolio_account_base_currency(summary, account)
+        net_liquidation = self._portfolio_base_currency_amount(summary, "NetLiquidation", account, base_currency)
+        warnings: list[str] = []
+        if account is None:
+            warnings.append("Account is unavailable; portfolio valuation cannot be determined.")
+        if base_currency is None:
+            warnings.append("Account base currency is unavailable.")
+        if net_liquidation is None or net_liquidation <= 0:
+            warnings.append("Positive base-currency net liquidation is unavailable.")
         items: list[PortfolioRiskItem] = []
         largest_position_symbol: str | None = None
         largest_position_notional: float | None = None
         total_gross_notional = 0.0
 
+        def risk_number(value):
+            # bool is a subclass of int, but it is not a broker quantity or valuation.
+            return None if isinstance(value, bool) else self._normalize_optional_float(value)
+
+        # Neither broker collection alone proves that the other is complete.
+        # Detect unmatched and ambiguous rows before reporting an aggregate.
+        position_counts: dict[int, int] = {}
+        portfolio_counts: dict[int, int] = {}
+        for rows, counts, label in ((positions, position_counts, 'position'),
+                                    (portfolio, portfolio_counts, 'portfolio')):
+            for row in rows:
+                if not isinstance(row.account, str) or not row.account.strip():
+                    warnings.append(f"A broker {label} lacks an account identity.")
+                    continue
+                if row.account != account:
+                    continue
+                quantity = risk_number(row.position)
+                if quantity is None:
+                    warnings.append(f"A broker {label} has an invalid quantity.")
+                    continue
+                if quantity == 0:
+                    continue
+                contract_id = getattr(row.contract, 'conId', 0)
+                if type(contract_id) is not int or not 0 < contract_id < 2147483647:
+                    warnings.append(f"A broker {label} lacks a valid contract ID.")
+                    continue
+                counts[contract_id] = counts.get(contract_id, 0) + 1
+        if any(count != 1 for count in position_counts.values()) or any(count != 1 for count in portfolio_counts.values()):
+            warnings.append("Duplicate broker position or portfolio contract IDs make valuation ambiguous.")
+        if set(position_counts) != set(portfolio_counts):
+            warnings.append("Broker position and portfolio contract IDs do not match.")
+
         for position in positions:
-            estimated_mark_price = self._normalize_optional_float(getattr(position.contract, "strike", None))
-            if estimated_mark_price in (None, 0):
-                estimated_mark_price = float(position.avgCost) if float(position.avgCost) > 0 else None
-            estimated_notional = abs(float(position.position)) * estimated_mark_price if estimated_mark_price else None
-            total_gross_notional += estimated_notional or 0.0
+            if position.account != account:
+                continue
+            quantity = risk_number(position.position)
+            average_cost = risk_number(position.avgCost)
+            if quantity is None or quantity == 0:
+                continue
+            if average_cost is None:
+                warnings.append(f"Average cost is unavailable for {position.contract.symbol}.")
+                continue
+            contract_id = getattr(position.contract, 'conId', 0)
+            if type(contract_id) is not int or not 0 < contract_id < 2147483647:
+                contract_id = 0
+            sec_type = str(getattr(position.contract, 'secType', '') or '').upper()
+            matches = [item for item in portfolio if item.account == account
+                       and type(getattr(item.contract, 'conId', None)) is int
+                       and 0 < item.contract.conId < 2147483647 and item.contract.conId == contract_id
+                       and risk_number(item.position) is not None and risk_number(item.position) == quantity
+                       and str(getattr(item.contract, 'secType', '') or '').upper() == sec_type
+                       and getattr(item.contract, 'currency', None) == position.contract.currency]
+            # BAG IDs are shared across different leg definitions. Duplicate rows
+            # make even a single apparent match ambiguous.
+            broker_item = (matches[0] if len(matches) == 1 and position_counts.get(contract_id) == 1
+                           and portfolio_counts.get(contract_id) == 1 and sec_type != 'BAG' else None)
+            estimated_mark_price = risk_number(broker_item.marketPrice) if broker_item else None
+            market_value = risk_number(broker_item.marketValue) if broker_item else None
+            if broker_item and isinstance(broker_item.marketPrice, bool):
+                warnings.append("Broker market price is invalid.")
+            # Broker market value is not a product-independent gross exposure:
+            # e.g. option premium and futures market value do not bound risk.
+            basic_type = sec_type == 'STK'
+            estimated_notional = abs(market_value) if basic_type and market_value is not None and market_value != 0 else None
+            if not basic_type:
+                warnings.append(f"Gross exposure for broker security type {sec_type or '<missing>'} is not established.")
+            currency = position.contract.currency
+            rate = 1.0 if currency == base_currency else self._portfolio_exchange_rate_to_base(summary, account, currency)
+            base_notional = estimated_notional * rate if estimated_notional is not None and rate is not None and rate > 0 else None
+            if base_notional is not None and not math.isfinite(base_notional):
+                base_notional = None
+            if base_notional is None and (basic_type or broker_item is None):
+                warnings.append(f"No matching broker valuation or base-currency exchange rate for {position.contract.symbol} ({currency}).")
+            total_gross_notional += base_notional or 0.0
+            if not math.isfinite(total_gross_notional):
+                warnings.append("Aggregate broker valuation exceeds the supported numeric range.")
             concentration_percent = (
-                (estimated_notional / net_liquidation) * 100
-                if estimated_notional is not None and net_liquidation not in (None, 0)
+                (base_notional / net_liquidation) * 100
+                if base_notional is not None and net_liquidation is not None and net_liquidation > 0
                 else None
             )
-            if estimated_notional is not None and (largest_position_notional is None or estimated_notional > largest_position_notional):
-                largest_position_notional = estimated_notional
+            if concentration_percent is not None and not math.isfinite(concentration_percent):
+                concentration_percent = None
+                warnings.append("Position concentration could not be represented as a finite value.")
+            if base_notional is not None and (largest_position_notional is None or base_notional > largest_position_notional):
+                largest_position_notional = base_notional
                 largest_position_symbol = position.contract.symbol
             items.append(
                 PortfolioRiskItem(
-                    instrument_type=self._instrument_type_from_contract(position.contract),
+                    instrument_type=(InstrumentType.STOCK if sec_type == 'STK' else
+                                     InstrumentType.FOREX if sec_type in {'CASH', 'FOREX'} else None),
+                    sec_type=sec_type,
+                    con_id=contract_id,
+                    multiplier=str(getattr(position.contract, 'multiplier', '') or ''),
                     symbol=position.contract.symbol,
                     currency=position.contract.currency,
-                    position=float(position.position),
-                    average_cost=float(position.avgCost),
+                    position=quantity,
+                    average_cost=average_cost,
                     estimated_mark_price=estimated_mark_price,
+                    broker_market_value=market_value,
                     estimated_notional=estimated_notional,
+                    notional_base_currency=base_notional,
                     concentration_percent=concentration_percent,
                 )
             )
 
         largest_position_concentration_percent = (
             (largest_position_notional / net_liquidation) * 100
-            if largest_position_notional is not None and net_liquidation not in (None, 0)
+            if largest_position_notional is not None and net_liquidation is not None and net_liquidation > 0
             else None
         )
+        if largest_position_concentration_percent is not None and not math.isfinite(largest_position_concentration_percent):
+            largest_position_concentration_percent = None
+            warnings.append("Largest position concentration could not be represented as a finite value.")
         return PortfolioRiskSnapshotResponse(
-            account=self._preferred_account(summary),
+            account=account,
+            base_currency=base_currency,
+            valuation_complete=not warnings,
+            warnings=warnings,
             net_liquidation=net_liquidation,
-            total_gross_notional=total_gross_notional,
-            largest_position_symbol=largest_position_symbol,
-            largest_position_notional=largest_position_notional,
-            largest_position_concentration_percent=largest_position_concentration_percent,
+            total_gross_notional=total_gross_notional if not warnings else None,
+            largest_position_symbol=largest_position_symbol if not warnings else None,
+            largest_position_notional=largest_position_notional if not warnings else None,
+            largest_position_concentration_percent=largest_position_concentration_percent if not warnings else None,
             items=items,
         )
 
     async def get_symbol_exposure(
-        self,
-        *,
-        instrument_type: str = "stock",
-        symbol: str,
-        exchange: str,
-        currency: str,
-        primary_exchange: str | None,
+        self, *, instrument_type: str = "stock", symbol: str, exchange: str,
+        currency: str, primary_exchange: str | None,
     ) -> SymbolExposureResponse:
         async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
+                raise TradingValidationError("Exposure requires exactly one managed account")
+            account = accounts[0]
+            generation = self._client._session_generation
+            contract = await self._client.qualify_contract(InstrumentContractSpec(
+                instrument_type=instrument_type, symbol=symbol, exchange=exchange,
+                currency=currency, primary_exchange=primary_exchange))
+            con_id = getattr(contract, 'conId', None)
+            if isinstance(con_id, bool) or not isinstance(con_id, int) or not 0 < con_id < 2147483647:
+                raise TradingValidationError("Exposure requires a qualified contract ID")
             positions = await self._client.positions()
             trades = await self._client.open_trades()
+            if any(not isinstance(getattr(t.order, 'account', None), str) or not t.order.account.strip() for t in trades):
+                raise TradingValidationError("Cannot assess exposure: an open order has no account identity")
+            other_trades = [t for t in trades if t.order.account == account and getattr(t.contract, 'conId', None) != con_id]
+            other_summary = await self._client.account_summary() if other_trades else []
+            other_portfolio = await self._client.portfolio() if other_trades else []
+            await self._verify_risk_session(generation, accounts, "Broker session changed during exposure evaluation")
 
         current_position = 0.0
-        average_cost: float | None = None
+        unmodeled_position_count = 0
+        costs = []
+        seen_nonzero_position_ids: set[int] = set()
         for position in positions:
-            if position.contract.symbol == symbol and position.contract.currency == currency:
-                current_position += float(position.position)
-                average_cost = float(position.avgCost)
-
-        open_buy_quantity = 0.0
-        open_sell_quantity = 0.0
-        for trade in trades:
-            if trade.contract.symbol != symbol or trade.contract.currency != currency:
+            position_account = getattr(position, 'account', None)
+            if not isinstance(position_account, str) or not position_account.strip():
+                raise TradingValidationError("Cannot assess exposure: a position has no account identity")
+            if position_account != account:
                 continue
-            quantity = float(trade.order.totalQuantity)
-            if trade.order.action == "BUY":
-                open_buy_quantity += quantity
-            elif trade.order.action == "SELL":
-                open_sell_quantity += quantity
+            position_contract = getattr(position, 'contract', None)
+            position_id = getattr(position_contract, 'conId', None)
+            if isinstance(position_id, bool) or not isinstance(position_id, int) or not 0 < position_id < 2147483647:
+                raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
+            raw_quantity = getattr(position, 'position', None)
+            quantity = None if isinstance(raw_quantity, bool) else self._normalize_optional_float(raw_quantity)
+            if quantity is None:
+                raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
+            if quantity:
+                if position_id in seen_nonzero_position_ids:
+                    raise TradingValidationError("Cannot assess exposure: duplicate position contract IDs are ambiguous")
+                seen_nonzero_position_ids.add(position_id)
+            sec_type = str(getattr(position_contract, 'secType', '') or '').upper()
+            multiplier = str(getattr(position_contract, 'multiplier', '') or '')
+            if quantity and (sec_type != 'STK' or multiplier not in {'', '1'}):
+                unmodeled_position_count += 1
+            if position_id != con_id:
+                continue
+            current_position += quantity
+            if not math.isfinite(current_position):
+                raise TradingValidationError("Cannot assess exposure: aggregate position is invalid")
+            raw_cost = getattr(position, 'avgCost', None)
+            costs.append(None if isinstance(raw_cost, bool) else self._normalize_optional_float(raw_cost))
 
-        net_open_order_quantity = open_buy_quantity - open_sell_quantity
-        directional_exposure = "flat"
-        combined_position = current_position + net_open_order_quantity
-        if combined_position > 0:
-            directional_exposure = "long"
-        elif combined_position < 0:
-            directional_exposure = "short"
-
+        buy = sell = 0.0
+        order_count = 0
+        highest_price = None
+        unpriced_count = 0
+        other_currency = self._portfolio_account_base_currency(other_summary, account) if other_trades else None
+        other_estimate, other_unvalued = self._estimate_other_pending_orders(other_trades, other_portfolio, other_summary, account, other_currency)
+        for trade in trades:
+            order = trade.order
+            order_account = getattr(order, 'account', None)
+            if not isinstance(order_account, str) or not order_account.strip():
+                raise TradingValidationError("Cannot assess exposure: an open order has no account identity")
+            if order_account != account:
+                continue
+            order_id = getattr(trade.contract, 'conId', None)
+            if isinstance(order_id, bool) or not isinstance(order_id, int) or not 0 < order_id < 2147483647:
+                raise TradingValidationError("Cannot assess exposure: an open order has no contract ID")
+            if order_id != con_id:
+                continue
+            raw_total = getattr(order, 'totalQuantity', None)
+            total = None if isinstance(raw_total, bool) else self._normalize_optional_float(raw_total)
+            if total is None or total <= 0:
+                raise TradingValidationError("Cannot assess exposure: open order quantity is invalid")
+            raw_remaining = getattr(trade.orderStatus, 'remaining', None)
+            remaining = None if isinstance(raw_remaining, bool) else self._normalize_optional_float(raw_remaining)
+            if remaining is not None and (remaining < 0 or remaining > total):
+                raise TradingValidationError("Cannot assess exposure: remaining order quantity is invalid")
+            quantity = remaining if remaining is not None and remaining > 0 else total
+            if order.action == 'BUY':
+                buy += quantity
+            elif order.action == 'SELL':
+                sell += quantity
+            else:
+                raise TradingValidationError("Cannot assess exposure: open order side is unknown")
+            if not math.isfinite(buy) or not math.isfinite(sell):
+                raise TradingValidationError("Cannot assess exposure: aggregate order quantity is invalid")
+            prices = self._pending_order_prices(order)
+            if prices:
+                highest_price = max([highest_price or 0, *prices])
+            else:
+                unpriced_count += 1
+            order_count += 1
+        net = buy - sell
+        combined = current_position + net
+        if not math.isfinite(combined):
+            raise TradingValidationError("Cannot assess exposure: aggregate quantity is invalid")
         return SymbolExposureResponse(
-            instrument_type=instrument_type,
-            symbol=symbol,
-            exchange=exchange,
-            currency=currency,
-            primary_exchange=primary_exchange,
-            current_position=current_position,
-            average_cost=average_cost,
-            open_buy_quantity=open_buy_quantity,
-            open_sell_quantity=open_sell_quantity,
-            net_open_order_quantity=net_open_order_quantity,
-            has_position=not math.isclose(current_position, 0.0),
-            has_open_orders=not math.isclose(net_open_order_quantity, 0.0),
-            directional_exposure=directional_exposure,
-        )
+            instrument_type=instrument_type, symbol=symbol, con_id=con_id, exchange=exchange,
+            currency=currency, primary_exchange=primary_exchange, current_position=current_position,
+            average_cost=costs[0] if len(costs) == 1 else None, open_buy_quantity=buy,
+            open_sell_quantity=sell, open_order_count=order_count, net_open_order_quantity=net,
+            highest_known_open_order_price=highest_price, open_orders_without_known_price=unpriced_count,
+            unmodeled_position_count=unmodeled_position_count,
+            other_open_order_count=len(other_trades), other_open_orders_unvalued=other_unvalued,
+            other_open_order_base_currency=other_currency, other_open_order_estimated_base_notional=other_estimate,
+            has_position=not math.isclose(current_position, 0.0), has_open_orders=order_count > 0,
+            directional_exposure='long' if combined > 0 else 'short' if combined < 0 else 'flat')
 
     async def get_order_conflicts(
         self,
@@ -1864,12 +2644,41 @@ class TradingService:
         )
 
     async def get_cash_sizing(self, request: CashSizingRequest) -> CashSizingResponse:
-        async with self._request_lock:
-            summary = await self._client.account_summary()
-
         warnings: list[str] = []
-        buying_power = self._summary_float(summary, "BuyingPower")
-        net_liquidation = self._summary_float(summary, "NetLiquidation")
+        account = None
+        quote_currency = request.currency.strip().upper()
+        if request.instrument_type == 'forex':
+            symbol = request.symbol.strip().upper()
+            if not symbol.isascii() or not symbol.isalpha() or len(symbol) not in {3, 6}:
+                raise TradingValidationError("Forex sizing requires a three-letter base or six-letter currency pair")
+            if len(symbol) == 6:
+                quote_currency = symbol[3:]
+        if len(quote_currency) != 3 or not quote_currency.isascii() or not quote_currency.isalpha():
+            raise TradingValidationError("Sizing requires a three-letter quote currency")
+        if request.budget_type != "cash":
+            async with self._request_lock:
+                accounts = await self._client.managed_accounts()
+                if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
+                    raise TradingValidationError("Percentage sizing requires exactly one managed account")
+                account = accounts[0]
+                generation = self._client._session_generation
+                summary, _observed_at = await self._client.observe_account_summary(account=account)
+                base_currency = self._portfolio_account_base_currency(summary, account)
+                fx_summary = await self._client.account_summary() if base_currency and quote_currency != base_currency else []
+                await self._verify_risk_session(generation, accounts, "Broker session changed during sizing")
+            if self._portfolio_preferred_account(summary) != account:
+                raise TradingValidationError("Account summary does not identify the managed account")
+            base_currency = self._portfolio_account_base_currency(summary, account)
+            buying_power = self._portfolio_base_currency_amount(summary, "BuyingPower", account, base_currency)
+            net_liquidation = self._portfolio_base_currency_amount(summary, "NetLiquidation", account, base_currency)
+            rate = 1.0 if base_currency and quote_currency == base_currency else self._portfolio_exchange_rate_to_base(fx_summary, account, quote_currency)
+            if not account or not base_currency or rate is None or rate <= 0:
+                raise TradingValidationError("Account currency or exchange rate is unavailable for sizing")
+            buying_power = buying_power / rate if buying_power is not None else None
+            net_liquidation = net_liquidation / rate if net_liquidation is not None else None
+
+        if request.budget_type != "cash":
+            warnings.append("Account values and any cached exchange rates may be stale; sizing does not authorize orders")
 
         if request.budget_type == "cash":
             notional_budget = request.budget_value
@@ -1886,7 +2695,15 @@ class TradingService:
             if request.budget_value > 100:
                 warnings.append("Requested net_liquidation_percent exceeds 100%")
 
-        max_whole_shares = max(int(notional_budget // request.reference_price), 0)
+        if not math.isfinite(notional_budget) or notional_budget < 0:
+            raise TradingValidationError("Sizing budget is invalid or exceeds the supported numeric range")
+        whole_units = Fraction(str(notional_budget)) / Fraction(str(request.reference_price))
+        max_whole_shares = whole_units.numerator // whole_units.denominator
+        if max_whole_shares > 2**53 - 1 or abs(request.current_position) > 2**53 - 1:
+            raise TradingValidationError("Sizing quantity exceeds the supported exact integer range")
+        projected_position = request.current_position + max_whole_shares
+        if not math.isfinite(projected_position) or abs(projected_position) > 2**53 - 1:
+            raise TradingValidationError("Sizing quantity exceeds the supported exact integer range")
         if max_whole_shares == 0:
             warnings.append("Budget is too small to buy a single whole share at the reference price")
 
@@ -1897,9 +2714,12 @@ class TradingService:
             budget_type=request.budget_type,
             budget_value=request.budget_value,
             notional_budget=notional_budget,
+            budget_currency=quote_currency,
+            account=account,
+            quantity_unit='base_currency_units' if request.instrument_type == 'forex' else 'shares',
             max_whole_shares=max_whole_shares,
             current_position=request.current_position,
-            projected_position=request.current_position + max_whole_shares,
+            projected_position=projected_position,
             warnings=warnings,
         )
 
@@ -1935,6 +2755,7 @@ class TradingService:
         )
         account_risk = await self.get_account_risk_snapshot()
         profile = self._policy_profile()
+        warnings.append("Underlying broker account-value freshness and completeness are not verified")
 
         if request.quantity > self._settings.max_order_quantity:
             blockers.append(
@@ -2003,27 +2824,48 @@ class TradingService:
         concentration_after_trade_percent: float | None = None
         approval_required = False
 
+        if exposure.unmodeled_position_count:
+            blockers.append("Cannot assess gross exposure: existing positions include products without a verified exposure model")
+        if exposure.open_orders_without_known_price:
+            blockers.append("Cannot assess pending exposure: visible open orders lack a usable type-specific price")
+        if exposure.other_open_orders_unvalued:
+            blockers.append("Cannot assess gross exposure: visible orders on other contracts could not be valued")
+        warnings.append("Pending-order estimates are indicative and do not bound execution prices or establish complete visibility")
+
         if reference_price is None:
             blockers.append("Unable to estimate notional because no reliable reference price is available")
         else:
             estimated_notional = abs(request.quantity) * reference_price
-            signed_quantity = request.quantity if request.action == "BUY" else -request.quantity
-            projected_position = exposure.current_position + signed_quantity
-            estimated_resulting_position_notional = abs(projected_position) * reference_price
+            position_reference_price = max(reference_price, exposure.highest_known_open_order_price or 0)
+            potential_long = exposure.current_position + exposure.open_buy_quantity + (request.quantity if request.action == "BUY" else 0)
+            potential_short = exposure.current_position - exposure.open_sell_quantity - (request.quantity if request.action == "SELL" else 0)
+            estimated_resulting_position_notional = max(abs(potential_long), abs(potential_short)) * position_reference_price
+            if not all(math.isfinite(value) for value in (estimated_notional, potential_long, potential_short,
+                                                           estimated_resulting_position_notional)):
+                raise TradingValidationError("Risk estimate exceeds the supported numeric range")
+            quote_currency = (request.symbol[-3:].upper() if request.instrument_type == 'forex' and len(request.symbol) == 6
+                              else request.currency.upper())
             concentration_after_trade_percent = (
                 (estimated_resulting_position_notional / account_risk.net_liquidation) * 100
-                if account_risk.net_liquidation not in (None, 0)
+                if account_risk.net_liquidation is not None and account_risk.net_liquidation > 0
+                and math.isfinite(account_risk.net_liquidation) and account_risk.base_currency == quote_currency
                 else None
             )
 
-            if estimated_notional > profile.max_trade_notional:
+            if not account_risk.base_currency or account_risk.base_currency != quote_currency:
+                blockers.append("Cannot compare trade notional: account and quote currencies are not verified as equal")
+            elif estimated_notional > profile.max_trade_notional:
                 blockers.append(
                     f"Estimated trade notional {estimated_notional:.2f} exceeds {profile.name} max_trade_notional={profile.max_trade_notional:.2f}"
                 )
             else:
                 checks.append("Estimated trade notional is within policy limit")
 
-            if estimated_resulting_position_notional > profile.max_position_notional:
+            if exposure.open_orders_without_known_price:
+                blockers.append("Cannot compare position notional: visible order prices are unavailable")
+            elif not account_risk.base_currency or account_risk.base_currency != quote_currency:
+                blockers.append("Cannot compare position notional: account and quote currencies are not verified as equal")
+            elif estimated_resulting_position_notional > profile.max_position_notional:
                 blockers.append(
                     "Estimated resulting position notional "
                     f"{estimated_resulting_position_notional:.2f} exceeds {profile.name} max_position_notional={profile.max_position_notional:.2f}"
@@ -2031,10 +2873,11 @@ class TradingService:
             else:
                 checks.append("Estimated resulting position notional is within policy limit")
 
-            if (
-                concentration_after_trade_percent is not None
-                and concentration_after_trade_percent > profile.max_symbol_concentration_pct
-            ):
+            if exposure.open_orders_without_known_price:
+                blockers.append("Cannot calculate concentration: visible order prices are unavailable")
+            elif concentration_after_trade_percent is None or not math.isfinite(concentration_after_trade_percent):
+                blockers.append("Cannot calculate concentration: positive account value or currency is unavailable")
+            elif concentration_after_trade_percent > profile.max_symbol_concentration_pct:
                 blockers.append(
                     "Estimated symbol concentration after trade "
                     f"{concentration_after_trade_percent:.2f}% exceeds {profile.name} max_symbol_concentration_pct={profile.max_symbol_concentration_pct:.2f}%"
@@ -2042,15 +2885,23 @@ class TradingService:
             else:
                 checks.append("Estimated symbol concentration is within policy limit")
 
-            gross_position_value = account_risk.gross_position_value or 0.0
-            if gross_position_value + estimated_notional > profile.max_daily_new_exposure:
+            gross_position_value = account_risk.gross_position_value
+            pending_notional = (exposure.open_buy_quantity + exposure.open_sell_quantity) * position_reference_price
+            if (exposure.open_orders_without_known_price or exposure.other_open_orders_unvalued
+                    or not account_risk.base_currency or account_risk.base_currency != quote_currency
+                    or (exposure.other_open_order_count and exposure.other_open_order_base_currency != account_risk.base_currency)
+                    or gross_position_value is None or not math.isfinite(gross_position_value) or gross_position_value < 0
+                    or not math.isfinite(pending_notional)):
+                blockers.append("Cannot calculate gross exposure: account value or currency is unavailable")
+            elif (gross_position_value + estimated_notional + pending_notional
+                  + exposure.other_open_order_estimated_base_notional > profile.max_daily_new_exposure):
                 blockers.append(
-                    f"Estimated new exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}"
+                    f"Estimated gross exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}; cumulative daily exposure is not calculated"
                 )
             else:
-                checks.append("Estimated new exposure is within policy limit")
+                checks.append("Estimated gross exposure is within the configured threshold; cumulative daily exposure is not calculated")
 
-        open_order_count_symbol = int(exposure.open_buy_quantity > 0) + int(exposure.open_sell_quantity > 0)
+        open_order_count_symbol = exposure.open_order_count
         if open_order_count_symbol >= profile.max_open_orders_per_symbol:
             blockers.append(
                 f"Open order count for symbol exceeds {profile.name} max_open_orders_per_symbol={profile.max_open_orders_per_symbol}"
@@ -2114,6 +2965,11 @@ class TradingService:
 
         if self._settings.ib_read_only:
             blockers.append("Broker connection is configured read-only; side-effecting order submission is blocked")
+
+        try:
+            account_value_execution_gate.require_verified_account_values()
+        except TradingValidationError as exc:
+            blockers.append(exc.message)
 
         policy_decision = "blocked" if blockers else "allowed_with_approval" if approval_required else "allowed"
         severity = "error" if blockers else "warning" if warnings or approval_required else "ok"
@@ -2259,6 +3115,11 @@ class TradingService:
         return await self.submit_order(normalized)
 
     async def submit_position_exit_oca(self, request: PositionExitOcaRequest) -> OrderSubmissionResponse:
+        async with self._runtime.idempotency_lock:
+            replay = self._idempotent_replay(request.client_request_id)
+            if replay is not None:
+                return replay
+        account_value_execution_gate.require_verified_account_values()
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
         self._assert_live_order_submission_allowed()
@@ -2383,6 +3244,7 @@ class TradingService:
             replay = self._idempotent_replay(request.client_request_id)
             if replay is not None:
                 return replay
+            account_value_execution_gate.require_verified_account_values()
             if request.client_request_id and request.client_request_id in self._runtime.pending_request_ids:
                 raise TradingValidationError(
                     f"A submission with client_request_id={request.client_request_id} is already in progress"
@@ -3332,7 +4194,9 @@ class TradingService:
         sec_type = str(getattr(contract, "secType", "")).upper()
         if sec_type in {"CASH", "FOREX"}:
             return InstrumentType.FOREX
-        return InstrumentType.STOCK
+        if sec_type == "STK":
+            return InstrumentType.STOCK
+        raise TradingValidationError("Unsupported broker security type; use generic portfolio observations")
 
     @staticmethod
     def _deserialize_instrument_type(value: object) -> InstrumentType:
@@ -3350,10 +4214,7 @@ class TradingService:
 
     @staticmethod
     def _format_exception_detail(exc: Exception) -> str:
-        message = str(exc).strip()
-        if message:
-            return f"{exc.__class__.__name__}: {message}"
-        return exc.__class__.__name__
+        return connection_failure_category(exc)
 
     @staticmethod
     def _normalize_optional_float(value: object) -> float | None:
@@ -3374,20 +4235,38 @@ class TradingService:
     @classmethod
     def _normalize_historical_bar(cls, bar: object) -> HistoricalBarResponse:
         raw_time = getattr(bar, "date", None) or getattr(bar, "time", None)
+        if raw_time is None or not str(raw_time).strip():
+            raise TradingValidationError("Broker historical bar lacks a timestamp")
         if isinstance(raw_time, datetime):
             time_value = raw_time.isoformat()
         else:
             time_value = str(raw_time)
+        values = [getattr(bar, 'open', getattr(bar, 'open_', None)), getattr(bar, 'high', None),
+                  getattr(bar, 'low', None), getattr(bar, 'close', None)]
+        if any(isinstance(value, bool) or cls._normalize_optional_float(value) is None for value in values):
+            raise TradingValidationError("Broker historical bar has invalid or missing OHLC values")
+        opening, high, low, close = (float(value) for value in values)
+        if high < max(opening, close, low) or low > min(opening, close, high):
+            raise TradingValidationError("Broker historical bar has inconsistent OHLC values")
+        volume = cls._normalize_optional_float(getattr(bar, "volume", None))
+        count = getattr(bar, "barCount", getattr(bar, "count", None))
         return HistoricalBarResponse(
             time=time_value,
-            open=float(getattr(bar, "open", getattr(bar, "open_", 0.0))),
-            high=float(getattr(bar, "high", 0.0)),
-            low=float(getattr(bar, "low", 0.0)),
-            close=float(getattr(bar, "close", 0.0)),
-            volume=cls._normalize_optional_float(getattr(bar, "volume", None)),
+            open=opening, high=high, low=low, close=close,
+            volume=volume if volume is not None and volume >= 0 else None,
             average=cls._normalize_optional_float(getattr(bar, "average", getattr(bar, "wap", None))),
-            bar_count=cast(int | None, getattr(bar, "barCount", getattr(bar, "count", None))),
+            bar_count=count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None,
         )
+
+    @staticmethod
+    def _historical_bars_ordered(bars: list[HistoricalBarResponse]) -> bool:
+        if not bars:
+            return False
+        try:
+            timestamps = [datetime.fromisoformat(bar.time) for bar in bars]
+            return all(a < b for a, b in zip(timestamps, timestamps[1:]))
+        except (ValueError, TypeError):
+            return False
 
     @staticmethod
     def _volume_weighted_average_price(bars: list[HistoricalBarResponse]) -> float | None:
@@ -3395,14 +4274,18 @@ class TradingService:
         total_volume = 0.0
         for bar in bars:
             volume = bar.volume
-            if volume is None or volume <= 0:
+            if volume is None or not math.isfinite(volume) or volume < 0:
+                return None
+            if volume == 0:
                 continue
-            typical_price = (bar.high + bar.low + bar.close) / 3
-            weighted_total += typical_price * volume
+            if bar.average is None or not math.isfinite(bar.average):
+                return None
+            weighted_total += bar.average * volume
             total_volume += volume
-        if total_volume <= 0:
+        if total_volume <= 0 or not math.isfinite(weighted_total) or not math.isfinite(total_volume):
             return None
-        return weighted_total / total_volume
+        result = weighted_total / total_volume
+        return result if math.isfinite(result) else None
 
     @staticmethod
     def _mid_price(bid: float | None, ask: float | None) -> float | None:
@@ -3478,6 +4361,158 @@ class TradingService:
         currency: str | None = None,
     ) -> float | None:
         value = cls._summary_value(summary, tag, account=account, currency=currency)
+        if value is None:
+            return None
+        try:
+            numeric = float(value)
+        except ValueError:
+            return None
+        return numeric if math.isfinite(numeric) else None
+
+    @classmethod
+    def _pending_positive_price(cls, value: object) -> float | None:
+        if isinstance(value, bool):
+            return None
+        price = cls._normalize_optional_float(value)
+        return price if price is not None and price > 0 else None
+
+    @classmethod
+    def _pending_order_prices(cls, order: object) -> list[float]:
+        # auxPrice is a trigger for STP orders but can instead be a trailing
+        # offset for other order types. Do not interpret unknown types here.
+        order_type = str(getattr(order, "orderType", "") or "").strip().upper()
+        fields = {"LMT": ("lmtPrice",), "STP": ("auxPrice",),
+                  "STP LMT": ("lmtPrice", "auxPrice")}.get(order_type)
+        if fields is None:
+            return []
+        prices = [cls._pending_positive_price(getattr(order, field, None)) for field in fields]
+        return [price for price in prices if price is not None] if all(price is not None for price in prices) else []
+
+    @classmethod
+    def _estimate_other_pending_orders(cls, trades: list, portfolio: list, summary: list,
+                                       account: str, base_currency: str | None) -> tuple[float, int]:
+        total_base = 0.0
+        unvalued = 0
+        for trade in trades:
+            contract, order = trade.contract, trade.order
+            contract_id = getattr(contract, "conId", 0)
+            currency = getattr(contract, "currency", "")
+            multiplier = str(getattr(contract, "multiplier", "") or "")
+            raw_total = getattr(order, "totalQuantity", None)
+            raw_remaining = getattr(trade.orderStatus, "remaining", None)
+            total = None if isinstance(raw_total, bool) else cls._normalize_optional_float(raw_total)
+            remaining = None if isinstance(raw_remaining, bool) else cls._normalize_optional_float(raw_remaining)
+            if (not base_currency or cls._portfolio_preferred_account(summary) != account or not contract_id
+                    or getattr(contract, "secType", "") not in {"STK", "CASH"} or multiplier not in {"", "1"}
+                    or not currency or getattr(order, "action", "") not in {"BUY", "SELL"}
+                    or total is None or total <= 0 or (remaining is not None and (remaining < 0 or remaining > total))):
+                unvalued += 1
+                continue
+            matches = [item for item in portfolio if item.account == account and item.contract.conId == contract_id]
+            if len(matches) > 1:
+                unvalued += 1
+                continue
+            candidates = cls._pending_order_prices(order)
+            if not candidates:
+                unvalued += 1
+                continue
+            if matches:
+                candidates.append(cls._pending_positive_price(getattr(matches[0], "marketPrice", None)))
+            prices = [price for price in candidates if price is not None]
+            # Do not let an uncorrelated cached FX rate value another open
+            # order for an execution decision. Report it as unvalued instead.
+            rate = 1.0 if currency == base_currency else None
+            if not prices or rate is None or rate <= 0:
+                unvalued += 1
+                continue
+            quantity = remaining if remaining is not None and remaining > 0 else total
+            amount = quantity * max(prices) * rate
+            if not math.isfinite(amount) or not math.isfinite(total_base + amount):
+                unvalued += 1
+                continue
+            total_base += amount
+        return total_base, unvalued
+
+    @staticmethod
+    def _portfolio_preferred_account(summary: list[BrokerAccountValue]) -> str | None:
+        accounts = {str(item.account) for item in summary if item.account and item.account != "All"}
+        return next(iter(accounts)) if len(accounts) == 1 else None
+
+    @staticmethod
+    def _portfolio_account_base_currency(summary: list[BrokerAccountValue], account: str | None) -> str | None:
+        if not account:
+            return None
+        explicit = {str(item.value).strip().upper() for item in summary
+                    if item.account == account and item.tag == "RealCurrency" and item.currency == "BASE"
+                    and item.value and str(item.value).strip().upper() != "BASE"}
+        if explicit:
+            if len(explicit) != 1:
+                return None
+            currency = next(iter(explicit))
+            return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
+        candidates = {str(item.currency).strip().upper() for item in summary
+                      if item.account == account and item.tag == "NetLiquidation"
+                      and item.currency and str(item.currency).strip().upper() != "BASE"}
+        if len(candidates) != 1:
+            return None
+        currency = next(iter(candidates))
+        return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
+
+    @classmethod
+    def _portfolio_base_currency_amount(cls, summary: list[BrokerAccountValue], tag: str,
+                              account: str | None, currency: str | None) -> float | None:
+        if not account or not currency:
+            return None
+        value = cls._portfolio_summary_float(summary, tag, account=account, currency=currency)
+        # GrossPositionValue is a magnitude. A negative value is not a credit
+        # against pending exposure and cannot be used to authorize an order.
+        if tag == "GrossPositionValue" and value is not None and value < 0:
+            return None
+        return value
+
+    @classmethod
+    def _portfolio_exchange_rate_to_base(cls, summary: list[BrokerAccountValue], account: str | None,
+                               currency: str) -> float | None:
+        if not account or cls._portfolio_preferred_account(summary) != account:
+            return None
+        has_scoped = any(item.account == account and item.tag == "ExchangeRate" and item.currency == currency
+                         for item in summary)
+        scope = account if has_scoped else "All"
+        return cls._portfolio_summary_float(summary, "ExchangeRate", account=scope, currency=currency)
+
+    @staticmethod
+    def _portfolio_summary_value(
+        summary: list[BrokerAccountValue],
+        tag: str,
+        *,
+        account: str | None = None,
+        currency: str | None = None,
+    ) -> str | None:
+        if account is None:
+            return None
+        matches = set()
+        for item in summary:
+            if item.tag != tag:
+                continue
+            if account is not None and item.account != account:
+                continue
+            if currency is not None and item.currency != currency:
+                continue
+            value = item.value
+            if value is not None:
+                matches.add(str(value))
+        return next(iter(matches)) if len(matches) == 1 else None
+
+    @classmethod
+    def _portfolio_summary_float(
+        cls,
+        summary: list[BrokerAccountValue],
+        tag: str,
+        *,
+        account: str | None = None,
+        currency: str | None = None,
+    ) -> float | None:
+        value = cls._portfolio_summary_value(summary, tag, account=account, currency=currency)
         if value is None:
             return None
         try:

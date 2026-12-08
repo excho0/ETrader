@@ -10,24 +10,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Classify, enrich and assign
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
             const {owner, repo} = context.repo;
             const issue = context.payload.issue;
             const text = `${issue.title}\n${issue.body || ''}`.toLowerCase();
+            const title = issue.title.toLowerCase();
+            // A financial security type is not an authentication/security issue.
+            const stripProductTerms = value => value.replace(/\bsecurit(?:y|ies)\s+(?:types?|identifiers?|ids?|definitions?|masters?)\b/g, '');
+            const security = /\b(?:security|authentication|authorization|auth|tokens?|credentials?|secrets?|passwords?)\b|אבטח|הרשא|טוקן|סיסמ/;
+            const contracts = /\b(?:contracts?|options?|futures|forex|bonds?|crypto|historical[- ]data|market[- ]data|symbols?|quotes?)\b|חוזה|חוזים|אופצי|מטבע/;
+            const risk = /\b(?:risk|exposure|margin|positions?|orders?|executions?|fills?)\b|סיכון|חשיפה|פקוד|פוזיצ/;
+            const operations = /deploy|monitor|backup|recovery|פריסה|ניטור|גיבוי|שחזור/;
+            const ci = /workflow|github actions|\bci\b|release|dependabot|אוטומצי|בילד/;
             const labels = [];
-            if (/risk|exposure|margin|position|order|סיכון|חשיפה|פקוד|פוזיצ/.test(text)) labels.push('area:risk');
-            if (/contract|option|future|forex|bond|crypto|חוזה|חוזים|אופצי|עתיד|מטבע/.test(text)) labels.push('area:contracts');
-            if (/security|auth|token|credential|אבטח|הרשא|טוקן|סיסמ/.test(text)) labels.push('area:security');
+            if (risk.test(text)) labels.push('area:risk');
+            if (contracts.test(text)) labels.push('area:contracts');
+            if (security.test(stripProductTerms(text))) labels.push('area:security');
             if (/broker|gateway|interactive brokers|ibkr|ברוקר|אינטראקטיב/.test(text)) labels.push('area:broker');
-            if (/workflow|github actions|\bci\b|release|dependabot|אוטומצי|בילד/.test(text)) labels.push('area:ci');
-            if (/deploy|monitor|backup|recovery|פריסה|ניטור|גיבוי|שחזור/.test(text)) labels.push('area:operations');
+            if (ci.test(text)) labels.push('area:ci');
+            if (operations.test(text)) labels.push('area:operations');
             if (labels.length) await github.rest.issues.addLabels({owner, repo, issue_number: issue.number, labels});
             if (!issue.milestone && labels.length) {
-              const milestonePrefix = labels.includes('area:security') || labels.includes('area:ci') ? '01'
-                : labels.includes('area:contracts') ? '03'
+              // The title expresses the primary work; body references often span milestones.
+              const milestonePrefix = security.test(stripProductTerms(title)) || ci.test(title) ? '01'
+                : risk.test(title) ? '02'
+                : contracts.test(title) ? '03'
+                : operations.test(title) ? '04'
+                : labels.includes('area:security') || labels.includes('area:ci') ? '01'
                 : labels.includes('area:risk') ? '02'
+                : labels.includes('area:contracts') ? '03'
                 : labels.includes('area:operations') ? '04' : null;
               if (milestonePrefix) {
                 const milestones = await github.paginate(github.rest.issues.listMilestones, {owner, repo, state: 'open', per_page: 100});
@@ -55,8 +68,8 @@ jobs:
                 checklist.push(hebrew ? '- [ ] לזהות גבולות גישה ולבדוק דחיית גישה לא מורשית' : '- [ ] Identify affected access boundaries and verify authorization failures');
               if (labels.includes('area:operations') || labels.includes('area:ci'))
                 checklist.push(hebrew ? '- [ ] לתעד השפעה על פריסה, בדיקות ואפשרות שחזור' : '- [ ] Document deployment impact, verification and rollback');
-              const title = hebrew ? 'רשימת בדיקה ראשונית' : 'Triage checklist';
+              const checklistTitle = hebrew ? 'רשימת בדיקה ראשונית' : 'Triage checklist';
               const reminder = hebrew ? 'יש להסיר מספרי חשבון, סיסמאות וטוקנים מהדיווח.' : 'Please remove account numbers, credentials and tokens from reports.';
               await github.rest.issues.createComment({owner, repo, issue_number: issue.number,
-                body: `<!-- etrader-triage-v1 -->\n### ${title}\n${checklist.join('\n')}\n\n[Roadmap](https://github.com/${owner}/${repo}/blob/dev/ROADMAP.md). ${reminder}`});
+                body: `<!-- etrader-triage-v1 -->\n### ${checklistTitle}\n${checklist.join('\n')}\n\n[Roadmap](https://github.com/${owner}/${repo}/blob/dev/ROADMAP.md). ${reminder}`});
             }
