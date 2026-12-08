@@ -363,7 +363,8 @@ class TradingService:
             if contract.secType.strip().upper() == "BAG":
                 raise TradingValidationError("Combination contract market-rule resolution requires explicit leg identity")
             response = dict(con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol or "",
-                            currency=contract.currency or "", exchange=query.exchange)
+                            currency=contract.currency or "", exchange=query.exchange, reference_price=query.reference_price,
+                            band_selection="unavailable" if query.reference_price is not None else "not_requested")
             exchanges_raw = getattr(detail, "validExchanges", None) or ""
             rules_raw = getattr(detail, "marketRuleIds", None) or ""
             if not isinstance(exchanges_raw, str) or not isinstance(rules_raw, str):
@@ -388,6 +389,13 @@ class TradingService:
             observation = await self._client.market_rule(rule_id)
             check_session()
             resolved = self._market_rule_response(rule_id, observation)
+            if query.reference_price is not None and resolved.available:
+                eligible = [band for band in resolved.increments
+                            if Decimal(str(band.low_edge)) <= query.reference_price]
+                if eligible:
+                    response.update(band_selection="selected", selected_band=eligible[-1])
+                else:
+                    response.update(band_selection="below_first_band")
             return ContractVenueMarketRuleResponse(**response, market_rule_id=rule_id,
                 status="available" if resolved.available else "bands_unavailable", increments=resolved.increments,
                 observed_at=resolved.observed_at, from_cache=resolved.from_cache)

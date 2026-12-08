@@ -180,7 +180,7 @@ def test_http_endpoint_requires_read_scope_and_exposes_informational_status():
         auth_execute_token="execution-test-token",
     )
     with TestClient(app) as http:
-        body = {"con_id": 123, "exchange": "NYSE"}
+        body = {"con_id": 123, "exchange": "NYSE", "reference_price": "1.00"}
         assert http.post("/trading/contracts/market-rules/resolve", json=body).status_code == 401
         result = http.post(
             "/trading/contracts/market-rules/resolve",
@@ -188,6 +188,11 @@ def test_http_endpoint_requires_read_scope_and_exposes_informational_status():
             headers={"Authorization": "Bearer agent-test-token"},
         )
         assert result.status_code == 200 and result.json()["market_rule_id"] == 27
+        assert (
+            result.json()["band_selection"] == "selected"
+            and result.json()["selected_band"]["low_edge"] == 1
+        )
+        assert result.json()["reference_price"] == "1.00"
         assert "authorize" in result.json()["notice"]
 
 
@@ -209,3 +214,52 @@ async def test_mcp_tool_requires_read_scope_and_returns_informational_result(mon
     assert (
         scopes == [READ_SCOPE] and result.market_rule_id == 27 and not result.authorizes_execution
     )
+
+
+@pytest.mark.parametrize(
+    ("price", "selection", "edge", "increment"),
+    [
+        ("0", "selected", 0, 0.01),
+        ("0.999999999999999999", "selected", 0, 0.01),
+        ("1", "selected", 1, 0.05),
+        ("1.000000000000000001", "selected", 1, 0.05),
+        ("-0.01", "below_first_band", None, None),
+    ],
+)
+async def test_reference_price_selects_reported_band_without_validating_price(
+    price, selection, edge, increment
+):
+    service, _ = make_service()
+    result = await service.resolve_contract_venue_market_rule(
+        ContractVenueMarketRuleRequest(con_id=123, exchange="NYSE", reference_price=price)
+    )
+    assert result.band_selection == selection and str(result.reference_price) == price
+    assert (result.selected_band.low_edge if result.selected_band else None) == edge
+    assert (result.selected_band.increment if result.selected_band else None) == increment
+    assert not result.authorizes_execution and "do not validate" in result.notice
+
+
+@pytest.mark.parametrize(
+    "price", [True, "NaN", "Infinity", "-Infinity", "1e100", "-1e100", "1" * 129]
+)
+def test_invalid_reference_price_is_rejected(price):
+    with pytest.raises(ValidationError):
+        ContractVenueMarketRuleRequest(con_id=123, exchange="NYSE", reference_price=price)
+
+
+async def test_unavailable_rule_has_explicit_unavailable_band_selection():
+    service, _ = make_service(scenario="empty_bands")
+    result = await service.resolve_contract_venue_market_rule(
+        ContractVenueMarketRuleRequest(con_id=123, exchange="NYSE", reference_price="1")
+    )
+    assert result.status == "bands_unavailable" and result.band_selection == "unavailable"
+    assert result.selected_band is None and not result.authorizes_execution
+
+
+async def test_missing_venue_cannot_return_a_selected_band():
+    service, _ = make_service(venues="SMART,ARCA", rules="26,28")
+    result = await service.resolve_contract_venue_market_rule(
+        ContractVenueMarketRuleRequest(con_id=123, exchange="NYSE", reference_price="1")
+    )
+    assert result.status == "venue_unavailable" and result.band_selection == "unavailable"
+    assert result.selected_band is None and not result.authorizes_execution

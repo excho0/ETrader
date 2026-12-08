@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -204,6 +205,15 @@ class ContractVenueMarketRuleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     con_id: int = Field(strict=True, gt=0, lt=2147483647)
     exchange: str = Field(min_length=1, max_length=64)
+    reference_price: Decimal | None = Field(default=None, allow_inf_nan=False,
+                                             gt=Decimal("-1e100"), lt=Decimal("1e100"))
+
+    @field_validator("reference_price", mode="before")
+    @classmethod
+    def reject_boolean_price(cls, value):
+        if isinstance(value, bool) or (isinstance(value, str) and len(value) > 128):
+            raise ValueError("Reference price must be a bounded finite number")
+        return value
 
     @field_validator("exchange")
     @classmethod
@@ -222,6 +232,9 @@ class ContractVenueMarketRuleResponse(BaseModel):
     market_rule_id: int | None = None
     status: Literal["available", "venue_unavailable", "rule_unavailable", "bands_unavailable"]
     increments: list[PriceIncrementItem] = Field(default_factory=list)
+    reference_price: Decimal | None = None
+    band_selection: Literal["not_requested", "selected", "below_first_band", "unavailable"] = "not_requested"
+    selected_band: PriceIncrementItem | None = None
     observed_at: datetime | None = None
     from_cache: bool | None = None
     authorizes_execution: Literal[False] = False
