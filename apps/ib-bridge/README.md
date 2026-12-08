@@ -182,6 +182,16 @@ positions endpoint rejects unsupported security types instead of treating them
 as stocks; use the generic view for inspection. This is not product-specific
 risk or execution support.
 
+`GET /api/v1/trading/account/risk/portfolio` matches broker portfolio values
+by account, contract, type, currency and quantity, and converts stock market
+values to the account base currency using reported exchange rates. Missing or
+ambiguous inputs suppress aggregate totals. `valuation_complete` means only
+that these cached rows were arithmetically matched: `broker_snapshot_verified`
+remains false, and freshness and account-wide FX coverage are not established.
+For derivatives and FX positions, broker market values may be shown but gross
+exposure is not established; their presence makes aggregate valuation
+incomplete. Do not use these observations to authorize trades.
+
 Examples:
 
 - `GET /api/v1/`
