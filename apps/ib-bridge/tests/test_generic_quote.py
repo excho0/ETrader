@@ -41,6 +41,7 @@ async def test_generic_quote_rejects_ambiguous_and_combo_contracts():
     client = IBGatewayClient(Settings(env="test"))
     async def connected(): pass
     client.ensure_connected = connected
+    client.is_connected = lambda: True
     async def ambiguous(query): return [ContractDetails(contract=Contract(secType="STK", conId=123))] * 2
     client.discover_contracts = ambiguous
     with pytest.raises(ValueError, match="exactly one"):
