@@ -63,6 +63,49 @@ async def test_observation_is_request_scoped_and_late_rows_do_not_pollute_cache(
     assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
 
 
+@pytest.mark.parametrize('malformed', ['missing_currency', 'invalid_request_id'])
+async def test_decoder_rejects_partial_rows_even_when_end_arrives(malformed, caplog):
+    fake = FakeBroker()
+    decoder = fake.ib.client.decoder
+    def request(req_id, group, tags):
+        decoder.interpret(['63', '1', str(req_id), 'DUSECRET', 'NetLiquidation', '1', 'USD'])
+        bad = ['63', '1', str(req_id), 'DUSECRET', 'BuyingPower', 'PRIVATE_VALUE']
+        if malformed == 'invalid_request_id':
+            bad[2] = 'PRIVATE_INVALID_ID'
+            bad.append('USD')
+        decoder.interpret(bad)
+        decoder.interpret(['64', '1', str(req_id)])
+    fake.ib.client.reqAccountSummary = request
+    with pytest.raises(TradingConnectionError, match='failed or exceeded'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert fake.cancelled == [101]
+    assert 'PRIVATE_VALUE' not in caplog.text and 'PRIVATE_INVALID_ID' not in caplog.text
+
+
+async def test_decoder_preserves_foreign_rows_and_discards_late_owned_rows():
+    fake = FakeBroker()
+    decoder = fake.ib.client.decoder
+    def request(req_id, group, tags):
+        decoder.interpret(['63', '1', str(req_id + 1), 'DUOTHER', 'BuyingPower', '2', 'USD'])
+        decoder.interpret(['63', '1', str(req_id), 'DUSECRET', 'NetLiquidation', '1', 'USD'])
+        decoder.interpret(['64', '1', str(req_id)])
+    fake.ib.client.reqAccountSummary = request
+    rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert len(rows) == 1 and rows[0].value == '1'
+    assert ('DUOTHER', 'BuyingPower', 'USD') in fake.ib.wrapper.acctSummary
+    decoder.interpret(['63', '1', '101', 'DUSECRET', 'BuyingPower', 'LATE'])
+    assert ('DUSECRET', 'BuyingPower', 'USD') not in fake.ib.wrapper.acctSummary
+
+
+async def test_decoder_handler_replacement_is_detected():
+    fake = FakeBroker()
+    from app.services.account_summary_observer import AccountSummaryObserver
+    observer = AccountSummaryObserver(fake.bridge)
+    fake.ib.client.decoder.handlers[63] = lambda fields: None
+    with pytest.raises(TradingConnectionError, match='callbacks changed'):
+        await observer.observe(account='DUSECRET')
+
+
 @pytest.mark.parametrize('scenario', ['error', 'overflow', 'session_change', 'timeout'])
 async def test_failures_never_return_an_observation(scenario):
     fake = FakeBroker(scenario)

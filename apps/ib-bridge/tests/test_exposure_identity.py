@@ -98,3 +98,24 @@ async def test_existing_fx_position_is_unmodeled(con_id):
 async def test_invalid_quantity_on_other_position_is_rejected():
     with pytest.raises(TradingValidationError, match='position quantity is invalid'):
         await exposure(make_service(positions=[position(con_id=999, quantity=float('nan'))]))
+
+
+@pytest.mark.parametrize('con_id', [123, 999])
+@pytest.mark.parametrize('quantities', [(3, 3), (3, -3)])
+async def test_duplicate_nonzero_contract_positions_are_rejected(con_id, quantities):
+    rows = [position(con_id=con_id, quantity=quantity) for quantity in quantities]
+    with pytest.raises(TradingValidationError, match='duplicate position contract IDs'):
+        await exposure(make_service(positions=rows))
+
+
+async def test_zero_and_other_account_rows_do_not_create_false_duplicates():
+    result = await exposure(make_service(positions=[position(quantity=3), position(quantity=0),
+                                                     position(account='DU2', quantity=-3)]))
+    assert result.current_position == 3
+
+
+async def test_boolean_average_cost_is_not_coerced_to_one():
+    row = position()
+    row.avgCost = True
+    result = await exposure(make_service(positions=[row]))
+    assert result.current_position == 3 and result.average_cost is None
