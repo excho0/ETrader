@@ -148,13 +148,14 @@ async def test_bracket_and_oca_bind_every_leg(monkeypatch):
     assert [order.orderRef for _, order in client._ib.sent] == ["ETtest-0", "ETtest-1", "ETtest-2", "ETtest-0", "ETtest-1"]
 
 
-async def test_replacement_preserves_original_broker_reference():
+async def test_replacement_is_blocked_even_for_matching_paper_account():
     client = make_client()
     order = Order(orderId=42, account="DU123", totalQuantity=1, orderRef="original-ref")
     client._ib.trades = [SimpleNamespace(order=order, contract=Contract(conId=1))]
-    await client.replace_order(order_id=42, quantity=2, limit_price=None, stop_price=None, time_in_force=None, expected_binding=(1, "DU123"))
-    assert client._ib.sent[0][1].orderRef == "original-ref"
-    assert order.totalQuantity == 1
+    with pytest.raises(TradingValidationError, match="replacement is blocked"):
+        await client.replace_order(order_id=42, quantity=2, limit_price=None, stop_price=None, time_in_force=None, expected_binding=(1, "DU123"))
+    assert client._ib.sent == []
+    assert order.totalQuantity == 1 and order.orderRef == "original-ref"
 
 
 async def test_reconnect_during_risk_check_blocks_ordinary_order():

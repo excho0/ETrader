@@ -1002,24 +1002,7 @@ class IBGatewayClient:
         time_in_force: str | None,
         expected_binding: tuple[int, str],
     ) -> Trade:
-        await self._require_paper_order_binding(expected_binding)
-        binding = expected_binding
-        for trade in self._ib.openTrades():
-            if trade.order.orderId != order_id:
-                continue
-            if trade.order.account != binding[1]:
-                raise TradingValidationError("Open order account does not match the verified broker session")
-            order = copy.copy(trade.order)
-            if quantity is not None:
-                order.totalQuantity = quantity
-            if limit_price is not None:
-                order.lmtPrice = limit_price
-            if stop_price is not None:
-                order.auxPrice = stop_price
-            if time_in_force is not None:
-                order.tif = time_in_force
-            return self._place_bound_paper_order(trade.contract, order, binding)
-        raise ValueError(f"Unable to find open order_id={order_id}")
+        raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
     async def request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False) -> Ticker:
         async with self._market_data_lock:
