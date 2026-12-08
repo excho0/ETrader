@@ -194,7 +194,14 @@ reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDe
 
 Pending-order risk estimates use only type-appropriate limit and stop fields for LMT, STP, and STP LMT orders. Unsupported or incomplete orders and unmodeled positions block dependent risk checks; other-currency orders remain unvalued without independently verified conversion. Estimates are indicative, not bounds on execution price or proof of complete order visibility.
 
-Symbol exposure observations require one stable managed account and match a qualified contract ID. Orders with unknown account or contract identity and invalid quantities are rejected; offsetting visible orders remain visible. Local caches may omit external orders and do not establish complete or current exposure.
+Symbol exposure observations require one stable managed account and match a qualified contract ID. Orders with unknown account or contract identity and invalid quantities are rejected; offsetting visible orders remain visible. Multiple nonzero position rows with the same contract ID in that account are rejected as ambiguous rather than summed. Local caches may omit external orders and do not establish complete or current exposure.
+
+The stock and FX qualification paths require one broker result with a valid
+contract ID and matching product type, symbol and currency. Comparison ignores
+case and surrounding whitespace, but does not infer symbol aliases; a broker
+canonicalization that changes the symbol is rejected and must be reviewed.
+This is stricter than accepting the first result, and may require clients to
+provide the broker's canonical symbol. Qualification does not authorize orders.
 
 Account and symbol P&L tools wait for a new callback from a validated managed account. They return unavailable values on timeout, close temporary subscriptions they created, and report local receipt time rather than asserting broker-data freshness. Existing subscriptions are not canceled.
 
@@ -218,7 +225,10 @@ risk or execution support.
 `GET /api/v1/trading/account/risk/portfolio` matches broker portfolio values
 by account, contract, type, currency and quantity, and converts stock market
 values to the account base currency using reported exchange rates. Missing or
-ambiguous inputs suppress aggregate totals. `valuation_complete` means only
+ambiguous inputs suppress aggregate totals. Boolean quantities or valuations,
+invalid contract IDs, duplicate identity rows, and a zero reported stock value
+for a nonzero position are not treated as established stock exposure.
+`valuation_complete` means only
 that these cached rows were arithmetically matched: `broker_snapshot_verified`
 remains false, and freshness and account-wide FX coverage are not established.
 For derivatives and FX positions, broker market values may be shown but gross

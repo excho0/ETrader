@@ -493,19 +493,21 @@ class GenericContractPnLResponse(BaseModel):
 class ContractCapability(BaseModel):
     sec_type: str
     description: str
-    discovery: str = 'conditional'
-    generic_quote: str = 'conditional'
-    generic_history: str = 'conditional'
-    generic_position_pnl: str = 'conditional'
-    portfolio_read: str = 'conditional'
-    open_orders_read: str = 'conditional'
-    explicit_combo_quote: str = 'unsupported'
-    explicit_combo_history: str = 'unsupported'
-    option_greeks: str = 'unsupported'
-    risk_preview: str = 'unsupported'
-    paper_margin_preview: str = 'unsupported'
-    paper_execution: str = 'blocked'
-    live_execution: str = 'blocked'
+    discovery: Literal['conditional', 'unsupported'] = 'conditional'
+    generic_quote: Literal['conditional', 'unsupported'] = 'conditional'
+    generic_history: Literal['conditional', 'unsupported'] = 'conditional'
+    generic_position_pnl: Literal['conditional', 'unsupported'] = 'conditional'
+    portfolio_read: Literal['conditional', 'unsupported'] = 'conditional'
+    open_orders_read: Literal['conditional', 'unsupported'] = 'conditional'
+    explicit_combo_quote: Literal['conditional', 'unsupported'] = 'unsupported'
+    explicit_combo_history: Literal['conditional', 'unsupported'] = 'unsupported'
+    option_greeks: Literal['conditional', 'unsupported'] = 'unsupported'
+    risk_preview: Literal['estimate_only', 'conditional', 'unsupported'] = 'unsupported'
+    paper_margin_preview: Literal['conditional', 'unsupported'] = 'unsupported'
+    paper_order_adapter: Literal['conditional', 'unsupported'] = 'unsupported'
+    guarded_paper_execution: Literal['blocked', 'unsupported'] = 'unsupported'
+    paper_execution: Literal['blocked'] = 'blocked'
+    live_execution: Literal['blocked'] = 'blocked'
     notes: list[str] = Field(default_factory=list)
 
 
