@@ -473,6 +473,7 @@ class IBGatewayClient:
 
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> list[ContractDetails]:
         await self.ensure_connected()
+        generation = self._session_generation
         contract = Contract(
             secType=query.sec_type.upper(), conId=query.con_id, symbol=query.symbol.upper(),
             exchange=query.exchange.upper(), currency=query.currency.upper(),
@@ -485,9 +486,12 @@ class IBGatewayClient:
                                 shortSaleSlot=leg.short_sale_slot, designatedLocation=leg.designated_location,
                                 exemptCode=leg.exempt_code) for leg in query.combo_legs],
         )
-        return list(await asyncio.wait_for(
+        details = list(await asyncio.wait_for(
             self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
         ))
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during contract discovery")
+        return details
 
     async def request_historical_bars(
         self,
