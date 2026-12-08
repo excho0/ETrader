@@ -378,6 +378,7 @@ class ContractCapability(BaseModel):
     portfolio_read: str = "conditional"
     open_orders_read: str = "conditional"
     explicit_combo_quote: str = "unsupported"
+    explicit_combo_history: str = "unsupported"
     option_greeks: str = "unsupported"
     guarded_paper_execution: str = "unsupported"
     live_execution: str = "blocked"
@@ -547,6 +548,31 @@ class GenericHistoryRequest(BaseModel):
     what_to_show: str = Field(default="TRADES", min_length=1, max_length=32)
     use_rth: bool = True
     max_bars: int = Field(default=500, ge=1, le=5000)
+
+
+class ComboHistoryRequest(ComboQuoteRequest):
+    timeframe: str = Field(default="1 day", min_length=1, max_length=32)
+    duration: str = Field(default="1 M", min_length=1, max_length=32)
+    what_to_show: str = Field(default="TRADES", min_length=1, max_length=32)
+    use_rth: bool = True
+    max_bars: int = Field(default=500, ge=1, le=5000)
+
+
+class ComboHistoryResponse(BaseModel):
+    symbol: str
+    currency: str
+    exchange: str
+    legs: list[ContractComboLeg]
+    timeframe: str
+    duration: str
+    what_to_show: str
+    use_rth: bool
+    total_bars: int
+    truncated: bool
+    bars: list[HistoricalBarResponse]
+    data_mode: str = "unknown"
+    notice: str = ("IBKR historical combo data is derived from leg data, not a separate traded combo history. "
+                   "Availability depends on contract, venue, entitlements and broker retention; not execution approval.")
 
 
 class GenericHistoryResponse(BaseModel):

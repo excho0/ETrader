@@ -9,7 +9,7 @@ from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeu
 from app.core.config import Settings
 from app.core.errors import PreSendQuoteRejected, TradingValidationError
 from app.core.instrument_types import InstrumentType
-from app.models.trading import ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
+from app.models.trading import ComboHistoryRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest
 from app.services.products.quote_values import generic_quote_values
 from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
@@ -567,6 +567,21 @@ class IBGatewayClient:
                 else "IB did not return a sized combination bid or ask before timeout")
         return contract, ticker, "unavailable", note
 
+
+    async def combo_contract_history(self, query: ComboHistoryRequest):
+        await self.ensure_connected()
+        generation = self._session_generation
+        contract = Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
+                            exchange=query.exchange.upper(), comboLegs=[
+            ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action, exchange=leg.exchange.upper(),
+                     openClose=leg.open_close, shortSaleSlot=leg.short_sale_slot,
+                     designatedLocation=leg.designated_location, exemptCode=leg.exempt_code)
+            for leg in query.legs])
+        bars = await self.request_historical_bars(contract, symbol=contract.symbol, timeframe=query.timeframe,
+                    duration=query.duration, what_to_show=query.what_to_show.upper(), use_rth=query.use_rth)
+        if not self.is_connected() or self._session_generation != generation:
+            raise TradingValidationError("Broker session changed during combination history")
+        return contract, bars
 
     async def generic_contract_history(self, query: GenericHistoryRequest):
         await self.ensure_connected()
