@@ -2822,7 +2822,7 @@ class TradingService:
     ) -> SymbolExposureResponse:
         async with self._request_lock:
             accounts = list(await self._client.managed_accounts())
-            if len(accounts) != 1 or not accounts[0] or not str(accounts[0]).strip():
+            if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
                 raise TradingValidationError("Exposure requires exactly one managed account; account selection is not implemented")
             account = accounts[0]
             generation = self._client._session_generation
@@ -2830,10 +2830,12 @@ class TradingService:
                 instrument_type=instrument_type, symbol=symbol, exchange=exchange,
                 currency=currency, primary_exchange=primary_exchange,
             ))
-            if not contract.conId:
+            if isinstance(contract.conId, bool) or not isinstance(contract.conId, int) or not 0 < contract.conId < 2147483647:
                 raise TradingValidationError("Exposure requires a qualified contract ID")
             positions = await self._client.positions()
             trades = await self._client.risk_open_trades()
+            if any(not isinstance(getattr(t.order, "account", None), str) or not t.order.account.strip() for t in trades):
+                raise TradingValidationError("Cannot assess exposure: an open order has no account identity")
             other_trades = [trade for trade in trades
                             if (getattr(trade.order, "account", "") or "") in ("", account)
                             and getattr(trade.contract, "conId", 0) != contract.conId]
@@ -2848,11 +2850,11 @@ class TradingService:
         average_cost: float | None = None
         unmodeled_position_count = 0
         for position in positions:
-            if not position.account or not str(position.account).strip():
+            if not isinstance(position.account, str) or not position.account.strip():
                 raise TradingValidationError("Cannot assess exposure: a position has no account identity")
             if position.account != account:
                 continue
-            position_quantity = self._normalize_optional_float(position.position)
+            position_quantity = None if isinstance(position.position, bool) else self._normalize_optional_float(position.position)
             if position_quantity is None:
                 raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
             sec_type = str(getattr(position.contract, "secType", "") or "").upper()
@@ -2862,7 +2864,8 @@ class TradingService:
             # independently verified, do not treat CASH positions as covered.
             if position_quantity and (sec_type != "STK" or multiplier not in {"", "1"}):
                 unmodeled_position_count += 1
-            if not position.contract.conId:
+            if (isinstance(position.contract.conId, bool) or not isinstance(position.contract.conId, int)
+                    or not 0 < position.contract.conId < 2147483647):
                 raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
             if position.contract.conId == contract.conId:
                 current_position += position_quantity
@@ -2882,7 +2885,8 @@ class TradingService:
             order_account = getattr(trade.order, "account", "")
             if order_account and order_account != account:
                 continue
-            if not trade.contract.conId:
+            if (isinstance(trade.contract.conId, bool) or not isinstance(trade.contract.conId, int)
+                    or not 0 < trade.contract.conId < 2147483647):
                 raise TradingValidationError("Cannot assess exposure: an open order has no contract ID")
             if trade.contract.conId != contract.conId:
                 continue
@@ -2897,8 +2901,8 @@ class TradingService:
             if total is None or total <= 0:
                 raise TradingValidationError("Cannot assess exposure: open order quantity is invalid")
             remaining = self._normalize_optional_float(getattr(trade.orderStatus, "remaining", None))
-            if remaining is not None and remaining > total:
-                raise TradingValidationError("Cannot assess exposure: remaining quantity exceeds order quantity")
+            if remaining is not None and (remaining < 0 or remaining > total):
+                raise TradingValidationError("Cannot assess exposure: remaining order quantity is invalid")
             # ib_async initializes PendingSubmit.remaining to zero before IB
             # acknowledges the order. A still-open zero is not proof of no risk.
             quantity = remaining if remaining is not None and remaining > 0 else total
