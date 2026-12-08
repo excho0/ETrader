@@ -27,6 +27,7 @@ from app.db import (
     IdempotencyRecord,
     OrderLifecycleRecord,
     PositionSnapshotRecord,
+    SubmissionIntent,
     database,
     dump_json,
     initialize_database,
@@ -126,6 +127,8 @@ from app.models.trading import (
     CancelPnLSubscriptionRequest,
     CancelPnLSubscriptionResponse,
     PositionExitOcaRequest,
+    OcaPairApprovalRequest,
+    OcaPairApprovalScope,
     OcaPairRiskPreviewResponse,
     PositionSnapshotResponse,
     PositionActionPlanResponse,
@@ -3761,6 +3764,93 @@ class TradingService:
             self._runtime.approval_mandates[mandate.mandate_id] = mandate
         return self._approval_mandate_response(mandate)
 
+    async def create_oca_pair_approval_mandate(self, request: OcaPairApprovalRequest) -> ApprovalMandateResponse:
+        """Create a reviewable one-use pair scope; this cannot authorize execution."""
+        from app.services.oca_approval_scope import fingerprint
+        # Freeze and revalidate a private copy before any await so a caller
+        # cannot change the approved terms while the preview is in flight.
+        frozen = OcaPairApprovalRequest.model_validate(request.model_dump())
+        order = frozen.order
+        submission_journal._identity("oca", order)  # validates the request ID
+        if self._settings.ib_target_mode != "paper":
+            raise TradingValidationError("OCA approval requests require an explicit paper target")
+        async with self._request_lock:
+            await self._client.ensure_connected()
+            accounts = list(await self._client.managed_accounts())
+            generation = self._client._session_generation
+            mode = self._client.connected_mode
+            if (len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].startswith("DU")
+                    or mode != "paper" or not self._client.is_connected()):
+                raise TradingValidationError("OCA approval requests require one Paper account on a stable session")
+        preview = await self.preview_position_exit_oca(order)
+        legs = (preview.take_profit_guardrails, preview.stop_loss_guardrails)
+        if (preview.account != accounts[0] or preview.con_id <= 0 or preview.quantity_per_leg != order.quantity
+                or preview.partial_pair_policy_blockers or preview.pair_approval_may_be_required is None
+                or preview.combined_estimated_notional_base is None or preview.estimate_base_currency is None
+                or preview.combined_estimated_position_base is None or preview.estimated_pair_concentration_percent is None
+                or preview.estimated_pair_gross_proxy_base is None or preview.authorizes_execution
+                or preview.pair_approval_verified or preview.observed_at.tzinfo is None
+                or preview.observed_at.utcoffset() is None
+                or any(leg.account != accounts[0] or leg.con_id != preview.con_id or leg.action != "SELL"
+                       or leg.quantity != order.quantity or not leg.allowed
+                       or leg.policy_decision not in {"allowed", "allowed_with_approval"}
+                       or leg.base_currency != preview.estimate_base_currency
+                       or leg.estimated_notional_base is None or not math.isfinite(leg.estimated_notional_base)
+                       or leg.estimated_notional_base <= 0 for leg in legs)
+                or preview.combined_estimated_notional_base != 2 * max(leg.estimated_notional_base for leg in legs)
+                or legs[0].order_type != "LMT" or legs[0].limit_price != order.take_profit_price
+                or legs[1].order_type != "STP" or legs[1].stop_price != order.stop_loss_price):
+            raise TradingValidationError("OCA pair preview is incomplete, blocked or inconsistent")
+        try:
+            scope = OcaPairApprovalScope(account=accounts[0], base_currency=preview.estimate_base_currency,
+                con_id=preview.con_id, instrument_type=order.instrument_type, symbol=order.symbol,
+                exchange=order.exchange, currency=order.currency, primary_exchange=order.primary_exchange,
+                quantity=order.quantity, take_profit_price=order.take_profit_price, stop_loss_price=order.stop_loss_price,
+                time_in_force=order.time_in_force, client_request_id=order.client_request_id,
+                estimated_combined_notional_base=preview.combined_estimated_notional_base,
+                estimated_position_base=preview.combined_estimated_position_base,
+                estimated_concentration_percent=preview.estimated_pair_concentration_percent,
+                estimated_gross_proxy_base=preview.estimated_pair_gross_proxy_base,
+                preview_observed_at=preview.observed_at, fingerprint="0" * 64)
+            scope = scope.model_copy(update={"fingerprint": fingerprint(scope)})
+            from app.services.oca_approval_scope import validated_scope
+            scope = validated_scope(scope.model_dump(mode="json"))
+        except (TypeError, ValueError):
+            raise TradingValidationError("OCA approval scope is invalid") from None
+        async with self._runtime.approval_lock:
+            async with self._request_lock:
+                accounts_after = list(await self._client.managed_accounts())
+                age = (datetime.now(UTC) - preview.observed_at.astimezone(UTC)).total_seconds()
+                if (not self._client.is_connected() or self._client._session_generation != generation
+                        or self._client.connected_mode != mode or accounts_after != accounts
+                        or not math.isfinite(age) or age < 0 or age > self._settings.risk_account_observation_max_age_seconds):
+                    raise TradingValidationError("Broker session or OCA preview changed before approval request")
+                now = datetime.now(UTC)
+                expires = now + timedelta(seconds=frozen.expires_in_seconds or min(self._settings.approval_ttl_seconds, 3600))
+                mandate = ApprovalMandate(mandate_id=str(uuid4()), status="pending", created_at=now, expires_at=expires,
+                    instrument_type=order.instrument_type, target_mode="paper", symbols=[order.symbol.upper()],
+                    actions=["SELL"], max_order_notional=scope.estimated_combined_notional_base,
+                    max_uses=1, uses_consumed=0, requester=order.requester, policy_decision="oca_pair_only",
+                    request_context={"scope_kind": "oca_pair", "risk_account": scope.account,
+                        "risk_currency": scope.base_currency, "contract_ids": [scope.con_id],
+                        "oca_scope": scope.model_dump(mode="json"), "requester": order.requester,
+                        "request_source": order.request_source, "agent_id": order.agent_id,
+                        "run_id": order.run_id, "strategy_id": order.strategy_id})
+                with database.atomic("IMMEDIATE"):
+                    duplicate = database.execute_sql("""SELECT 1 FROM approval_mandate
+                        WHERE policy_decision = ? AND json_extract(request_context_json, '$.oca_scope.client_request_id') = ?
+                        LIMIT 1""", ("oca_pair_only", scope.client_request_id)).fetchone()
+                    if (duplicate or SubmissionIntent.get_or_none(SubmissionIntent.request_id == scope.client_request_id)
+                            or IdempotencyRecord.get_or_none(IdempotencyRecord.client_request_id == scope.client_request_id)):
+                        raise TradingValidationError("This client_request_id has already been used")
+                    self._persist_approval_mandate(mandate)
+                    self._insert_audit_event("oca_pair_approval_mandate_created", {
+                        **mandate.request_context, "mandate_id": mandate.mandate_id, "target_mode": "paper",
+                        "max_order_notional": mandate.max_order_notional, "max_uses": 1,
+                    })
+                self._runtime.approval_mandates[mandate.mandate_id] = mandate
+        return self._approval_mandate_response(mandate)
+
     async def get_approval_mandate(self, mandate_id: str) -> ApprovalMandateResponse:
         return self._approval_mandate_response(self._approval_mandate_record(mandate_id))
 
@@ -4302,8 +4392,13 @@ class TradingService:
             )
 
     def _approval_mandate_response(self, mandate: ApprovalMandate) -> ApprovalMandateResponse:
+        from app.services.oca_approval_scope import validated_scope
+        kind = mandate.request_context.get("scope_kind", "single_order")
+        scope = validated_scope(mandate.request_context.get("oca_scope")) if kind == "oca_pair" else None
         return ApprovalMandateResponse(
             instrument_type=mandate.instrument_type,
+            scope_kind=kind,
+            oca_pair_scope=scope,
             mandate_id=mandate.mandate_id,
             status=mandate.status,
             created_at=mandate.created_at.isoformat(),
@@ -4350,6 +4445,19 @@ class TradingService:
             raise ValueError("Invalid approval limits")
         if any(not isinstance(value, str) for value in [*symbols, *actions]):
             raise ValueError("Invalid approval scope")
+        context = _json_object(row.request_context_json)
+        kind = context.get("scope_kind", "single_order")
+        if kind not in {"single_order", "oca_pair"} or (row.policy_decision == "oca_pair_only") != (kind == "oca_pair"):
+            raise ValueError("Invalid mandate kind")
+        if kind == "oca_pair":
+            from app.services.oca_approval_scope import validated_scope
+            scope = validated_scope(context.get("oca_scope"))
+            if (row.target_mode != "paper" or maximum != 1 or row.request_json or row.guardrails_json
+                    or scope.instrument_type != InstrumentType(row.instrument_type)
+                    or scope.account != context.get("risk_account") or scope.base_currency != context.get("risk_currency")
+                    or context.get("contract_ids") != [scope.con_id] or symbols != [scope.symbol.upper()]
+                    or actions != ["SELL"] or limit != scope.estimated_combined_notional_base):
+                raise ValueError("Inconsistent OCA approval scope")
         return ApprovalMandate(
             mandate_id=row.mandate_id, status=row.status, created_at=row.created_at, expires_at=row.expires_at,
             instrument_type=InstrumentType(row.instrument_type), target_mode=row.target_mode,
@@ -4357,7 +4465,7 @@ class TradingService:
             max_order_notional=limit, max_uses=maximum, uses_consumed=used, note=row.note,
             requester=row.requester, approved_by=row.approved_by, request=request,
             policy_decision=row.policy_decision, approval_required=bool(row.approval_required) if row.approval_required is not None else None,
-            guardrails=guardrails, request_context=_json_object(row.request_context_json),
+            guardrails=guardrails, request_context=context,
         )
 
     @staticmethod
@@ -4512,6 +4620,8 @@ class TradingService:
         con_id: int,
     ) -> bool:
         now = datetime.now(UTC)
+        if mandate.policy_decision == "oca_pair_only" or mandate.request_context.get("scope_kind", "single_order") != "single_order":
+            return False
         if mandate.status != "approved":
             return False
         if mandate.expires_at <= now:

@@ -79,6 +79,7 @@ from app.models.trading import (
     PolicyProfileResponse,
     PortfolioRiskSnapshotResponse,
     PositionExitOcaRequest,
+    OcaPairApprovalRequest,
     OcaPairRiskPreviewResponse,
     PositionActionPlanResponse,
     PositionSnapshotResponse,
@@ -786,6 +787,15 @@ async def preview_position_exit_oca(
     _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
 ) -> OcaPairRiskPreviewResponse:
     return await trading_service.preview_position_exit_oca(request)
+
+
+@router.post("/positions/exit/oca/approval-mandate", response_model=ApprovalMandateResponse)
+async def create_oca_pair_approval_mandate(
+    request: OcaPairApprovalRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
+) -> ApprovalMandateResponse:
+    return await trading_service.create_oca_pair_approval_mandate(request)
 
 
 @router.post("/positions/exit/oca", response_model=OrderSubmissionResponse)
