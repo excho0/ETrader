@@ -54,3 +54,44 @@ async def test_history_rejects_session_change_before_requesting_bars():
     client.discover_contracts = discover
     with pytest.raises(TradingValidationError, match="session changed"):
         await client.generic_contract_history(GenericHistoryRequest(contract=ContractDiscoveryRequest(con_id=1)))
+
+
+@pytest.mark.parametrize('timeout', [0, -1, float('inf'), 301])
+async def test_history_rejects_unbounded_timeout_before_connect(timeout):
+    from unittest.mock import AsyncMock
+    from app.core.errors import TradingValidationError
+
+    client = IBGatewayClient(Settings(env='test').model_copy(update={'ib_request_timeout_seconds': timeout}))
+    client.ensure_connected = AsyncMock()
+    with pytest.raises(TradingValidationError, match='finite timeout'):
+        await client.request_historical_bars(Contract(conId=1), symbol='ABC', timeframe='1 day', duration='1 D',
+                                             what_to_show='TRADES', use_rth=True)
+    client.ensure_connected.assert_not_awaited()
+
+
+def test_history_api_requires_read_access():
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.deps import get_trading_service
+    from app.api.routes.trading import router
+    from app.core.config import get_settings
+
+    contract = Contract(secType='STK', conId=123, symbol='XYZ', currency='USD', exchange='SMART')
+    async def history(query):
+        return contract, [SimpleNamespace(date='2026-01-02', open=1, high=3, low=1, close=2)]
+    service = TradingService(Settings(env='test'))
+    service._client = SimpleNamespace(generic_contract_history=history)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_trading_service] = lambda: service
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, env='test', auth_enabled=True,
+                                                               auth_agent_token='read-only-test-token')
+    payload = {'contract': {'con_id': 123, 'exchange': 'SMART'}}
+    with TestClient(app) as http:
+        assert http.post('/trading/contracts/history', json=payload).status_code == 401
+        response = http.post('/trading/contracts/history', json=payload,
+                             headers={'Authorization': 'Bearer read-only-test-token'})
+    assert response.status_code == 200
+    assert response.json()['data_mode'] == 'unknown'
+    assert 'does not limit the upstream' in response.json()['notice']
