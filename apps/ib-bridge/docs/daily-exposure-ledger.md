@@ -1,0 +1,52 @@
+# Daily exposure ledger: design in progress
+
+This is a durable accounting foundation, **not an execution guardrail**. It is
+not connected to order submission and cannot authorize live trading. A snapshot
+always reports `reconciled=false` and `authorizes_live_execution=false`.
+
+The prototype tracks the gross absolute base-currency value of every fill,
+including reducing trades, plus the full amount reserved for each order. It uses
+integer millionths of a unit and requires a fixed account currency and an IANA
+timezone per account. A trading day is the local calendar day in that timezone;
+this is an explicit policy choice, not a claim about the IBKR trading session.
+Open reservations carry across midnight. An execution ID is idempotent only
+when all recorded details match; corrections fail closed for manual recovery.
+
+Reservations and limits are committed under SQLite `BEGIN IMMEDIATE` so separate
+connections cannot both use the same capacity. A partial fill is double counted
+against its full reservation, deliberately. A cancelled or rejected status alone
+cannot establish that all fills arrived; therefore this prototype **never releases
+reservations**, even on a terminal status. The implementation is deliberately
+unusable for ongoing production decisions until reconciliation is complete.
+
+Before integration as a guardrail, implement and verify all of the following:
+
+- A startup and reconnect broker snapshot with a proven completeness watermark,
+  managed-account verification, external orders and executions, and a recovery
+  policy when data is missing or execution history has expired.
+- Reconciliation of partial fills, commissions, corrections, cancellations,
+  rejected submissions, late events, and orders modified by other clients;
+  release reservations only after all relevant executions are reconciled.
+- Account-base FX conversion at an explicitly defined time and price source;
+  reject stale, missing or unbounded conversions and prices. Order multipliers,
+  contract-specific quantities, market-order slippage and combo legs also need
+  explicit conservative bounds before any reservation can be calculated.
+- Bind database partitions to verified broker account and mode; define safe
+  cross-day fill and reservation semantics for the configured timezone and
+  enforce the policy with broker-backed paper and crash/reconnect tests.
+- Atomically reserve immediately before side effects, reconcile ambiguous
+  submission outcomes, and integrate every order, replacement and exit path.
+  Keep live submission blocked until these paths are independently verified.
+
+Tracking: issue #8. Estimates are limits on gross transacted notional, not P&L,
+portfolio concentration, margin, net exposure, or a guarantee of financial loss.
+
+`record_fills` ingests up to 2,000 already-valued executions atomically. Exact
+replays are idempotent; changed execution details or different numeric suffixes
+sharing an execution-ID root fail the entire batch for manual reconciliation.
+A single-fill call uses the same checks. These safeguards do not verify broker
+coverage, timestamps, FX, instrument valuation, or the supplied amounts. The
+prototype scans existing IDs to detect corrections and is not performance-tested
+for production volumes. Already recorded conflicting corrections also prevent
+further ingestion; they are not automatically resolved. The ledger remains
+unreconciled and cannot authorize orders.
