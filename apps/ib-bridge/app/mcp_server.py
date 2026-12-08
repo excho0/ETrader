@@ -1,3 +1,4 @@
+from app.services.products.capabilities import contract_capabilities
 import asyncio
 from contextlib import asynccontextmanager
 import ipaddress
@@ -7,6 +8,7 @@ from typing import Literal
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import StrictInt
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import get_settings
@@ -36,6 +38,28 @@ from app.models.trading import (
     CancelAllOrdersResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
+    ContractDiscoveryRequest,
+    ContractDiscoveryResponse,
+    OptionChainRequest,
+    OptionChainsResponse,
+    MarketRuleResponse,
+    ContractVenueMarketRuleRequest,
+    ContractVenueMarketRuleResponse,
+    GenericHistoryRequest,
+    GenericHistoryResponse,
+    MarketDepthVenuesResponse,
+    StockSymbolSearchRequest,
+    StockSymbolSearchResponse,
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
+    ComboQuoteRequest,
+    ComboQuoteResponse,
+    ComboHistoryRequest,
+    ComboHistoryResponse,
+    GenericOpenOrdersResponse,
+    GenericContractPnLRequest,
+    GenericContractPnLResponse,
+    GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -63,6 +87,8 @@ from app.models.trading import (
     PolicyProfileResponse,
     PortfolioRiskSnapshotResponse,
     PnLSubscriptionsResponse,
+    CancelPnLSubscriptionRequest,
+    CancelPnLSubscriptionResponse,
     PositionExitOcaRequest,
     PositionActionPlanResponse,
     PositionSnapshotResponse,
@@ -72,6 +98,7 @@ from app.models.trading import (
     QualifiedStockContractResponse,
     ReducePositionRequest,
     BrokerReconciliationResponse,
+    ContractCapabilitiesResponse,
     SupportedInstrumentTypesResponse,
     SymbolConflictResponse,
     SymbolExposureResponse,
@@ -111,6 +138,166 @@ mcp = FastMCP(
 )
 
 
+@mcp.tool(
+    name="trading_discover_contracts",
+    title="Discover broker contracts",
+    description="Search IB contract details by security type and identifying fields. Read-only discovery does not imply market-data or trading support.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def discover_contracts(query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.discover_contracts(query)
+
+
+@mcp.tool(name="trading_market_rule", description="Read broker price increments; does not authorize an order.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def market_rule(market_rule_id: StrictInt) -> MarketRuleResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_market_rule(market_rule_id)
+
+
+@mcp.tool(name="trading_combo_contract_history", title="Read combination history",
+          description="Read broker-derived history for explicit combination legs; not execution approval.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def combo_contract_history(query: ComboHistoryRequest) -> ComboHistoryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_combo_history(query)
+
+
+@mcp.tool(
+    name="trading_discover_option_chains",
+    title="Discover option chains",
+    description="Read option-chain expirations, strikes, multipliers and trading classes for a uniquely identified underlying. Individual combinations must still be qualified.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def option_chains(query: OptionChainRequest) -> OptionChainsResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_option_chains(query)
+
+
+@mcp.tool(name="trading_contract_venue_market_rule", title="Resolve a contract venue market rule",
+          description="Read venue-aligned price bands for a uniquely resolved contract; never validates or authorizes an order.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def resolve_contract_venue_market_rule(query: ContractVenueMarketRuleRequest) -> ContractVenueMarketRuleResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.resolve_contract_venue_market_rule(query)
+
+
+@mcp.tool(
+    name="trading_market_depth_venues",
+    title="Discover market-depth venues",
+    description="List IBKR market-depth venues; this does not establish data entitlement, execution support or complete order books.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def market_depth_venues(limit: int = 100) -> MarketDepthVenuesResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_market_depth_venues(limit)
+
+
+@mcp.tool(
+    name="trading_generic_contract_quote",
+    title="Quote a broker contract",
+    description="Request market data for one qualified broker contract ID; excludes combo and continuous-future IDs. Does not enable order execution.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def generic_contract_quote(query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_contract_quote(query)
+
+
+@mcp.tool(
+    name="trading_combo_contract_quote",
+    title="Quote a combination contract",
+    description="Request a broker quote for explicitly specified combo legs. Read-only; no execution support is implied.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def combo_contract_quote(query: ComboQuoteRequest) -> ComboQuoteResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_combo_quote(query)
+
+
+@mcp.tool(
+    name="trading_generic_contract_history",
+    title="Historical bars for a broker contract",
+    description="Read historical bars for one uniquely resolved IBKR contract. Combination contracts are not supported by this path.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def generic_contract_history(query: GenericHistoryRequest) -> GenericHistoryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_history(query)
+
+
+@mcp.tool(name="trading_generic_portfolio", title="Observe broker portfolio contracts",
+          description="Read account-scoped cached portfolio contracts; completeness and freshness are not established.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def generic_portfolio(account: str | None = None) -> GenericPortfolioResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_portfolio(account)
+
+
+@mcp.tool(name="trading_generic_open_orders", title="Observe broker open orders",
+          description="Read account-scoped open orders visible in this broker session; visibility may be incomplete.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def generic_open_orders(account: str | None = None) -> GenericOpenOrdersResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_open_orders(account)
+
+
+@mcp.tool(name='trading_contract_pnl', title='Contract Position P&L',
+          description='Observe P&L for one uniquely resolved broker position contract and managed account; data may be unavailable.',
+          annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False), structured_output=True,
+          meta={'category': 'portfolio', 'risk_tier': 'safe', 'side_effects': 'opens_or_reuses_pnl_subscription'})
+async def contract_pnl(query: GenericContractPnLRequest) -> GenericContractPnLResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_contract_pnl(query)
+
+
+@mcp.tool(name="trading_contract_capabilities", title="Read contract capability matrix",
+          description="Describe software paths, not broker entitlement or permission to trade.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False), structured_output=True)
+async def generic_contract_capabilities() -> ContractCapabilitiesResponse:
+    require_mcp_scopes(READ_SCOPE)
+    return contract_capabilities()
+
+
+@mcp.tool(name='trading_cancel_pnl_subscription', title='Release P&L Subscription',
+          description='Release a matching P&L subscription on this connection; does not cancel orders.',
+          annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False), structured_output=True,
+          meta={'category': 'portfolio', 'risk_tier': 'low', 'side_effects': 'cancels_pnl_subscription'})
+async def cancel_pnl_subscription(request: CancelPnLSubscriptionRequest) -> CancelPnLSubscriptionResponse:
+    require_mcp_scopes(PREVIEW_SCOPE)
+    async with current_trading_service() as service:
+        return await service.cancel_pnl_subscription(request)
+
+
+@mcp.tool(name="trading_search_stock_symbols", title="Search stock symbols",
+          description="Search broker symbols and names; results require contract qualification.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def search_stock_symbols(query: StockSymbolSearchRequest) -> StockSymbolSearchResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.search_stock_symbols(query)
+
+
+
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
     return mcp
 
@@ -130,7 +317,7 @@ class LocalhostMCPAuthBypassApp:
             address = ipaddress.ip_address(host)
         except ValueError:
             return False
-        return address.is_private or address.is_loopback
+        return address.is_loopback
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not settings.mcp_http_localhost_auth_bypass:
@@ -150,7 +337,7 @@ class LocalhostMCPAuthBypassApp:
                 settings.auth_execute_token
                 if settings.mcp_http_localhost_bypass_scope == "execute"
                 else settings.auth_agent_token
-            ) or settings.auth_agent_token or settings.auth_execute_token
+            )
             if token:
                 headers.append((b"authorization", f"Bearer {token}".encode("utf-8")))
                 scope = {**scope, "headers": headers}
@@ -933,9 +1120,8 @@ async def multi_timeframe_bars(
     name="trading_level_map",
     title="Level Map",
     description=(
-        "Return factual market structure levels derived from raw bars, such as session high/low, "
-        "prior close, rolling highs/lows, and intraday VWAP. The tool stays descriptive and does "
-        "not classify patterns."
+        "Summarize returned historical bar ranges and prior bars. Session coverage, current "
+        "prices and session VWAP are not verified; the tool does not classify patterns."
     ),
     annotations=READ_ONLY,
     structured_output=True,
@@ -1765,7 +1951,7 @@ async def close_symbol_position(
 @mcp.tool(
     name="trading_replace_order",
     title="Replace Order",
-    description="Modify an open broker order by order id.",
+    description="Order replacement is temporarily blocked pending verified broker acknowledgements and risk checks.",
     annotations=EXECUTION,
     structured_output=True,
     meta={"category": "execution", "risk_tier": "high", "side_effects": "modifies_broker_order"},
@@ -1805,6 +1991,7 @@ async def reconcile_broker_state() -> BrokerReconciliationResponse:
 
 
 def main() -> None:
+    from app.core.security import stdio_transport_context
     configure_logging(
         settings.log_level,
         log_path=settings.resolved_log_path(),
@@ -1823,7 +2010,8 @@ def main() -> None:
         settings.ib_client_id,
         settings.auto_connect_on_startup,
     )
-    mcp.run()
+    with stdio_transport_context():
+        mcp.run()
 
 
 if __name__ == "__main__":

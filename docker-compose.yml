@@ -7,8 +7,8 @@ services:
     container_name: etrader-ib-gateway
     restart: unless-stopped
     ports:
-      - "4002:4002"
-      - "5900:5900"
+      - "127.0.0.1:4002:4002"
+      - "127.0.0.1:5900:5900"
     environment:
       TWS_SETTINGS_PATH: ${IB_GATEWAY_SETTINGS_PATH:-/home/ibgateway/tws_settings}
       TWS_ACCEPT_INCOMING: "accept"
@@ -36,9 +36,9 @@ services:
     container_name: etrader-ib-tws
     restart: unless-stopped
     ports:
-      - "7496:7498"
-      - "7497:7499"
-      - "3370:3389"
+      - "127.0.0.1:7496:7498"
+      - "127.0.0.1:7497:7499"
+      - "127.0.0.1:3370:3389"
     environment:
       TWS_SETTINGS_PATH: ${IB_TWS_SETTINGS_PATH:-/config/tws_settings}
       TWS_ACCEPT_INCOMING: "accept"
@@ -61,7 +61,7 @@ services:
     container_name: etrader-ib-bridge
     restart: unless-stopped
     ports:
-      - "8040:8040"
+      - "127.0.0.1:8040:8040"
     env_file:
       - path: ${IB_BRIDGE_ENV_FILE:-./apps/ib-bridge/.env}
         required: false
@@ -70,9 +70,9 @@ services:
       IB_GATEWAY_HOST: ${IB_GATEWAY_HOST:-ib-gateway}
       IB_GATEWAY_PAPER_PORT: ${IB_GATEWAY_PAPER_PORT:-4002}
       IB_GATEWAY_LIVE_PORT: ${IB_GATEWAY_LIVE_PORT:-4001}
-      IB_TWS_HOST: ${IB_TWS_HOST:-docker.host.internal}
-      IB_TWS_PAPER_PORT: ${IB_TWS_PAPER_PORT:-7497}
-      IB_TWS_LIVE_PORT: ${IB_TWS_LIVE_PORT:-7496}
+      IB_TWS_HOST: ${IB_TWS_HOST:-ib-tws}
+      IB_TWS_PAPER_PORT: ${IB_TWS_PAPER_PORT:-7499}
+      IB_TWS_LIVE_PORT: ${IB_TWS_LIVE_PORT:-7498}
       DATA_DIR: /data/ib-bridge
       MCP_HTTP_HOST: 0.0.0.0
       MCP_HTTP_PORT: 8040
