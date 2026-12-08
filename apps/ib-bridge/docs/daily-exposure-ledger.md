@@ -72,3 +72,17 @@ numeric strings; formatting differences fail closed. Existing fills without
 matching evidence are not silently upgraded. Evidence is caller-supplied and
 is not a signature, proof of broker origin, completeness, or reconciliation.
 Do not run old and new ledger writers concurrently against the same database.
+
+On Linux, the ledger requires an already-created private directory owned by the
+process user, mode `0700`, with safe non-symlink ancestors. A new database is
+created with mode `0600`; existing databases and SQLite sidecars must be regular,
+single-link files owned by that user with no group or other permissions. The
+ledger checks database identity around each transaction and refuses unsafe paths.
+Provision the directory before starting the process. Existing permissive files
+are rejected rather than silently modified: stop all writers, make a verified
+backup, inspect ownership and links, and migrate under operator control.
+
+These checks do not provide encryption or defend against privileged processes,
+other processes running as the same user, or hostile mount/filesystem changes.
+Encrypted backups, restrictive host access, reconciliation and operational review
+are still required. This experimental ledger is not a submission gate.
