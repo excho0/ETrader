@@ -1,340 +1,140 @@
+"""Read-only MCP smoke test; never submits, cancels or modifies broker orders."""
 from __future__ import annotations
 
 import argparse
 import asyncio
-import json
+import ipaddress
+import logging
 import os
+import sys
 from pathlib import Path
-from typing import Any
-from uuid import uuid4
+from urllib.parse import urlsplit
 
 import httpx
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+DEFAULT_URL = 'http://127.0.0.1:8040/mcp/'
+DEFAULT_ENV_PATH = Path(__file__).resolve().parents[1] / '.env'
+REQUIRED_TOOLS = {'trading_health_ready', 'trading_supported_instrument_types'}
 
-DEFAULT_URL = "http://127.0.0.1:8040/mcp/"
-DEFAULT_ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
+
+class SmokeError(Exception):
+    pass
 
 
 def load_env_file(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
+    values = {}
     if not path.exists():
         return values
-    for raw_line in path.read_text().splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip()
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if line and not line.startswith('#') and '=' in line:
+            key, value = line.split('=', 1)
+            values[key.strip()] = value.strip()
     return values
 
 
-def resolve_token(env_values: dict[str, str], *, execute: bool) -> str:
-    env_key = "AUTH_EXECUTE_TOKEN" if execute else "AUTH_AGENT_TOKEN"
-    token = os.environ.get(env_key) or env_values.get(env_key)
+def validate_url(url: str) -> str:
+    try:
+        parsed = urlsplit(url)
+        address = ipaddress.ip_address(parsed.hostname or '')
+        if (parsed.scheme != 'http' or not address.is_loopback or parsed.username or parsed.password
+                or parsed.query or parsed.fragment or parsed.path != '/mcp/' or parsed.port is None):
+            raise ValueError
+    except ValueError as exc:
+        raise SmokeError('URL must be a loopback HTTP address with an explicit port and /mcp/ path') from exc
+    return url
+
+
+def resolve_config(env_values: dict[str, str]) -> tuple[str, str]:
+    token = os.environ.get('AUTH_AGENT_TOKEN') or env_values.get('AUTH_AGENT_TOKEN')
+    account = os.environ.get('IB_PAPER_ACCOUNT') or env_values.get('IB_PAPER_ACCOUNT')
     if not token:
-        raise SystemExit(f"Missing {env_key}; set it in the environment or {DEFAULT_ENV_PATH}")
-    return token
+        raise SmokeError('An agent token is required')
+    if not account or not account.startswith('DU'):
+        raise SmokeError('An explicit expected Paper account is required')
+    return token, account
+
+
+def payload(result) -> dict:
+    value = getattr(result, 'structuredContent', None)
+    if getattr(result, 'isError', False) or not isinstance(value, dict):
+        raise SmokeError('A required MCP tool did not return a valid structured result')
+    return value
+
+
+async def check_session(session, expected_account: str) -> dict[str, object]:
+    await session.initialize()
+    available = {tool.name for tool in (await session.list_tools()).tools}
+    if not REQUIRED_TOOLS <= available:
+        raise SmokeError('The server is missing a required read-only tool')
+    health = payload(await session.call_tool('trading_health_ready', {}))
+    if (health.get('target_mode') != 'paper' or health.get('connected_mode') != 'paper'
+            or health.get('connected') is not True or health.get('managed_accounts') != [expected_account]):
+        raise SmokeError('The broker session does not match the expected sole Paper account')
+    supported = payload(await session.call_tool('trading_supported_instrument_types', {}))
+    if not isinstance(supported.get('supported_instrument_types'), list) or not supported['supported_instrument_types']:
+        raise SmokeError('Supported instrument types were unavailable')
+    capability_count = 0
+    search_count = 0
+    if 'trading_contract_capabilities' in available:
+        capabilities = payload(await session.call_tool('trading_contract_capabilities', {}))
+        if not isinstance(capabilities.get('products'), list) or not capabilities['products']:
+            raise SmokeError('Contract capabilities were unavailable')
+        capability_count = len(capabilities['products'])
+    if 'trading_search_stock_symbols' in available:
+        matches = payload(await session.call_tool('trading_search_stock_symbols',
+            {'query': {'pattern': 'IBKR', 'limit': 3}}))
+        if not isinstance(matches.get('matches'), list) or not matches['matches']:
+            raise SmokeError('Broker stock search returned no results')
+        search_count = len(matches['matches'])
+    return {'status': 'passed', 'paper_session_verified': True,
+            'instrument_type_count': len(supported['supported_instrument_types']),
+            'capability_count': capability_count, 'search_match_count': search_count,
+            'orders_sent': 0}
+
+
+async def run(url: str, token: str, expected_account: str) -> dict[str, object]:
+    url = validate_url(url)
+    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=30.0) as client:
+        response = await client.post(url, headers={'Accept': 'application/json, text/event-stream'}, json={
+            'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {
+                'protocolVersion': '2025-03-26', 'capabilities': {},
+                'clientInfo': {'name': 'etrader-readonly-smoke', 'version': '1'}}})
+        if response.status_code != 401:
+            raise SmokeError('MCP did not reject an unauthenticated initialize request')
+    headers = {'Authorization': f'Bearer {token}'}
+    async with httpx.AsyncClient(headers=headers, timeout=30.0, trust_env=False, follow_redirects=False) as client:
+        async with streamable_http_client(url, http_client=client) as (read_stream, write_stream, _):
+            async with ClientSession(read_stream, write_stream) as session:
+                return await check_session(session, expected_account)
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Smoke-test the ib-bridge MCP endpoint.")
-    parser.add_argument("--url", default=os.environ.get("IB_BRIDGE_MCP_URL", DEFAULT_URL))
-    parser.add_argument("--env-file", type=Path, default=DEFAULT_ENV_PATH)
-    parser.add_argument(
-        "--no-execution",
-        action="store_true",
-        help="Disable side-effecting tool calls and use the agent token only.",
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--url', default=os.environ.get('IB_BRIDGE_MCP_URL', DEFAULT_URL))
+    parser.add_argument('--env-file', type=Path, default=DEFAULT_ENV_PATH)
+    parser.add_argument('--no-execution', action='store_true', help='Retained for compatibility; execution is always disabled')
     return parser.parse_args()
 
 
-def summarize(result: Any) -> str:
-    if hasattr(result, "model_dump"):
-        payload = result.model_dump(mode="json")
-    elif isinstance(result, dict):
-        payload = result
-    else:
-        payload = {"result": repr(result)}
-    text = json.dumps(payload, indent=2, ensure_ascii=True, default=str)
-    return text if len(text) <= 1200 else text[:1200] + "\n...<truncated>"
-
-
-def structured_content(result: Any) -> dict[str, Any]:
-    payload = getattr(result, "structuredContent", None)
-    if isinstance(payload, dict):
-        return payload
-    return {}
-
-
-async def call_tool(session: ClientSession, name: str, arguments: dict[str, Any] | None = None) -> None:
-    result = await session.call_tool(name, arguments or {})
-    print(f"\n== {name} ==")
-    print(summarize(result))
-
-
-async def call_tool_result(session: ClientSession, name: str, arguments: dict[str, Any] | None = None):
-    result = await session.call_tool(name, arguments or {})
-    print(f"\n== {name} ==")
-    print(summarize(result))
-    return result
-
-
-async def main() -> None:
+def main() -> int:
+    logging.disable(logging.CRITICAL)
     args = parse_args()
-    include_execution = not args.no_execution
-    env_values = load_env_file(args.env_file)
-    token = resolve_token(env_values, execute=include_execution)
-    headers = {"Authorization": f"Bearer {token}"}
-
-    async with httpx.AsyncClient(headers=headers, timeout=30.0) as http_client:
-        async with streamable_http_client(args.url, http_client=http_client) as (read_stream, write_stream, _):
-            async with ClientSession(read_stream, write_stream) as session:
-                init = await session.initialize()
-                print("== initialize ==")
-                print(summarize(init))
-
-                tools_result = await session.list_tools()
-                tool_names = sorted(tool.name for tool in tools_result.tools)
-                print("\n== tools ==")
-                print(json.dumps({"count": len(tool_names), "tools": tool_names}, indent=2))
-
-                readiness = await call_tool_result(session, "trading_health_ready", {})
-                readiness_payload = getattr(readiness, "structuredContent", None) or {}
-                connected_mode = readiness_payload.get("connected_mode")
-
-                safe_calls: list[tuple[str, dict[str, Any]]] = [
-                    ("trading_connectivity_probe", {}),
-                    ("trading_account_risk_snapshot", {}),
-                    ("trading_market_session_status", {}),
-                    ("trading_positions", {}),
-                    ("trading_open_orders", {}),
-                    ("trading_recent_executions", {}),
-                    ("trading_order_history", {"limit": 5}),
-                    ("trading_position_history", {"limit": 5}),
-                    ("trading_recent_audit_events", {"limit": 5}),
-                    ("trading_reconcile_broker_state", {}),
-                    (
-                        "trading_market_snapshot",
-                        {
-                            "symbol": "AAPL",
-                            "exchange": "SMART",
-                            "currency": "USD",
-                            "primary_exchange": "NASDAQ",
-                        },
-                    ),
-                    (
-                        "trading_symbol_exposure",
-                        {
-                            "symbol": "AAPL",
-                            "exchange": "SMART",
-                            "currency": "USD",
-                            "primary_exchange": "NASDAQ",
-                        },
-                    ),
-                    (
-                        "trading_cash_sizing_advisor",
-                        {
-                            "symbol": "AAPL",
-                            "reference_price": 250.0,
-                            "budget_type": "buying_power_percent",
-                            "budget_value": 1.0,
-                            "current_position": 0,
-                        },
-                    ),
-                    (
-                        "trading_preview_open_position",
-                        {
-                            "symbol": "AAPL",
-                            "side": "long",
-                            "quantity": 1,
-                            "exchange": "SMART",
-                            "currency": "USD",
-                            "primary_exchange": "NASDAQ",
-                            "entry_order_type": "LMT",
-                            "limit_price": 250.0,
-                            "time_in_force": "DAY",
-                        },
-                    ),
-                    (
-                        "trading_execution_guardrails",
-                        {
-                            "symbol": "AAPL",
-                            "action": "BUY",
-                            "quantity": 1,
-                            "order_type": "LMT",
-                            "limit_price": 250.0,
-                            "exchange": "SMART",
-                            "currency": "USD",
-                            "primary_exchange": "NASDAQ",
-                            "time_in_force": "DAY",
-                        },
-                    ),
-                    (
-                        "trading_order_advisor",
-                        {
-                            "symbol": "AAPL",
-                            "action": "BUY",
-                            "quantity": 1,
-                            "order_type": "LMT",
-                            "limit_price": 250.0,
-                            "exchange": "SMART",
-                            "currency": "USD",
-                            "primary_exchange": "NASDAQ",
-                            "time_in_force": "DAY",
-                        },
-                    ),
-                    (
-                        "trading_trade_candidate_evaluation",
-                        {
-                            "symbol": "AAPL",
-                            "action": "BUY",
-                            "quantity": 1,
-                            "order_type": "LMT",
-                            "limit_price": 250.0,
-                            "exchange": "SMART",
-                            "currency": "USD",
-                            "primary_exchange": "NASDAQ",
-                            "time_in_force": "DAY",
-                        },
-                    ),
-                ]
-
-                for name, arguments in safe_calls:
-                    if name not in tool_names:
-                        print(f"\n== {name} ==\nmissing from server tool list")
-                        continue
-                    await call_tool(session, name, arguments)
-
-                if include_execution:
-                    if connected_mode == "live":
-                        raise SystemExit("Refusing to run MCP execution smoke against live mode. Use --no-execution.")
-                    execute_calls: list[tuple[str, dict[str, Any]]] = [
-                        ("trading_cancel_all_open_orders", {}),
-                        ("trading_flatten_all_positions", {}),
-                    ]
-                    for name, arguments in execute_calls:
-                        if name not in tool_names:
-                            print(f"\n== {name} ==\nmissing from server tool list")
-                            continue
-                        await call_tool(session, name, arguments)
-
-                    base_id = uuid4().hex[:10]
-
-                    submit_result = await call_tool_result(
-                        session,
-                        "trading_submit_order",
-                        {
-                            "symbol": "AAPL",
-                            "action": "BUY",
-                            "quantity": 1,
-                            "exchange": "SMART",
-                            "currency": "USD",
-                            "primary_exchange": "NASDAQ",
-                            "order_type": "LMT",
-                            "limit_price": 100.0,
-                            "time_in_force": "DAY",
-                            "requester": "mcp_smoke",
-                            "approval_mode": "policy",
-                        },
-                    )
-                    submit_payload = structured_content(submit_result)
-                    order_id = submit_payload.get("order_id")
-
-                    if order_id:
-                        await call_tool(session, "trading_order_status", {"order_id": order_id})
-                        await call_tool(
-                            session,
-                            "trading_replace_order",
-                            {
-                                "order_id": order_id,
-                                "limit_price": 101.0,
-                                "time_in_force": "DAY",
-                            },
-                        )
-                        await call_tool(session, "trading_cancel_order", {"order_id": order_id})
-
-                    mandate_result = await call_tool_result(
-                        session,
-                        "trading_create_approval_mandate",
-                        {
-                            "max_order_notional": 200.0,
-                            "max_uses": 1,
-                            "target_mode": "paper",
-                            "symbols": ["AAPL"],
-                            "actions": ["BUY"],
-                            "requester": "mcp_smoke",
-                        },
-                    )
-                    mandate_payload = structured_content(mandate_result)
-                    mandate_id = mandate_payload.get("mandate_id")
-                    if mandate_id:
-                        await call_tool(session, "trading_get_approval_mandate", {"mandate_id": mandate_id})
-                        await call_tool(
-                            session,
-                            "trading_approve_mandate",
-                            {"mandate_id": mandate_id, "actor": "mcp_smoke", "note": "smoke approval"},
-                        )
-                        await call_tool(
-                            session,
-                            "trading_submit_order",
-                            {
-                                "symbol": "AAPL",
-                                "action": "BUY",
-                                "quantity": 1,
-                                "exchange": "SMART",
-                                "currency": "USD",
-                                "primary_exchange": "NASDAQ",
-                                "order_type": "LMT",
-                                "limit_price": 100.0,
-                                "time_in_force": "DAY",
-                                "requester": "mcp_smoke",
-                                "approval_mode": "policy",
-                            },
-                        )
-
-                    reject_result = await call_tool_result(
-                        session,
-                        "trading_create_approval_mandate",
-                        {
-                            "max_order_notional": 200.0,
-                            "max_uses": 1,
-                            "target_mode": "paper",
-                            "symbols": ["AAPL"],
-                            "actions": ["BUY"],
-                            "requester": f"mcp_smoke_reject_{base_id}",
-                        },
-                    )
-                    reject_payload = structured_content(reject_result)
-                    reject_id = reject_payload.get("mandate_id")
-                    if reject_id:
-                        await call_tool(
-                            session,
-                            "trading_reject_mandate",
-                            {"mandate_id": reject_id, "actor": "mcp_smoke", "note": "smoke reject"},
-                        )
-
-                    await call_tool_result(
-                        session,
-                        "trading_submit_open_position",
-                        {
-                            "symbol": "AAPL",
-                            "side": "long",
-                            "quantity": 1,
-                            "exchange": "SMART",
-                            "currency": "USD",
-                            "primary_exchange": "NASDAQ",
-                            "entry_order_type": "LMT",
-                            "limit_price": 100.0,
-                            "time_in_force": "DAY",
-                            "requester": "mcp_smoke",
-                        },
-                    )
-
-                    await call_tool(session, "trading_cancel_all_open_orders", {})
-                    await call_tool(session, "trading_flatten_all_positions", {})
+    try:
+        token, account = resolve_config(load_env_file(args.env_file))
+        result = asyncio.run(run(args.url, token, account))
+    except (SmokeError, OSError, ValueError, httpx.HTTPError) as exc:
+        print(f'Smoke failed: {exc if isinstance(exc, SmokeError) else "connection or configuration error"}', file=sys.stderr)
+        return 1
+    except Exception:
+        print('Smoke failed: MCP protocol or connection error', file=sys.stderr)
+        return 1
+    print(f"Read-only Paper smoke passed: {result['instrument_type_count']} instrument types, "
+          f"{result['capability_count']} optional capabilities, {result['search_match_count']} optional search results, no orders sent.")
+    return 0
 
 
-if __name__ == "__main__":
-    asyncio.run(main())
+if __name__ == '__main__':
+    raise SystemExit(main())
