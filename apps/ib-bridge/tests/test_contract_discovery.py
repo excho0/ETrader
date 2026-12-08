@@ -30,6 +30,25 @@ async def test_discovery_preserves_security_type_and_contract_fields(sec_type):
     assert response.results[0].underlying_con_id == 456
 
 
+async def test_discovery_preserves_contract_details_taxonomy_and_size_metadata():
+    service = TradingService(Settings(env="test"))
+    contract = Contract(secType="FUT", conId=123, symbol="ES", exchange="CME", currency="USD")
+    item = ContractDetails(
+        contract=contract, industry="Futures", category="Equity Index", subcategory="US Large Cap",
+        mdSizeMultiplier=50, aggGroup=3,
+    )
+
+    async def discover(query): return [item]
+    service._client.discover_contracts = discover
+    response = await service.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    result = response.results[0]
+    assert (result.industry, result.category, result.subcategory) == (
+        "Futures", "Equity Index", "US Large Cap",
+    )
+    assert result.md_size_multiplier == 50
+    assert result.agg_group == 3
+
+
 async def test_client_forwards_contract_identity_to_broker():
     client = IBGatewayClient(Settings(env="test"))
     seen = []
