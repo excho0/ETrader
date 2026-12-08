@@ -17,7 +17,41 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
+      - name: Check whether bridge image inputs changed
+        id: release_inputs
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const run = context.payload.workflow_run;
+            try {
+              const {data: commit} = await github.rest.repos.getCommit({owner, repo, ref: run.head_sha});
+              const base = commit.parents?.[0]?.sha;
+              if (!base) {
+                core.setOutput('publish', 'true');
+                return;
+              }
+              const {data: comparison} = await github.rest.repos.compareCommits({
+                owner, repo, base, head: run.head_sha
+              });
+              const files = comparison.files || [];
+              const runtimeChanged = files.some(file =>
+                file.filename.startsWith('apps/ib-bridge/app/') ||
+                file.filename.startsWith('apps/ib-bridge/scripts/') ||
+                /^apps\/ib-bridge\/(Dockerfile|pyproject\.toml|uv\.lock|\.dockerignore|\.env\.example)$/.test(file.filename)
+              );
+              core.setOutput('publish', String(runtimeChanged));
+              core.info(runtimeChanged ? 'Bridge image inputs changed.' : 'No bridge image inputs changed.');
+            } catch (_) {
+              // Missing comparison data must not suppress a required security or runtime release.
+              core.warning('Could not classify changed paths; publishing the tested image conservatively.');
+              core.setOutput('publish', 'true');
+            }
+      - name: Skip publication when only documentation, tests, or workflow files changed
+        if: steps.release_inputs.outputs.publish != 'true'
+        run: echo "No bridge runtime or build inputs changed; leaving the latest published image unchanged."
       - name: Download tested image from the triggering run
+        if: steps.release_inputs.outputs.publish == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: etrader-tested-image
@@ -25,6 +59,7 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify and publish tested image
+        if: steps.release_inputs.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
