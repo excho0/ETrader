@@ -91,3 +91,24 @@ def test_other_derivative_discovery_still_accepts_expiry_and_notice_explains_lim
     assert ContractDiscoveryRequest(sec_type='OPT', symbol='SPY', expiry='20271217').expiry == '20271217'
     response = ContractDiscoveryResponse(results=[], returned_count=0, total_matches=0, truncated=False)
     assert 'does not limit the upstream broker response' in response.notice
+
+
+async def test_discovery_redacts_broker_exception():
+    from app.core.errors import TradingConnectionError
+
+    client = IBGatewayClient(Settings(env="test"))
+    async def connected(): pass
+    async def request(contract): raise RuntimeError("dummy-secret-from-broker")
+    client.ensure_connected = connected
+    client._ib = SimpleNamespace(reqContractDetailsAsync=request, isConnected=lambda: True)
+    with pytest.raises(TradingConnectionError) as exc:
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    assert "dummy-secret-from-broker" not in str(exc.value)
+
+
+async def test_null_client_reports_discovery_unavailable():
+    from app.core.errors import TradingConnectionError
+
+    service = TradingService(Settings(_env_file=None, env="test"))
+    with pytest.raises(TradingConnectionError, match="not available"):
+        await service.discover_contracts(ContractDiscoveryRequest(con_id=123))

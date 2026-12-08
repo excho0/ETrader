@@ -269,6 +269,9 @@ class _NullIBGatewayClient:
     async def managed_accounts(self) -> list[str]:
         return []
 
+    async def discover_contracts(self, query: ContractDiscoveryRequest):
+        raise TradingConnectionError("IB client is not available in test mode")
+
     async def account_pnl(self, *, account: str, model_code: str = ""):
         raise TradingConnectionError("IB client is not available in test mode")
 
