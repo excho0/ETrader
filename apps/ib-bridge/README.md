@@ -426,7 +426,7 @@ copies and revalidates supplied settings, including production requirements.
 The trading app should own the broker session.
 
 - One shared IB client session is used by both REST and MCP.
-- Order placement, status, cancel, replace, and exit management should go through the app.
+- Order placement, status, cancellation, and exit management should go through the app. Order replacement is blocked until broker acknowledgement and risk checks are verified.
 - Separate external IB clients are acceptable only for manual debugging, not for normal automation.
 
 This keeps order visibility, approvals, audit logging, and lifecycle management consistent.
