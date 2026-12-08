@@ -10,6 +10,9 @@ from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 async def test_bond_details_preserve_identifiers_and_mark_defaults_unknown():
     service = TradingService(Settings(env="test"))
     item = ContractDetails(

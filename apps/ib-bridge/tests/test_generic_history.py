@@ -9,6 +9,9 @@ from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 @pytest.mark.asyncio
 async def test_history_preserves_product_and_returns_latest_bars():
     service = TradingService(Settings(env="test"))

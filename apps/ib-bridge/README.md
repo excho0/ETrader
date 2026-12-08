@@ -205,6 +205,10 @@ negative bid, ask and last prices are returned only with a positive matching
 size, which helps distinguish valid signed prices from IB's missing-data
 sentinels. A close of zero or -1 remains ambiguous and is returned as `null`.
 These are observations, not execution or risk approval.
+Contract discovery, symbol search, generic and combo quotes and history, option
+chains, market rules and what-if margin preview require one unchanged broker
+connection during each observation. What-if also requires an unchanged managed
+account list. This does not establish complete data or execution permission.
 
 Historical bars with missing, nonfinite or inconsistent OHLC values are rejected
 instead of filling missing prices with zero. Level maps now expose explicitly

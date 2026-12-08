@@ -8,6 +8,9 @@ from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 def request():
     return ComboQuoteRequest(symbol='SPY', currency='usd', exchange='smart', legs=[
         {'con_id': 10, 'ratio': 1, 'action': 'BUY', 'exchange': 'smart'},

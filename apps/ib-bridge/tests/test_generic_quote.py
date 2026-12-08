@@ -7,6 +7,9 @@ from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 @pytest.mark.asyncio
 async def test_generic_quote_falls_back_to_delayed_and_preserves_product():
     client = IBGatewayClient(Settings(env="test"))
@@ -133,13 +136,12 @@ def test_generic_quote_values_reject_nonfinite_and_ambiguous_values():
     ('OPT', '100', 0.4, 'unavailable', None),
     ('STK', '100', 0.4, 'live', None),
 ])
-async def test_option_model_sensitivity_uses_broker_multiplier_and_valid_delta(sec_type, multiplier, delta, mode, expected):
-    from types import SimpleNamespace
+async def test_option_model_sensitivity_uses_broker_multiplier_and_valid_delta(sec_type, multiplier, delta, mode, expected, connected_contract_stub):
     contract = Contract(secType=sec_type, conId=123, symbol='XYZ', currency='USD', exchange='SMART', multiplier=multiplier)
     ticker = Ticker(bid=1, ask=2, modelGreeks=OptionComputation(tickAttrib=0, delta=delta))
     async def quote(**kwargs): return contract, ticker, mode, None
     service = TradingService(Settings(env='test'))
-    service._client = SimpleNamespace(generic_contract_quote=quote)
+    service._client = connected_contract_stub(generic_contract_quote=quote)
     result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))
     if expected is None:
         assert result.model_sensitivity is None
@@ -150,10 +152,9 @@ async def test_option_model_sensitivity_uses_broker_multiplier_and_valid_delta(s
         assert 'Not maximum loss' in value.notice and 'freshness' in value.notice
 
 
-async def test_option_model_sensitivity_requires_currency_and_model_greeks():
-    from types import SimpleNamespace
+async def test_option_model_sensitivity_requires_currency_and_model_greeks(connected_contract_stub):
     contract = Contract(secType='OPT', conId=123, multiplier='100', currency='')
     async def quote(**kwargs): return contract, Ticker(), 'live', None
     service = TradingService(Settings(env='test'))
-    service._client = SimpleNamespace(generic_contract_quote=quote)
+    service._client = connected_contract_stub(generic_contract_quote=quote)
     assert (await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))).model_sensitivity is None

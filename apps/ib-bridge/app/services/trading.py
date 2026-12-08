@@ -301,8 +301,19 @@ class TradingService:
         self._read_inflight: dict[str, asyncio.Task[Any]] = {}
         self._read_cache_lock = asyncio.Lock()
 
-    async def discover_contracts(self, query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
+    @asynccontextmanager
+    async def _contract_observation(self):
         async with self._request_lock:
+            await self._client.ensure_connected()
+            if not self._client.is_connected():
+                raise TradingValidationError("Broker session unavailable for contract observation")
+            generation = self._client._session_generation
+            yield
+            if not self._client.is_connected() or self._client._session_generation != generation:
+                raise TradingValidationError("Broker session changed during contract observation")
+
+    async def discover_contracts(self, query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
+        async with self._contract_observation():
             details = await self._client.discover_contracts(query)
         results: list[DiscoveredContract] = []
         for item in details[:query.limit]:
@@ -389,7 +400,7 @@ class TradingService:
                                          total_matches=len(details), truncated=len(details) > query.limit)
 
     async def search_stock_symbols(self, query: StockSymbolSearchRequest) -> StockSymbolSearchResponse:
-        async with self._request_lock:
+        async with self._contract_observation():
             descriptions = await self._client.search_stock_symbols(query.pattern)
         matches = []
         for item in descriptions[:query.limit]:
@@ -409,8 +420,13 @@ class TradingService:
 
     async def broker_margin_preview(self, query: BrokerMarginPreviewRequest) -> BrokerMarginPreviewResponse:
         try:
-            async with self._request_lock:
+            async with self._contract_observation():
+                accounts = await self._client.managed_accounts()
+                if query.account not in accounts:
+                    raise TradingValidationError("Requested account is not managed by the broker session")
                 contract, state = await self._client.broker_margin_preview(query)
+                if await self._client.managed_accounts() != accounts:
+                    raise TradingValidationError("Broker account list changed during margin preview")
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
         if state is None:
@@ -436,7 +452,7 @@ class TradingService:
 
     async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
         try:
-            async with self._request_lock:
+            async with self._contract_observation():
                 contract, ticker, data_mode, availability_note = await self._client.generic_contract_quote(
                     con_id=query.con_id, exchange=query.exchange)
         except ValueError as exc:
@@ -485,7 +501,7 @@ class TradingService:
         )
 
     async def get_combo_quote(self, query: ComboQuoteRequest) -> ComboQuoteResponse:
-        async with self._request_lock:
+        async with self._contract_observation():
             contract, ticker, data_mode, note = await self._client.combo_contract_quote(query)
 
         def side(price: object, size: object) -> tuple[float | None, float | None]:
@@ -508,7 +524,7 @@ class TradingService:
 
     async def get_option_chains(self, query: OptionChainRequest) -> OptionChainsResponse:
         try:
-            async with self._request_lock:
+            async with self._contract_observation():
                 underlying, chains = await self._client.option_chains(query)
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
@@ -529,7 +545,7 @@ class TradingService:
 
     async def get_combo_history(self, query: ComboHistoryRequest) -> ComboHistoryResponse:
         try:
-            async with self._request_lock:
+            async with self._contract_observation():
                 contract, bars = await self._client.combo_contract_history(query)
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
@@ -603,7 +619,7 @@ class TradingService:
 
     async def get_generic_history(self, query: GenericHistoryRequest) -> GenericHistoryResponse:
         try:
-            async with self._request_lock:
+            async with self._contract_observation():
                 contract, bars = await self._client.generic_contract_history(query)
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
@@ -708,7 +724,7 @@ class TradingService:
     async def get_market_rule(self, market_rule_id: int) -> MarketRuleResponse:
         if market_rule_id <= 0:
             raise TradingValidationError("Market rule ID must be positive")
-        async with self._request_lock:
+        async with self._contract_observation():
             increments = await self._client.market_rule(market_rule_id)
         values = []
         for item in increments or []:

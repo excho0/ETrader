@@ -7,6 +7,9 @@ from app.core.errors import TradingValidationError
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 @pytest.mark.asyncio
 async def test_market_rule_preserves_price_bands_and_missing_data():
     service = TradingService(Settings(env="test"))

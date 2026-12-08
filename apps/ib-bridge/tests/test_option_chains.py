@@ -9,6 +9,9 @@ from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 @pytest.mark.asyncio
 async def test_option_chain_preserves_classes_and_reports_truncation():
     service = TradingService(Settings(env="test"))

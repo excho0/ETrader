@@ -10,6 +10,9 @@ from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 def request(**overrides):
     values = dict(con_id=123, exchange="SMART", account="DU123", action="BUY", quantity=1, limit_price=10)
     values.update(overrides)
@@ -87,6 +90,8 @@ async def test_unavailable_broker_numbers_are_not_presented_as_estimates():
             initMarginChange="1.7976931348623157E308", maintMarginChange="nan", equityWithLoanChange="-12.34",
             commission=1.7976931348623157e308, commissionCurrency="", warningText=""))
     service._client.broker_margin_preview = preview
+    async def accounts(): return ['DU123']
+    service._client.managed_accounts = accounts
     result = await service.broker_margin_preview(request())
     assert result.initial_margin_change is None and result.maintenance_margin_change is None
     assert result.equity_with_loan_change == "-12.34" and result.commission is None

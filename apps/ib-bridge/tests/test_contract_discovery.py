@@ -10,6 +10,9 @@ from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 @pytest.mark.parametrize("sec_type", ["STK", "OPT", "FUT", "FOP", "CONTFUT", "IND", "CFD", "BOND", "CMDTY", "FUND", "WAR", "CRYPTO", "EVENT", "BAG"])
 async def test_discovery_preserves_security_type_and_contract_fields(sec_type):
     service = TradingService(Settings(env="test"))

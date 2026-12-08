@@ -12,6 +12,9 @@ from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 def descriptions(count):
     return [ContractDescription(contract=Contract(conId=i + 1, symbol='ABC', secType='STK',
              primaryExchange='NYSE', currency='USD', description='Example', issuerId='issuer'),
@@ -19,12 +22,12 @@ def descriptions(count):
 
 
 @pytest.mark.asyncio
-async def test_stock_search_returns_identity_and_explicit_truncation():
+async def test_stock_search_returns_identity_and_explicit_truncation(connected_contract_stub):
     service = TradingService(Settings(env='test'))
     async def search(pattern):
         assert pattern == 'Acme'
         return descriptions(16)
-    service._client = SimpleNamespace(search_stock_symbols=search)
+    service._client = connected_contract_stub(search_stock_symbols=search)
     result = await service.search_stock_symbols(StockSymbolSearchRequest(pattern=' Acme ', limit=2))
     assert result.broker_returned_count == 16 and len(result.matches) == 2
     assert result.truncated_by_limit and result.broker_may_have_more
@@ -58,12 +61,12 @@ def test_stock_search_rejects_empty_and_control_characters():
 
 
 @pytest.mark.asyncio
-async def test_stock_search_preserves_other_broker_security_types():
+async def test_stock_search_preserves_other_broker_security_types(connected_contract_stub):
     service = TradingService(Settings(env='test'))
     async def search(pattern):
         return [ContractDescription(contract=Contract(conId=123, symbol='ABC.IND', secType='IND'),
                                     derivativeSecTypes=[])]
-    service._client = SimpleNamespace(search_stock_symbols=search)
+    service._client = connected_contract_stub(search_stock_symbols=search)
     result = await service.search_stock_symbols(StockSymbolSearchRequest(pattern='ABC'))
     assert result.matches[0].sec_type == 'IND'
     assert 'other security types' in result.notice

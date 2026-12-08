@@ -10,6 +10,9 @@ from app.services.products.capabilities import contract_capabilities
 from app.services.trading import TradingService
 
 
+pytestmark = pytest.mark.usefixtures('mock_contract_session')
+
+
 def request():
     return ComboHistoryRequest(symbol='CL', currency='usd', exchange='smart', max_bars=2,
         timeframe='1 hour', duration='2 D', what_to_show='trades', use_rth=False, legs=[
