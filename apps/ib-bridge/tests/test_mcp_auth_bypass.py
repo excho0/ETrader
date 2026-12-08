@@ -31,12 +31,12 @@ async def test_agent_bypass_never_falls_back_to_execute_token(monkeypatch):
 
 
 def test_production_rejects_unsafe_configuration():
-    valid = dict(env="prod", auth_enabled=True, auth_agent_token="a" * 32,
-                 auth_execute_token="b" * 32, ib_target_mode="paper",
+    valid = dict(env="prod", auth_enabled=True, auth_agent_token="dummy-agent-token-0123456789abcdef",
+                 auth_execute_token="dummy-execute-token-0123456789abcd", ib_target_mode="paper",
                  mcp_http_localhost_auth_bypass=False, mcp_stdio_auth_bypass=False)
     assert Settings(_env_file=None, **valid).env == "prod"
     for override in ({"auth_enabled": False}, {"mcp_http_localhost_auth_bypass": True},
-                     {"mcp_stdio_auth_bypass": True}, {"auth_execute_token": "a" * 32},
+                     {"mcp_stdio_auth_bypass": True}, {"auth_execute_token": "dummy-agent-token-0123456789abcdef"},
                      {"auth_agent_token": "short"}, {"ib_target_mode": "auto"}):
         with pytest.raises(ValueError):
             Settings(_env_file=None, **(valid | override))
