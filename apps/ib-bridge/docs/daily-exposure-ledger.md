@@ -86,3 +86,16 @@ These checks do not provide encryption or defend against privileged processes,
 other processes running as the same user, or hostile mount/filesystem changes.
 Encrypted backups, restrictive host access, reconciliation and operational review
 are still required. This experimental ledger is not a submission gate.
+
+The internal `compare_stock_observations` function compares a non-truncated,
+account-matched stock observation with ledger evidence in one database
+transaction. It reports exact-evidence matches, observed executions not yet
+recorded, conflicting evidence and the number of ledger records not seen in the
+observation. The last count includes the entire local account history, which may
+extend beyond the broker's observation window; it is not proof that those
+records are missing from the broker. Corrections, duplicate IDs, unsupported
+products and ambiguous inputs fail closed. Samples are bounded to 50 IDs and
+contain sensitive identifiers. The result carries observation and comparison
+timestamps but remains `history_complete=false`, `reconciled=false` and
+`authorizes_live_execution=false` even if every count matches. This internal
+comparison neither updates the ledger nor resolves reservations or intents.
