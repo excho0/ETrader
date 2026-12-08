@@ -1,0 +1,63 @@
+"""Partial broker-observation intake; never a reconciliation or order gate."""
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
+
+from app.models.trading import BrokerExecutionSnapshot
+from app.services.risk.daily_ledger import DailyExposureLedger, ExposureFill, LedgerError
+
+
+def _bounded_positive(value: str) -> Decimal:
+    if not isinstance(value, str) or not value or len(value) > 64:
+        raise LedgerError("Execution quantity or price is invalid")
+    try:
+        result = Decimal(value)
+        if not result.is_finite() or result <= 0 or len(result.as_tuple().digits) > 32 or abs(result.adjusted()) > 18:
+            raise LedgerError("Execution quantity or price is outside the supported range")
+        return result
+    except (InvalidOperation, ValueError) as exc:
+        raise LedgerError("Execution quantity or price is invalid") from exc
+
+
+def ingest_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecutionSnapshot, *, account: str) -> int:
+    """Record supported observations without claiming complete broker history.
+
+    Caller supplies a snapshot produced by the broker client; this function does
+    not verify its origin, broker coverage, account base currency, or commissions.
+    The configured ledger currency must have been independently verified.
+    """
+    if not account or snapshot.account != account:
+        raise LedgerError("Execution snapshot account does not match ledger account")
+    if snapshot.truncated or snapshot.observed_count != len(snapshot.executions):
+        raise LedgerError("A truncated or inconsistent snapshot cannot be ingested")
+    ledger_state = ledger.snapshot(account, datetime.now(UTC))
+    base_currency = ledger_state['currency']
+    prepared = []
+    for execution in snapshot.executions:
+        if execution.account != account:
+            raise LedgerError("Execution account does not match ledger account")
+        if (execution.security_type != 'STK' or not execution.contract_id or execution.contract_id <= 0
+                or execution.currency != base_currency or execution.multiplier not in ('', '1')):
+            raise LedgerError("Unsupported product, contract or execution currency")
+        if execution.pending_price_revision is not False:
+            raise LedgerError("Execution price revision state is pending or unavailable")
+        if execution.side not in ('BOT', 'SLD', 'BUY', 'SELL'):
+            raise LedgerError("Execution side is unavailable")
+        quantity, price = _bounded_positive(execution.quantity), _bounded_positive(execution.price)
+        try:
+            timestamp = datetime.fromisoformat(execution.executed_at or '')
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                raise ValueError("timezone required")
+        except (ValueError, TypeError) as exc:
+            raise LedgerError("Execution timestamp must include a timezone") from exc
+        # Round upwards to whole millionths so conversion never understates the
+        # supplied stock notional. Do not infer fees, FX, future corrections or
+        # whether the broker supplied all executions.
+        with localcontext() as context:
+            context.prec = 100
+            micros = int((quantity * price * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
+        if micros <= 0 or micros > 2**63 - 1:
+            raise LedgerError("Execution notional exceeds supported range")
+        amount = f"{micros // 1_000_000}.{micros % 1_000_000:06d}"
+        prepared.append(ExposureFill(execution.execution_id, None, amount, timestamp))
+    ledger.record_fills(account, prepared)
+    return len(prepared)
