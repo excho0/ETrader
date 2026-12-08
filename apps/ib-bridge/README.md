@@ -687,3 +687,5 @@ explicit read-only Paper configuration with all order submission disabled. It
 is not an executable order or risk approval and has not been verified against
 a broker in its current implementation. See [Paper margin preview](docs/paper-margin-preview.md)
 for prerequisites, limitations and the broker API reference.
+
+Option-chain request IDs remain reserved for the client lifetime to discard late callbacks. Local response limits do not cap upstream broker data; large or malformed observations fail closed.

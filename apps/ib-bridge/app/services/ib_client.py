@@ -73,6 +73,7 @@ class IBGatewayClient:
         self._account_summary_observer = None
         self._account_multi_observer = None
         self._market_rule_observer = None
+        self._option_chain_observer = None
 
     @property
     def ib(self) -> IB:
@@ -991,27 +992,41 @@ class IBGatewayClient:
         return contract, bars
 
     async def option_chains(self, query: OptionChainRequest):
-        await self.ensure_connected()
-        generation = self._session_generation
+        timeout = self._settings.ib_request_timeout_seconds
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise TradingValidationError("Option chain requires a finite timeout")
+        try:
+            await asyncio.wait_for(self.ensure_connected(), timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            failure = True
+        else:
+            failure = False
+        if failure:
+            raise TradingConnectionError("Option chain connection failed")
+        generation, broker = self._session_generation, self._ib
+        if type(generation) is not int or generation <= 0 or not self.is_connected():
+            raise TradingValidationError("A stable broker session is required")
         details = await self.discover_contracts(ContractDiscoveryRequest(
             con_id=query.underlying_con_id, exchange=query.underlying_exchange))
-        if not self.is_connected() or self._session_generation != generation:
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during option chain discovery")
-        contracts = [item.contract for item in details if item.contract is not None
-                     and item.contract.conId == query.underlying_con_id]
-        if len(contracts) != 1:
-            raise ValueError("Underlying ID did not resolve to exactly one broker contract")
-        underlying = contracts[0]
-        if not underlying.secType or not underlying.symbol:
+        if (len(details) != 1 or getattr(details[0], "contract", None) is None
+                or type(details[0].contract.conId) is not int or details[0].contract.conId != query.underlying_con_id):
+            raise TradingValidationError("Underlying ID did not resolve to exactly one broker contract")
+        underlying = details[0].contract
+        if not isinstance(underlying.secType, str) or not underlying.secType or not isinstance(underlying.symbol, str) or not underlying.symbol:
             raise TradingValidationError("Underlying contract identity is incomplete")
-        if underlying.secType == "FUT" and not query.futures_options_exchange:
-            raise ValueError("Futures options require futures_options_exchange")
-        chains = await asyncio.wait_for(self._ib.reqSecDefOptParamsAsync(
-            underlying.symbol, query.futures_options_exchange.upper(),
-            underlying.secType, underlying.conId), timeout=self._settings.ib_request_timeout_seconds)
-        if not self.is_connected() or self._session_generation != generation:
+        if underlying.secType.upper() == "FUT" and not query.futures_options_exchange:
+            raise TradingValidationError("Futures options require futures_options_exchange")
+        if self._option_chain_observer is None:
+            from app.services.option_chain_observer import OptionChainObserver
+            self._option_chain_observer = OptionChainObserver(self)
+        chains = await self._option_chain_observer.observe(underlying, query.futures_options_exchange.upper(), generation)
+        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during option chain discovery")
-        return underlying, list(chains)
+        return underlying, chains
 
     async def request_historical_bars(
         self,

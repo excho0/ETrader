@@ -714,8 +714,12 @@ class TradingService:
         try:
             async with self._request_lock:
                 underlying, chains = await self._client.option_chains(query)
-        except ValueError as exc:
-            raise TradingValidationError(str(exc)) from exc
+        except ValueError:
+            failed = True
+        else:
+            failed = False
+        if failed:
+            raise TradingValidationError("Option chain discovery failed")
         items = []
         for chain in chains[:query.max_chains]:
             raw_id = chain.underlyingConId
