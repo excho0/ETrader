@@ -675,41 +675,49 @@ class TradingService:
 
         return cast(list[OpenOrderResponse], await self._cached_read("open_orders", 2.0, factory))
 
-    async def get_recent_executions(self) -> list[ExecutionReportResponse]:
+    async def get_recent_executions(self, requested_account: str | None = None) -> list[ExecutionReportResponse]:
         async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1 and accounts[0]:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
             fills = await self._client.fills()
-            reports: list[ExecutionReportResponse] = []
-            for fill in fills[-25:]:
-                reports.append(
-                    ExecutionReportResponse(
-                        instrument_type=self._instrument_type_from_contract(fill.contract),
-                        symbol=fill.contract.symbol,
-                        side=fill.execution.side,
-                        shares=float(fill.execution.shares),
-                        price=float(fill.execution.price),
-                        time=str(fill.execution.time),
-                        order_id=str(fill.execution.orderId) if fill.execution.orderId is not None else None,
-                        perm_id=str(fill.execution.permId) if fill.execution.permId is not None else None,
-                    )
-                )
-                self._record_order_lifecycle(
-                    order_id=str(fill.execution.orderId) if fill.execution.orderId is not None else "unknown",
-                    source_event_type="broker_fill",
-                    symbol=fill.contract.symbol,
-                    action=_normalize_fill_side(fill.execution.side),
-                    quantity=float(fill.execution.shares),
-                    latest_status="Filled",
-                    payload={
-                        "symbol": fill.contract.symbol,
-                        "side": fill.execution.side,
-                        "shares": float(fill.execution.shares),
-                        "price": float(fill.execution.price),
-                        "time": str(fill.execution.time),
-                        "order_id": str(fill.execution.orderId) if fill.execution.orderId is not None else None,
-                        "perm_id": str(fill.execution.permId) if fill.execution.permId is not None else None,
-                    },
-                )
-            return reports
+            accounts_after = await self._client.managed_accounts()
+            if not self._client.is_connected() or self._client._session_generation != generation or accounts_after != accounts:
+                raise TradingValidationError("Broker session changed while reading executions")
+        if any(not getattr(fill.execution, "acctNumber", "") for fill in fills):
+            raise TradingValidationError("A cached execution lacks account identity")
+        selected = [fill for fill in fills if fill.execution.acctNumber == account][-25:]
+        reports: list[ExecutionReportResponse] = []
+        for fill in selected:
+            contract, execution = fill.contract, fill.execution
+            sec_type = str(getattr(contract, "secType", "") or "").upper()
+            shares = self._normalize_optional_float(execution.shares)
+            price = self._normalize_optional_float(execution.price)
+            if shares is None or shares <= 0 or price is None:
+                raise TradingValidationError("A cached execution has invalid quantity or price")
+            contract_id = getattr(contract, "conId", 0)
+            if not isinstance(contract_id, int) or isinstance(contract_id, bool) or contract_id < 0:
+                contract_id = 0
+            reports.append(ExecutionReportResponse(
+                instrument_type=(InstrumentType.STOCK if sec_type == "STK" else
+                                 InstrumentType.FOREX if sec_type in {"CASH", "FOREX"} else None),
+                sec_type=sec_type, contract_id=contract_id, account=account,
+                execution_id=getattr(execution, "execId", "") or None,
+                client_id=getattr(execution, "clientId", None),
+                order_reference=getattr(execution, "orderRef", "") or None,
+                symbol=contract.symbol, side=execution.side, shares=shares, price=price,
+                time=str(execution.time),
+                order_id=str(execution.orderId) if execution.orderId is not None else None,
+                perm_id=str(execution.permId) if execution.permId is not None else None,
+            ))
+        return reports
 
     async def get_order_history(self, limit: int = 50, symbol: str | None = None) -> list[OrderLifecycleEventResponse]:
         query = cast(
@@ -1181,16 +1189,16 @@ class TradingService:
                     return OrderStatusResponse(
                         instrument_type=self._instrument_type_from_contract(fill.contract),
                         order_id=order_id,
-                        status="Filled",
+                        status="UNKNOWN",
                         symbol=fill.contract.symbol,
                         action=self._normalize_broker_side(fill.execution.side),
                         order_type=None,
-                        quantity=float(fill.execution.shares),
+                        quantity=None,
                         limit_price=None,
                         stop_price=None,
                         time_in_force=None,
                         source="broker_fill",
-                        message=f"Filled at {float(fill.execution.price)} on {fill.execution.time}",
+                        message="A cached execution was observed, but it does not establish final order status or total quantity.",
                     )
 
         return OrderStatusResponse(
@@ -3989,14 +3997,6 @@ def _string_or_none(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
-
-
-def _normalize_fill_side(side: str | None) -> str | None:
-    if side == "BOT":
-        return "BUY"
-    if side == "SLD":
-        return "SELL"
-    return side
 
 
 @asynccontextmanager
