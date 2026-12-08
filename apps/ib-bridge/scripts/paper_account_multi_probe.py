@@ -164,7 +164,8 @@ async def compare_paper_account_multi_modes(settings: Settings, *, explicit_clie
         if (not client.is_connected() or client.connected_mode != 'paper' or client._session_generation != generation
                 or accounts_after != accounts or not client.is_connected() or client.connected_mode != 'paper'
                 or client._session_generation != generation or client._account_multi_observer is None
-                or client._account_multi_observer.observer_session_id != ledger.observer_session_id):
+                or client._account_multi_observer.observer_session_id != ledger.observer_session_id
+                or not client._account_multi_observer._hooks_intact()):
             raise TradingValidationError('Paper session changed during account comparison')
         result = compare_fx_observations(ledger, full, account=accounts[0], session_generation=generation,
                                          max_age_seconds=settings.risk_account_observation_max_age_seconds,
