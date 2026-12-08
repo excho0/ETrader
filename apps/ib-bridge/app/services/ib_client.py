@@ -194,6 +194,9 @@ class IBGatewayClient:
                     clientId=self._settings.ib_client_id,
                     timeout=self._settings.ib_connect_timeout_seconds,
                     readonly=self._settings.ib_read_only,
+                    # A timed-out initial position/order/account request must
+                    # not be reported as a successfully synchronized session.
+                    raiseSyncErrors=True,
                 )
                 self._connected_host = candidate["host"]
                 self._connected_mode = candidate["mode"]
