@@ -75,3 +75,18 @@ async def test_delayed_bars_succeed_after_a_broker_rejection():
         return Bars(call, ['bar'])
     client, modes, _ = await setup_client(handler)
     assert await request(client) == ['bar'] and modes == [1, 3]
+
+
+@pytest.mark.asyncio
+async def test_historical_ip_conflict_remains_actionable_without_logging_payload(caplog):
+    import logging
+    secret = 'PRIVATE_BROKER_CANARY_0123456789'
+    async def handler(event, call):
+        event.emit(call, 162, 'Trading TWS session is connected from a different IP address ' + secret, None)
+        return Bars(call)
+    client, _, _ = await setup_client(handler)
+    with caplog.at_level(logging.WARNING, logger='uvicorn.app.ib'):
+        with pytest.raises(ValueError, match='different-IP') as error:
+            await request(client)
+    assert secret not in str(error.value)
+    assert secret not in caplog.text

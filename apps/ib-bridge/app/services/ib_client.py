@@ -925,13 +925,12 @@ class IBGatewayClient:
                 if error_code not in {162, 200, 354, 10089, 10167}:
                     return
                 self._logger.warning(
-                    "Historical bars event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s message=%s",
+                    "Historical bars event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s",
                     symbol,
                     exchange,
                     primary_exchange,
                     event_req_id,
                     error_code,
-                    error_string,
                 )
                 captured_errors.append((event_req_id, error_code,
                                         self._HISTORICAL_IP_CONFLICT_FRAGMENT in error_string))
@@ -1246,15 +1245,14 @@ class IBGatewayClient:
             if event_req_id != req_id:
                 return
             self._logger.warning(
-                "Market data event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s message=%s",
+                "Market data event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s",
                 symbol,
                 exchange,
                 primary_exchange,
                 req_id,
                 error_code,
-                error_string,
             )
-            captured_errors.append((error_code, error_string))
+            captured_errors.append((error_code, "Broker details withheld"))
 
         self._ib.errorEvent.connect(on_error)
         deadline = asyncio.get_running_loop().time() + self._settings.ib_market_data_timeout_seconds
@@ -1355,11 +1353,11 @@ class IBGatewayClient:
                 return last_ticker
             captured_errors = getattr(last_ticker, "_etrader_market_data_errors", [])
             if captured_errors:
-                code, message = captured_errors[-1]
+                code, _ = captured_errors[-1]
                 raise ValueError(
                     f"Market data error {code} for symbol={symbol} "
-                    f"(exchange={contract.exchange}, primaryExchange={getattr(contract, 'primaryExchange', None)}): "
-                    f"{message}"
+                    f"(exchange={contract.exchange}, primaryExchange={getattr(contract, 'primaryExchange', None)}); "
+                    "broker details withheld"
                 )
             if attempt < attempts:
                 self._logger.warning(
