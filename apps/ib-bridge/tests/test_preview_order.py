@@ -860,7 +860,19 @@ async def test_high_pending_limit_increases_position_and_gross_estimates_without
     assert guard.estimated_resulting_position_notional == pytest.approx(11000)
     assert any('max_position_notional' in b for b in guard.blockers)
     assert any('max_daily_new_exposure' in b for b in guard.blockers)
-    assert any('no usable limit or stop price' in w for w in guard.warnings)
+    assert any('no usable limit or stop price' in b for b in guard.blockers)
+
+
+async def test_unpriced_pending_order_blocks_even_below_policy_limits():
+    service = StubTradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    original = service.get_symbol_exposure
+    async def exposure(**kwargs):
+        return (await original(**kwargs)).model_copy(update={'open_buy_quantity': 1, 'open_order_count': 1,
+                                                              'open_orders_without_known_price': 1})
+    service.get_symbol_exposure = exposure
+    guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
+                                                                        order_type='LMT', limit_price=100))
+    assert any('pending exposure' in blocker and 'no usable' in blocker for blocker in guard.blockers)
 
 
 async def test_pending_limit_uses_account_base_exchange_rate():
