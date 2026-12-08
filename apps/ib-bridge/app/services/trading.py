@@ -2308,59 +2308,91 @@ class TradingService:
         )
 
     async def get_symbol_exposure(
-        self,
-        *,
-        instrument_type: str = "stock",
-        symbol: str,
-        exchange: str,
-        currency: str,
-        primary_exchange: str | None,
+        self, *, instrument_type: str = "stock", symbol: str, exchange: str,
+        currency: str, primary_exchange: str | None,
     ) -> SymbolExposureResponse:
         async with self._request_lock:
+            accounts = list(await self._client.managed_accounts())
+            if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
+                raise TradingValidationError("Exposure requires exactly one managed account")
+            account = accounts[0]
+            generation = self._client._session_generation
+            contract = await self._client.qualify_contract(InstrumentContractSpec(
+                instrument_type=instrument_type, symbol=symbol, exchange=exchange,
+                currency=currency, primary_exchange=primary_exchange))
+            con_id = getattr(contract, 'conId', None)
+            if isinstance(con_id, bool) or not isinstance(con_id, int) or not 0 < con_id < 2147483647:
+                raise TradingValidationError("Exposure requires a qualified contract ID")
             positions = await self._client.positions()
             trades = await self._client.open_trades()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during exposure evaluation")
 
         current_position = 0.0
-        average_cost: float | None = None
+        costs = []
         for position in positions:
-            if position.contract.symbol == symbol and position.contract.currency == currency:
-                current_position += float(position.position)
-                average_cost = float(position.avgCost)
-
-        open_buy_quantity = 0.0
-        open_sell_quantity = 0.0
-        for trade in trades:
-            if trade.contract.symbol != symbol or trade.contract.currency != currency:
+            position_account = getattr(position, 'account', None)
+            if not isinstance(position_account, str) or not position_account.strip():
+                raise TradingValidationError("Cannot assess exposure: a position has no account identity")
+            if position_account != account:
                 continue
-            quantity = float(trade.order.totalQuantity)
-            if trade.order.action == "BUY":
-                open_buy_quantity += quantity
-            elif trade.order.action == "SELL":
-                open_sell_quantity += quantity
+            position_contract = getattr(position, 'contract', None)
+            position_id = getattr(position_contract, 'conId', None)
+            if isinstance(position_id, bool) or not isinstance(position_id, int) or not 0 < position_id < 2147483647:
+                raise TradingValidationError("Cannot assess exposure: a position has no contract ID")
+            if position_id != con_id:
+                continue
+            raw_quantity = getattr(position, 'position', None)
+            quantity = None if isinstance(raw_quantity, bool) else self._normalize_optional_float(raw_quantity)
+            if quantity is None:
+                raise TradingValidationError("Cannot assess exposure: position quantity is invalid")
+            current_position += quantity
+            if not math.isfinite(current_position):
+                raise TradingValidationError("Cannot assess exposure: aggregate position is invalid")
+            costs.append(self._normalize_optional_float(getattr(position, 'avgCost', None)))
 
-        net_open_order_quantity = open_buy_quantity - open_sell_quantity
-        directional_exposure = "flat"
-        combined_position = current_position + net_open_order_quantity
-        if combined_position > 0:
-            directional_exposure = "long"
-        elif combined_position < 0:
-            directional_exposure = "short"
-
+        buy = sell = 0.0
+        order_count = 0
+        for trade in trades:
+            order = trade.order
+            order_account = getattr(order, 'account', None)
+            if not isinstance(order_account, str) or not order_account.strip():
+                raise TradingValidationError("Cannot assess exposure: an open order has no account identity")
+            if order_account != account:
+                continue
+            order_id = getattr(trade.contract, 'conId', None)
+            if isinstance(order_id, bool) or not isinstance(order_id, int) or not 0 < order_id < 2147483647:
+                raise TradingValidationError("Cannot assess exposure: an open order has no contract ID")
+            if order_id != con_id:
+                continue
+            raw_total = getattr(order, 'totalQuantity', None)
+            total = None if isinstance(raw_total, bool) else self._normalize_optional_float(raw_total)
+            if total is None or total <= 0:
+                raise TradingValidationError("Cannot assess exposure: open order quantity is invalid")
+            raw_remaining = getattr(trade.orderStatus, 'remaining', None)
+            remaining = None if isinstance(raw_remaining, bool) else self._normalize_optional_float(raw_remaining)
+            if remaining is not None and (remaining < 0 or remaining > total):
+                raise TradingValidationError("Cannot assess exposure: remaining order quantity is invalid")
+            quantity = remaining if remaining is not None and remaining > 0 else total
+            if order.action == 'BUY':
+                buy += quantity
+            elif order.action == 'SELL':
+                sell += quantity
+            else:
+                raise TradingValidationError("Cannot assess exposure: open order side is unknown")
+            if not math.isfinite(buy) or not math.isfinite(sell):
+                raise TradingValidationError("Cannot assess exposure: aggregate order quantity is invalid")
+            order_count += 1
+        net = buy - sell
+        combined = current_position + net
+        if not math.isfinite(combined):
+            raise TradingValidationError("Cannot assess exposure: aggregate quantity is invalid")
         return SymbolExposureResponse(
-            instrument_type=instrument_type,
-            symbol=symbol,
-            exchange=exchange,
-            currency=currency,
-            primary_exchange=primary_exchange,
-            current_position=current_position,
-            average_cost=average_cost,
-            open_buy_quantity=open_buy_quantity,
-            open_sell_quantity=open_sell_quantity,
-            net_open_order_quantity=net_open_order_quantity,
-            has_position=not math.isclose(current_position, 0.0),
-            has_open_orders=not math.isclose(net_open_order_quantity, 0.0),
-            directional_exposure=directional_exposure,
-        )
+            instrument_type=instrument_type, symbol=symbol, con_id=con_id, exchange=exchange,
+            currency=currency, primary_exchange=primary_exchange, current_position=current_position,
+            average_cost=costs[0] if len(costs) == 1 else None, open_buy_quantity=buy,
+            open_sell_quantity=sell, open_order_count=order_count, net_open_order_quantity=net,
+            has_position=not math.isclose(current_position, 0.0), has_open_orders=order_count > 0,
+            directional_exposure='long' if combined > 0 else 'short' if combined < 0 else 'flat')
 
     async def get_order_conflicts(
         self,
