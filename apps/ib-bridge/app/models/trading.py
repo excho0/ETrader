@@ -185,6 +185,31 @@ class GenericContractQuoteRequest(BaseModel):
     exchange: str = Field(min_length=1, max_length=64)
 
 
+class ComboQuoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    symbol: str = Field(min_length=1, max_length=128)
+    currency: str = Field(min_length=1, max_length=12)
+    exchange: str = Field(min_length=1, max_length=64)
+    legs: list[ContractComboLeg] = Field(min_length=2, max_length=8)
+
+
+class ComboQuoteResponse(BaseModel):
+    symbol: str
+    currency: str
+    exchange: str
+    legs: list[ContractComboLeg]
+    data_mode: str
+    bid: float | None = None
+    bid_size: float | None = None
+    ask: float | None = None
+    ask_size: float | None = None
+    quote_time: str | None = None
+    quote_available: bool
+    availability_note: str | None = None
+    notice: str = ("Broker-reported combination quote for the supplied legs; quote freshness, "
+                   "leg entitlements and execution or risk support are not established.")
+
+
 class OptionGreeks(BaseModel):
     implied_volatility: float | None = None
     delta: float | None = None

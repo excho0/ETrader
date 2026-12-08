@@ -201,6 +201,14 @@ require positive size; a prior close can make the response available. Quotes
 may be delayed, stale or unavailable and never establish execution permission
 or product-specific risk support. Market-data entitlements still apply.
 
+`POST /api/v1/trading/contracts/combo-quote` and MCP
+`trading_combo_contract_quote` request read-only combination quotes from an
+explicit ordered set of 2–8 legs. Supply the broker contract ID, action, ratio
+and exchange for each leg. A combination ID alone is not sufficient. A quoted
+bid or ask is reported only with a positive size; a close or last trade alone
+does not end the wait for a sized side. Quotes may be delayed or unavailable
+and do not establish freshness, trading permission or product-specific risk.
+
 Examples:
 
 - `GET /api/v1/`
