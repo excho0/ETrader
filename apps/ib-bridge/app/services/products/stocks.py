@@ -193,6 +193,10 @@ class StockProductAdapter(ProductAdapter):
             takeProfitPrice=take_profit_price,
             stopLossPrice=stop_loss_price,
         )
+        # Reject any OCA-labelled bracket before sending its first leg.
+        if any(getattr(order, "ocaGroup", "") for order in orders):
+            from app.services.oca_safety import require_verified_oca_controls
+            require_verified_oca_controls()
         trades: list = []
         for index, order in enumerate(orders):
             order.tif = time_in_force
@@ -212,6 +216,8 @@ class StockProductAdapter(ProductAdapter):
         expected_con_id: int,
         broker_reference: str,
     ):
+        from app.services.oca_safety import require_verified_oca_controls
+        require_verified_oca_controls()
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id)
         oca_group = f"etrader-exit-{spec.symbol}-{uuid4()}"

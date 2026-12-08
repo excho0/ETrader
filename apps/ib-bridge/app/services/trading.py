@@ -3415,6 +3415,8 @@ class TradingService:
     async def _submit_position_exit_oca_locked(self, request: PositionExitOcaRequest, *, _binding: tuple[int, str] | None = None) -> OrderSubmissionResponse:
         if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
             raise TradingValidationError("OCA submission requires an explicit paper target until broker session and account verification is implemented; use the broker UI to manage live positions")
+        from app.services.oca_safety import require_verified_oca_controls
+        require_verified_oca_controls()
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
         self._assert_live_order_submission_allowed()

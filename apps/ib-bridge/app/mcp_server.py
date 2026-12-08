@@ -1579,8 +1579,8 @@ async def submit_reduce_position(
     name="trading_submit_position_exit_oca",
     title="Submit Position Exit OCA",
     description=(
-        "Submit linked one-cancels-all take-profit and stop-loss exit orders "
-        "for an existing long stock position."
+        "OCA submission is blocked pending pair-aware risk and approval controls. "
+        "Manage existing orders through TWS or Gateway."
     ),
     annotations=EXECUTION,
     structured_output=True,

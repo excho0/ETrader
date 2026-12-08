@@ -30,6 +30,10 @@ verified. Configuration flags in isolation are not a live-readiness test.
   backups must be consistent, including any WAL data; use SQLite's backup API or
   stop the writer before copying. Keep backups encrypted and access-controlled.
 
+New OCA exits are blocked until pair-aware risk, approval and recovery controls
+are implemented and verified. Manage existing broker orders in TWS or Gateway;
+the block does not cancel or alter them. See [issue #319](https://github.com/excho0/ETrader/issues/319).
+
 ## Test before connecting a live account
 
 1. Run the automated tests and lint, then complete a paper-account smoke test of

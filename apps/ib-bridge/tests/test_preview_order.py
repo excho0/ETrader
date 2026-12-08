@@ -589,10 +589,10 @@ async def test_guardrails_block_attached_exits_on_plain_limit_order() -> None:
 
 
 @pytest.mark.asyncio
-async def test_position_exit_oca_requires_long_position() -> None:
+async def test_position_exit_oca_is_blocked_pending_pair_risk() -> None:
     service = StubTradingService(Settings(env="test", allow_paper_orders=True, ib_read_only=False))
 
-    with pytest.raises(TradingValidationError, match="existing long position"):
+    with pytest.raises(TradingValidationError, match="OCA submission is blocked"):
         await service.submit_position_exit_oca(
             PositionExitOcaRequest(
                 symbol="AAPL",
@@ -986,3 +986,15 @@ async def test_invalid_gross_position_value_blocks_risk_guard(value):
     guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
                                                                         order_type='LMT', limit_price=100))
     assert any('Cannot calculate gross exposure' in blocker for blocker in guard.blockers)
+
+
+async def test_blocked_oca_does_not_create_submission_intent_or_query_position():
+    from app.services import submission_journal
+    service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
+    async def unexpected_exposure(**kwargs):
+        pytest.fail('OCA must be blocked before checking or submitting positions')
+    service.get_symbol_exposure = unexpected_exposure
+    with pytest.raises(TradingValidationError, match='OCA submission is blocked'):
+        await service.submit_position_exit_oca(PositionExitOcaRequest(
+            symbol='AAPL', quantity=1, take_profit_price=102, stop_loss_price=99, client_request_id='blocked-oca'))
+    assert submission_journal.unresolved().intents == []
