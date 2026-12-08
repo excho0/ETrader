@@ -53,6 +53,8 @@ from app.models.trading import (
     ContractDiscoveryResponse,
     GenericHistoryRequest,
     GenericHistoryResponse,
+    PriceIncrementItem,
+    MarketRuleResponse,
     MarketDepthVenue,
     MarketDepthVenuesResponse,
     StockSymbolSearchRequest,
@@ -239,6 +241,9 @@ class _NullIBGatewayClient:
     async def managed_accounts(self) -> list[str]:
         return []
 
+    async def get_market_rule(self, market_rule_id: int):
+        raise TradingConnectionError("Trading service is not available")
+
     async def discover_contracts(self, query: ContractDiscoveryRequest):
         raise TradingConnectionError("IB client is not available in test mode")
 
@@ -287,6 +292,23 @@ class TradingService:
         self._read_cache: dict[str, ReadCacheEntry] = {}
         self._read_inflight: dict[str, asyncio.Task[Any]] = {}
         self._read_cache_lock = asyncio.Lock()
+
+    async def get_market_rule(self, market_rule_id: int) -> MarketRuleResponse:
+        if type(market_rule_id) is not int or not 0 < market_rule_id < 2147483647:
+            raise TradingValidationError("Market rule ID must be a positive broker ID")
+        observation = await self._client.market_rule(market_rule_id)
+        values = []
+        edges = set()
+        for item in observation.increments:
+            edge = self._normalize_optional_float(item.lowEdge)
+            increment = self._normalize_optional_float(item.increment)
+            if edge is None or increment is None or increment <= 0 or edge in edges:
+                raise TradingValidationError("Broker returned an invalid market rule increment")
+            edges.add(edge)
+            values.append(PriceIncrementItem(low_edge=edge, increment=increment))
+        return MarketRuleResponse(market_rule_id=market_rule_id, available=bool(values),
+                                  increments=sorted(values, key=lambda item: item.low_edge),
+                                  observed_at=observation.observed_at, from_cache=observation.from_cache)
 
     async def discover_contracts(self, query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
         async with self._request_lock:

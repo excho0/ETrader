@@ -8,6 +8,7 @@ from typing import Literal
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import StrictInt
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import get_settings
@@ -39,6 +40,7 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    MarketRuleResponse,
     GenericHistoryRequest,
     GenericHistoryResponse,
     MarketDepthVenuesResponse,
@@ -141,6 +143,14 @@ async def discover_contracts(query: ContractDiscoveryRequest) -> ContractDiscove
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.discover_contracts(query)
+
+
+@mcp.tool(name="trading_market_rule", description="Read broker price increments; does not authorize an order.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def market_rule(market_rule_id: StrictInt) -> MarketRuleResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_market_rule(market_rule_id)
 
 
 @mcp.tool(
