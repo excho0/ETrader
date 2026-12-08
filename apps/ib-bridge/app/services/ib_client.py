@@ -390,6 +390,14 @@ class IBGatewayClient:
                 raise TradingValidationError("Ambiguous broker P&L subscription")
             if not matches:
                 return False
+            key = (account, model_code) if con_id is None else (account, model_code, con_id)
+            wrapper = self._ib.wrapper
+            key_map = wrapper.pnlKey2ReqId if con_id is None else wrapper.pnlSingleKey2ReqId
+            object_map = wrapper.reqId2PnL if con_id is None else wrapper.reqId2PnlSingle
+            req_id = key_map.get(key)
+            if req_id is None or object_map.get(req_id) is not matches[0]:
+                self._generic_pnl_poisoned_generation = expected_generation
+                raise TradingValidationError("P&L subscription identity changed; reconnect before retrying")
             failed = False
             try:
                 if con_id is None:

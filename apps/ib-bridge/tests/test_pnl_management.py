@@ -113,3 +113,13 @@ async def test_changed_accounts_inside_lock_prevent_release(monkeypatch):
         await client.cancel_pnl_subscription(account='DU1', model_code='', con_id=None,
                                              expected_generation=0, expected_accounts=['DU1'])
     assert not canceled and client.ib.pnl('DU1')
+
+
+async def test_inconsistent_subscription_mapping_fails_without_cancel(monkeypatch):
+    client, canceled = broker(monkeypatch)
+    client.ib.reqPnL('DU1', '')
+    client.ib.wrapper.pnlKey2ReqId.pop(('DU1', ''))
+    with pytest.raises(TradingValidationError, match='identity changed'):
+        await client.cancel_pnl_subscription(account='DU1', model_code='', con_id=None,
+                                             expected_generation=0, expected_accounts=['DU1'])
+    assert not canceled
