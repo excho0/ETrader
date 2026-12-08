@@ -638,15 +638,15 @@ async def audit_behavior_summary(
 @mcp.tool(
     name="trading_order_status",
     title="Order Status",
-    description="Return the last known state for a broker order id from open trades, fills, or the local order-status cache.",
+    description="Inspect cached open trades and executions by account, API client and order ID. Ambiguous identity fails closed; missing data does not prove a final state.",
     annotations=READ_ONLY,
     structured_output=True,
     meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
 )
-async def order_status(order_id: str) -> OrderStatusResponse:
+async def order_status(order_id: str, account: str | None = None, client_id: int | None = None) -> OrderStatusResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_order_status(order_id)
+        return await service.get_order_status(order_id, requested_account=account, client_id=client_id)
 
 
 @mcp.tool(

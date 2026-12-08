@@ -1156,58 +1156,97 @@ class TradingService:
         )
 
 
-    async def get_order_status(self, order_id: str) -> OrderStatusResponse:
-        lifecycle_query = cast(
-            ModelSelect,
-            OrderLifecycleRecord.select().where(OrderLifecycleRecord.order_id == order_id),
-        )
-        lifecycle_query = cast(ModelSelect, lifecycle_query.order_by(OrderLifecycleRecord.updated_at.desc()))
-        lifecycle = cast(OrderLifecycleRecord | None, lifecycle_query.first())
-        lifecycle_payload = _json_object(lifecycle.payload_json) if lifecycle is not None else {}
-
+    async def get_order_status(self, order_id: str, *, requested_account: str | None = None,
+                               client_id: int | None = None) -> OrderStatusResponse:
+        if not re.fullmatch(r"[0-9]{1,10}", order_id):
+            raise TradingValidationError("Order ID must be a numeric broker order ID")
+        if client_id is not None and (isinstance(client_id, bool) or not isinstance(client_id, int) or client_id < 0):
+            raise TradingValidationError("Client ID must be a non-negative integer")
+        if requested_account is not None and not requested_account.strip():
+            raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
+            accounts = await self._client.managed_accounts()
+            if requested_account:
+                if requested_account not in accounts:
+                    raise TradingValidationError("Requested account is not available in the broker session")
+                account = requested_account
+            elif len(accounts) == 1 and accounts[0]:
+                account = accounts[0]
+            else:
+                raise TradingValidationError("Select an account when the broker session does not expose exactly one")
+            generation = self._client._session_generation
             trades = await self._client.open_trades()
-            for trade in trades:
-                if str(trade.order.orderId) == order_id:
-                    return OrderStatusResponse(
-                        instrument_type=self._instrument_type_from_contract(trade.contract),
-                        order_id=order_id,
-                        status=str(trade.orderStatus.status),
-                        symbol=trade.contract.symbol,
-                        action=trade.order.action,
-                        order_type=trade.order.orderType,
-                        quantity=float(trade.order.totalQuantity),
-                        limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
-                        stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
-                        time_in_force=str(getattr(trade.order, "tif", "DAY")),
-                        source="broker_open_trade",
-                    )
-
             fills = await self._client.fills()
-            for fill in reversed(fills):
-                if str(fill.execution.orderId) == order_id:
-                    return OrderStatusResponse(
-                        instrument_type=self._instrument_type_from_contract(fill.contract),
-                        order_id=order_id,
-                        status="UNKNOWN",
-                        symbol=fill.contract.symbol,
-                        action=self._normalize_broker_side(fill.execution.side),
-                        order_type=None,
-                        quantity=None,
-                        limit_price=None,
-                        stop_price=None,
-                        time_in_force=None,
-                        source="broker_fill",
-                        message="A cached execution was observed, but it does not establish final order status or total quantity.",
-                    )
+            accounts_after = await self._client.managed_accounts()
+            if not self._client.is_connected() or self._client._session_generation != generation or accounts_after != accounts:
+                raise TradingValidationError("Broker session changed while reading order status")
 
-        return OrderStatusResponse(
-            instrument_type=self._deserialize_instrument_type(cast(str | None, lifecycle_payload.get("instrument_type")) if 'lifecycle_payload' in locals() else None),
-            order_id=order_id,
-            status="UNKNOWN",
-            source="broker_lookup_miss",
-            message="Order is not present in broker open trades or recent fills",
-        )
+        matching_trades, matching_fills = [], []
+        for row, target, identity, account_field in (
+            *((trade, matching_trades, trade.order, "account") for trade in trades),
+            *((fill, matching_fills, fill.execution, "acctNumber") for fill in fills),
+        ):
+            if str(getattr(identity, "orderId", "")) != order_id:
+                continue
+            row_account = getattr(identity, account_field, "")
+            if not row_account:
+                raise TradingValidationError("Matching broker record lacks account identity")
+            if row_account != account:
+                continue
+            row_client = getattr(identity, "clientId", None)
+            if isinstance(row_client, bool) or not isinstance(row_client, int) or row_client < 0:
+                raise TradingValidationError("Matching broker record lacks a valid client ID")
+            if client_id is None or row_client == client_id:
+                target.append(row)
+
+        identities = [row.order for row in matching_trades] + [row.execution for row in matching_fills]
+        client_ids = {identity.clientId for identity in identities}
+        perm_ids = {identity.permId for identity in identities
+                    if isinstance(getattr(identity, "permId", None), int) and not isinstance(identity.permId, bool) and identity.permId > 0}
+        contracts = {(getattr(row.contract, "conId", 0), str(getattr(row.contract, "secType", "") or "").upper())
+                     for row in matching_trades + matching_fills}
+        if any(not isinstance(con_id, int) or isinstance(con_id, bool) or con_id <= 0 or not sec_type
+               for con_id, sec_type in contracts):
+            raise TradingValidationError("Matching broker record lacks a valid contract identity")
+        if len(client_ids) > 1 or len(perm_ids) > 1 or len(contracts) > 1 or len(matching_trades) > 1:
+            raise TradingValidationError("Order ID is ambiguous; specify an account and API client or verify at the broker")
+        if len(identities) > 1 and any(sec_type == 'BAG' for _, sec_type in contracts):
+            raise TradingValidationError("Combination records cannot be correlated by shared contract ID")
+        if matching_trades and matching_fills and any(
+            isinstance(getattr(identity, 'permId', None), bool)
+            or not isinstance(getattr(identity, 'permId', None), int) or identity.permId <= 0
+            for identity in identities
+        ):
+            raise TradingValidationError("Open order and execution cannot be matched without permanent IDs")
+        resolved_client = next(iter(client_ids)) if client_ids else client_id
+        resolved_perm = next(iter(perm_ids)) if perm_ids else None
+        common = {"order_id": order_id, "account": account, "client_id": resolved_client, "perm_id": resolved_perm}
+        if matching_trades:
+            trade = matching_trades[0]
+            sec_type = str(getattr(trade.contract, "secType", "") or "").upper()
+            return OrderStatusResponse(
+                **common, instrument_type=(InstrumentType.STOCK if sec_type == "STK" else
+                                           InstrumentType.FOREX if sec_type in {"CASH", "FOREX"} else None),
+                sec_type=sec_type, contract_id=getattr(trade.contract, "conId", 0),
+                status=str(trade.orderStatus.status), symbol=trade.contract.symbol, action=trade.order.action,
+                order_type=trade.order.orderType, quantity=self._normalize_optional_float(trade.order.totalQuantity),
+                limit_price=self._normalize_optional_float(getattr(trade.order, "lmtPrice", None)),
+                stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
+                time_in_force=str(getattr(trade.order, "tif", "DAY")), source="broker_open_trade",
+                message="Cached open-trade observation; broker visibility and final status are not established.",
+            )
+        if matching_fills:
+            fill = matching_fills[-1]
+            sec_type = str(getattr(fill.contract, "secType", "") or "").upper()
+            return OrderStatusResponse(
+                **common, instrument_type=(InstrumentType.STOCK if sec_type == "STK" else
+                                           InstrumentType.FOREX if sec_type in {"CASH", "FOREX"} else None),
+                sec_type=sec_type, contract_id=getattr(fill.contract, "conId", 0), status="UNKNOWN",
+                symbol=fill.contract.symbol, action=self._normalize_broker_side(fill.execution.side),
+                source="broker_fill", message="A cached execution was observed, but it does not establish final order status or total quantity.",
+            )
+        return OrderStatusResponse(**common, status="UNKNOWN", source="broker_lookup_miss",
+            message="No matching order or execution is visible in this session; broker history may be incomplete.")
 
     async def qualify_symbol(
         self,
