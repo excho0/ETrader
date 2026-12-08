@@ -286,7 +286,7 @@ class StockSymbolSearchResponse(BaseModel):
     broker_returned_count: int
     truncated_by_limit: bool
     broker_may_have_more: bool
-    notice: str = ("IBKR matching-symbol search can return other security types, returns at most 16 results and derivative types are hints; "
+    notice: str = ("IBKR matching-symbol search can return other security types and derivative types are hints; "
                    "qualify individual contracts before requesting data. This is not a complete securities catalog.")
 
 

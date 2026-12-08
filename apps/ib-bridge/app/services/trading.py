@@ -498,7 +498,7 @@ class TradingService:
             ))
         return StockSymbolSearchResponse(
             pattern=query.pattern, matches=matches, broker_returned_count=len(descriptions),
-            truncated_by_limit=len(descriptions) > len(matches), broker_may_have_more=len(descriptions) >= 16,
+            truncated_by_limit=len(descriptions) > len(matches), broker_may_have_more=True,
         )
 
     async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
