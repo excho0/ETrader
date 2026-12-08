@@ -30,6 +30,7 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    MarketRuleResponse,
     GenericHistoryRequest,
     GenericHistoryResponse,
     MarketDepthVenuesResponse,
@@ -147,6 +148,12 @@ async def supported_instrument_types(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> SupportedInstrumentTypesResponse:
     return await trading_service.get_supported_instrument_types()
+
+
+@router.get("/contracts/market-rules/{market_rule_id}", response_model=MarketRuleResponse)
+async def market_rule(market_rule_id: int, trading_service: TradingService = Depends(get_trading_service),
+                      _: object = Depends(require_http_scopes(READ_SCOPE))) -> MarketRuleResponse:
+    return await trading_service.get_market_rule(market_rule_id)
 
 
 @router.post("/contracts/discover", response_model=ContractDiscoveryResponse)

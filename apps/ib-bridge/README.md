@@ -274,3 +274,10 @@ The trading app should own the broker session.
 - Separate external IB clients are acceptable only for manual debugging, not for normal automation.
 
 This keeps order visibility, approvals, audit logging, and lifecycle management consistent.
+
+`GET /api/v1/trading/contracts/market-rules/{id}` and MCP `trading_market_rule`
+return broker price-increment bands as read-only observations. Rules can change;
+results may be cached for the current session. An attempted rule cannot be
+requested again by the same client after a failure or reconnect because the
+broker callback identifies only the rule, not a request; create a new client.
+These observations do not validate or authorize an order.
