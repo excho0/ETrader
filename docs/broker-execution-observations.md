@@ -4,7 +4,8 @@
 `trading_broker_execution_snapshot` request executions for one verified managed
 account. They require read access. The response preserves each execution ID,
 including corrections, signed prices, contract metadata and a pending price
-revision flag where IBKR supplies one. Prices and quantities are returned as
+revision flag where the broker protocol supports it; older protocols return null
+rather than treating the library default as broker evidence. Prices and quantities are returned as
 strings; no currency conversion, multiplier valuation or daily total is implied.
 
 IBKR's response depends on the active account, permissions, API connection and
