@@ -167,6 +167,13 @@ For read-only live-account observation and the required review, see the
 connectivity is uncertain, inspect and manage orders directly in TWS or Gateway;
 the bridge may be disconnected or unable to see orders from other clients.
 
+Account and portfolio risk observations reject a changed broker session or
+managed-account list during collection. They do not select an account from a
+partial summary when multiple accounts are managed. Account position and order
+counts are account-scoped and become `null` when identity is unavailable. These
+checks do not prove that cached broker collections form a complete snapshot.
+
+
 ## Authentication
 
 Before a production rollout, inspect the running Docker settings without printing

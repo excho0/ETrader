@@ -1,7 +1,9 @@
 from types import SimpleNamespace
 
+import pytest
 
 from app.core.config import Settings
+from app.core.errors import TradingValidationError
 from app.services.trading import TradingService
 
 
@@ -13,7 +15,9 @@ async def risk_snapshot(rows):
     service = TradingService(Settings(env='test'))
     async def summary(): return rows
     async def empty(): return []
-    service._client = SimpleNamespace(account_summary=summary, positions=empty, open_trades=empty, connected_mode='paper')
+    async def accounts(): return sorted({item.account for item in rows if item.account != 'All'})
+    service._client = SimpleNamespace(account_summary=summary, positions=empty, open_trades=empty, connected_mode='paper',
+                                      managed_accounts=accounts, _session_generation=1, is_connected=lambda: True)
     return await service.get_account_risk_snapshot()
 
 
@@ -55,6 +59,57 @@ def test_conflicting_scoped_exchange_rates_do_not_fall_back_to_all():
     assert TradingService._exchange_rate_to_base(rows, 'DU123', 'USD') is None
     assert TradingService._exchange_rate_to_base([rows[0], rows[-1]], 'DU123', 'USD') == 3.5
     assert TradingService._exchange_rate_to_base(rows + [row('NetLiquidation', 1, 'ILS', 'DU456')], 'DU123', 'USD') is None
+
+
+async def test_partial_summary_does_not_select_one_of_multiple_managed_accounts():
+    service = TradingService(Settings(env='test'))
+    async def summary(): return [row('NetLiquidation', 1000, 'USD')]
+    async def empty(): return []
+    async def accounts(): return ['DU123', 'DU456']
+    service._client = SimpleNamespace(account_summary=summary, positions=empty, open_trades=empty,
+        connected_mode='paper', managed_accounts=accounts, _session_generation=1, is_connected=lambda: True)
+    result = await service.get_account_risk_snapshot()
+    assert result.account is None and result.net_liquidation is None
+    assert result.position_count is None and result.open_order_count is None
+
+
+async def test_risk_counts_are_account_scoped_and_missing_identity_is_unknown():
+    service = TradingService(Settings(env='test'))
+    async def summary(): return [row('NetLiquidation', 1000, 'USD')]
+    async def positions(): return [SimpleNamespace(account='DU123'), SimpleNamespace(account='DU999')]
+    orders = [SimpleNamespace(order=SimpleNamespace(account='DU123')), SimpleNamespace(order=SimpleNamespace(account=''))]
+    async def trades(): return orders
+    async def accounts(): return ['DU123']
+    service._client = SimpleNamespace(account_summary=summary, positions=positions, open_trades=trades,
+        connected_mode='paper', managed_accounts=accounts, _session_generation=1, is_connected=lambda: True)
+    result = await service.get_account_risk_snapshot()
+    assert result.position_count == 1 and result.open_order_count is None
+    orders.pop()
+    assert (await service.get_account_risk_snapshot()).open_order_count == 1
+
+
+@pytest.mark.parametrize('method', ['get_account_risk_snapshot', 'get_portfolio_risk_snapshot'])
+@pytest.mark.parametrize('change', ['generation', 'accounts', 'disconnected'])
+async def test_risk_snapshot_rejects_session_changes(method, change):
+    service = TradingService(Settings(env='test'))
+    calls = []
+    client = SimpleNamespace(connected_mode='paper', _session_generation=1, connected=True)
+    async def accounts():
+        calls.append(True)
+        return ['DU123', 'DU456'] if change == 'accounts' and len(calls) > 1 else ['DU123']
+    async def summary():
+        if change == 'generation':
+            client._session_generation += 1
+        if change == 'disconnected':
+            client.connected = False
+        return [row('NetLiquidation', 1000, 'USD')]
+    async def empty(): return []
+    client.managed_accounts, client.account_summary = accounts, summary
+    client.positions = client.portfolio = client.open_trades = empty
+    client.is_connected = lambda: client.connected
+    service._client = client
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await getattr(service, method)()
 
 
 async def test_percent_sizing_rejects_foreign_only_buying_power():

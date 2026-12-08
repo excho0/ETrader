@@ -321,12 +321,13 @@ class AccountRiskSnapshotResponse(BaseModel):
     total_cash_value: float | None = None
     gross_position_value: float | None = None
     cushion: float | None = None
-    position_count: int
-    open_order_count: int
+    position_count: int | None
+    open_order_count: int | None
     connected_mode: str | None = None
     max_order_quantity: float
     paper_order_submission_enabled: bool
     policy_mode: str | None = None
+    notice: str = "Broker collections are observations; completeness and continuous freshness are not established."
 
 
 class SymbolExposureResponse(InstrumentTypeAwareModel):
