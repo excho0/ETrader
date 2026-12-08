@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from app.core.config import Settings
 from app.core.instrument_types import InstrumentType
 from app.services.risk import account_value_execution_gate
+from app.services.products.quote_values import generic_quote_values
 from app.db import (
     ApprovalMandateStore,
     AuditEventRecord,
@@ -48,6 +49,10 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    GenericContractQuoteRequest,
+    GenericContractQuoteResponse,
+    OptionGreeks,
+    OptionModelSensitivity,
     GenericPortfolioItem,
     GenericPortfolioResponse,
     ContractComboLeg,
@@ -333,6 +338,54 @@ class TradingService:
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
                                          total_matches=len(details), truncated=len(details) > query.limit)
+
+    async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
+        try:
+            async with self._request_lock:
+                contract, ticker, data_mode = await self._client.generic_contract_quote(
+                    con_id=query.con_id, exchange=query.exchange)
+        except ValueError as exc:
+            raise TradingValidationError(str(exc)) from exc
+        def greeks(value: object) -> OptionGreeks | None:
+            if value is None:
+                return None
+            def field(name: str, sentinel: int) -> float | None:
+                number = self._normalize_optional_float(getattr(value, name, None))
+                return None if number == sentinel else number
+            return OptionGreeks(
+                implied_volatility=field("impliedVol", -1), delta=field("delta", -2),
+                gamma=field("gamma", -2), vega=field("vega", -2), theta=field("theta", -2),
+                option_price=field("optPrice", -1), underlying_price=field("undPrice", -1),
+                present_value_dividends=field("pvDividend", -1),
+            )
+        values = generic_quote_values(ticker)
+        bid, ask, last, close = (values[field] for field in ("bid", "ask", "last", "close"))
+        quote_time = getattr(ticker, "time", None)
+        model_greeks = greeks(getattr(ticker, "modelGreeks", None))
+        sensitivity = None
+        if contract.secType in {"OPT", "FOP"} and data_mode in {"live", "delayed"} and contract.currency:
+            try:
+                multiplier = float(contract.multiplier)
+            except (TypeError, ValueError, OverflowError):
+                multiplier = float("nan")
+            delta = model_greeks.delta if model_greeks is not None else None
+            if (math.isfinite(multiplier) and 0 < multiplier <= 1e9 and delta is not None
+                    and math.isfinite(delta) and -1 <= delta <= 1):
+                sensitivity = OptionModelSensitivity(
+                    multiplier=multiplier, model_delta=delta, quote_currency=contract.currency,
+                    premium_change_per_underlying_unit_for_one_long_contract=delta * multiplier,
+                )
+        return GenericContractQuoteResponse(
+            con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
+            currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
+            bid=bid, ask=ask, last=last, close=close,
+            quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
+            model_greeks=model_greeks, model_sensitivity=sensitivity,
+            bid_greeks=greeks(getattr(ticker, "bidGreeks", None)),
+            ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
+            last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
+            quote_available=any(value is not None for value in (bid, ask, last, close)),
+        )
 
     async def get_generic_portfolio(self, requested_account: str | None = None) -> GenericPortfolioResponse:
         async with self._request_lock:

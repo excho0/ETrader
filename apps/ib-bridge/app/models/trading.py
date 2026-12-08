@@ -179,6 +179,55 @@ class ContractDiscoveryResponse(BaseModel):
                    "The result limit does not limit the upstream broker response.")
 
 
+class GenericContractQuoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    exchange: str = Field(min_length=1, max_length=64)
+
+
+class OptionGreeks(BaseModel):
+    implied_volatility: float | None = None
+    delta: float | None = None
+    gamma: float | None = None
+    vega: float | None = None
+    theta: float | None = None
+    option_price: float | None = None
+    underlying_price: float | None = None
+    present_value_dividends: float | None = None
+
+
+class OptionModelSensitivity(BaseModel):
+    multiplier: float
+    model_delta: float
+    quote_currency: str
+    premium_change_per_underlying_unit_for_one_long_contract: float
+    notice: str = ("Model sensitivity only, per one long contract and one underlying price unit. "
+                   "Not maximum loss, margin, account-base exposure, assignment risk, or execution approval. "
+                   "Greek freshness is not established by the quote timestamp.")
+
+
+class GenericContractQuoteResponse(BaseModel):
+    con_id: int
+    sec_type: str
+    symbol: str
+    currency: str
+    exchange: str
+    data_mode: str
+    bid: float | None = None
+    ask: float | None = None
+    last: float | None = None
+    close: float | None = None
+    quote_time: str | None = None
+    model_greeks: OptionGreeks | None = None
+    bid_greeks: OptionGreeks | None = None
+    ask_greeks: OptionGreeks | None = None
+    last_greeks: OptionGreeks | None = None
+    model_sensitivity: OptionModelSensitivity | None = None
+    quote_available: bool
+    notice: str = ("May include delayed data or a prior close. Quote freshness, execution permission "
+                   "and product-specific risk support are not established.")
+
+
 class GenericPortfolioItem(BaseModel):
     account: str
     con_id: int
