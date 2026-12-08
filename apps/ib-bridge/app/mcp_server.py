@@ -36,6 +36,8 @@ from app.models.trading import (
     CancelAllOrdersResponse,
     ClosePositionRequest,
     ConnectivityProbeResponse,
+    ContractDiscoveryRequest,
+    ContractDiscoveryResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -109,6 +111,19 @@ mcp = FastMCP(
     auth=auth_settings,
     token_verifier=build_token_verifier(settings) if settings.auth_enabled else None,
 )
+
+
+@mcp.tool(
+    name="trading_discover_contracts",
+    title="Discover broker contracts",
+    description="Search IB contract details by security type and identifying fields. Read-only discovery does not imply market-data or trading support.",
+    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
+    structured_output=True,
+)
+async def discover_contracts(query: ContractDiscoveryRequest) -> ContractDiscoveryResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.discover_contracts(query)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
