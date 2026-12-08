@@ -2849,6 +2849,7 @@ class TradingService:
         account_risk = await self.get_account_risk_snapshot()
         profile = self._policy_profile()
         warnings.append(exposure.order_visibility_notice)
+        warnings.append("Gross exposure estimate includes visible pending orders at known prices; it is not a daily exposure calculation or a bound on execution price")
 
         if expected_account is not None and account_risk.account != expected_account:
             blockers.append("Risk account does not match the broker account selected for submission")
@@ -3012,10 +3013,8 @@ class TradingService:
             elif (gross_position_value + estimated_notional_base + pending_notional_base
                   + exposure.other_open_order_estimated_base_notional > profile.max_daily_new_exposure):
                 blockers.append(
-                    f"Estimated new exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}"
+                    f"Estimated gross exposure exceeds {profile.name} max_daily_new_exposure={profile.max_daily_new_exposure:.2f}; cumulative daily exposure is not calculated"
                 )
-            else:
-                warnings.append("Gross exposure estimate includes visible pending orders at known prices; it is not a daily exposure calculation or a bound on execution price")
 
         open_order_count_symbol = exposure.open_order_count
         if open_order_count_symbol >= profile.max_open_orders_per_symbol:

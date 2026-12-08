@@ -875,7 +875,8 @@ async def test_pending_buy_orders_can_breach_position_or_gross_limits():
     guard = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=10,
                                                                         order_type='LMT', limit_price=100))
     assert any('max_position_notional' in b for b in guard.blockers)
-    assert any('max_daily_new_exposure' in b for b in guard.blockers)
+    assert any('max_daily_new_exposure' in b and 'gross exposure' in b for b in guard.blockers)
+    assert any('not a daily exposure calculation' in warning for warning in guard.warnings)
 
 
 async def test_high_pending_limit_increases_position_and_gross_estimates_without_inflating_new_trade():
