@@ -49,6 +49,7 @@ class IBGatewayClient:
         self._connected_host: str | None = None
         self._connected_port: int | None = None
         self._session_generation = 0
+        self._account_summary_observer = None
         self._connect_task: asyncio.Task[None] | None = None
 
     @property
@@ -258,6 +259,13 @@ class IBGatewayClient:
     async def account_summary(self) -> list[AccountValue]:
         await self.ensure_connected()
         return await self._ib.accountSummaryAsync()
+
+    async def observe_account_summary(self, *, account: str) -> tuple[list[AccountValue], datetime]:
+        """Observe request-scoped account fields; not evidence for trade authorization."""
+        if self._account_summary_observer is None:
+            from app.services.account_summary_observer import AccountSummaryObserver
+            self._account_summary_observer = AccountSummaryObserver(self)
+        return await self._account_summary_observer.observe(account)
 
     async def positions(self) -> list[Position]:
         await self.ensure_connected()
