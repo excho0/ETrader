@@ -316,9 +316,11 @@ trading permission. See [IBKR minimum increments](https://interactivebrokers.git
 `POST /api/v1/trading/contracts/market-rules/resolve` and MCP
 `trading_contract_venue_market_rule` resolve one exact contract ID and an
 explicit venue to its broker-reported price bands. For example, the request
-body is `{"con_id": 265598, "exchange": "SMART"}`. Ambiguous mappings or
-changed broker sessions fail closed; missing venue or rule information is
-reported explicitly. Shared combination contract IDs require explicit leg
+body is `{"con_id": 265598, "exchange": "SMART", "reference_price": "100.00"}`.
+The optional decimal reference price selects the reported band at or below that
+price; it does not determine whether the price is a valid tick. Ambiguous
+mappings or changed broker sessions fail closed; missing venue or rule
+information is reported explicitly. Shared combination contract IDs require explicit leg
 identity and are not supported by this operation. The result is informational
 and never validates a price or authorizes execution.
 
