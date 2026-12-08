@@ -31,7 +31,7 @@ from app.db import (
     initialize_database,
 )
 from app.core.errors import PreSendQuoteRejected, TradingConnectionError, TradingValidationError
-from app.models.health import ReadinessResponse
+from app.models.health import PublicHealthResponse, ReadinessResponse
 from app.models.trading import (
     AccountRiskSnapshotResponse,
     AccountPnLResponse,
@@ -793,6 +793,10 @@ class TradingService:
             ib_connected=ib_connected,
             handshake_error=handshake_error,
         )
+
+    def public_health(self) -> PublicHealthResponse:
+        connected = self._client.is_connected()
+        return PublicHealthResponse(status="ready" if connected else "degraded", connected=connected)
 
     async def readiness(self) -> ReadinessResponse:
         connected = self._client.is_connected()
