@@ -95,6 +95,7 @@ MIGRATION_MODULES = [
     "app.db.migrations.009_submission_correlation",
     "app.db.migrations.010_execution_guard",
     "app.db.migrations.011_guard_recovery",
+    "app.db.migrations.012_oca_leg_journal",
 ]
 
 

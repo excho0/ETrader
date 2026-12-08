@@ -3919,7 +3919,7 @@ class TradingService:
                         or preview.estimated_pair_concentration_percent > scope.estimated_concentration_percent
                         or preview.estimated_pair_gross_proxy_base > scope.estimated_gross_proxy_base):
                     raise TradingValidationError("Current OCA risk exceeds or differs from the approved scope")
-                # These three records commit together; there is no broker I/O
+                # These records commit together; there is no broker I/O
                 # or await in this transaction.
                 mandate.uses_consumed = 1
                 mandate.status = "consumed"
@@ -3931,6 +3931,8 @@ class TradingService:
                 replay = submission_journal.begin("oca", order, account=binding[1])
                 if replay is not None:
                     raise TradingValidationError("OCA submission changed during intent preparation")
+                from app.services import oca_leg_journal
+                oca_leg_journal.initialize(order, account=binding[1])
                 execution_guard.assert_owned()
                 if self._client._paper_order_binding() != binding:
                     raise TradingValidationError("Broker binding changed during OCA intent preparation")
