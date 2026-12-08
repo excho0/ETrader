@@ -1765,7 +1765,7 @@ async def close_symbol_position(
 @mcp.tool(
     name="trading_replace_order",
     title="Replace Order",
-    description="Modify an open broker order by order id.",
+    description="Order replacement is temporarily blocked pending verified broker acknowledgements and risk checks.",
     annotations=EXECUTION,
     structured_output=True,
     meta={"category": "execution", "risk_tier": "high", "side_effects": "modifies_broker_order"},
