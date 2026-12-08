@@ -7,6 +7,7 @@ from typing import Literal, TypedDict
 from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
 
 from app.core.config import Settings
+from app.core.error_privacy import connection_failure_category
 from app.core.errors import PreSendAccountObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import ComboHistoryRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest, PaperMarginPreviewRequest
@@ -203,11 +204,8 @@ class IBGatewayClient:
                 self._connected_port = None
                 detail = (
                     f"{candidate['backend']}:{candidate['mode']}"
-                    f"@{candidate['host']}:{candidate['port']} -> {exc.__class__.__name__}"
+                    f"@{candidate['host']}:{candidate['port']} -> {connection_failure_category(exc)}"
                 )
-                message = str(exc).strip()
-                if message:
-                    detail = f"{detail}: {message}"
                 errors.append(detail)
                 try:
                     self._ib.disconnect()

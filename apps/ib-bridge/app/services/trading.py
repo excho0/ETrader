@@ -20,6 +20,7 @@ from peewee import ModelSelect
 from pydantic import BaseModel
 
 from app.core.config import Settings
+from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
 from app.services.products.quote_values import generic_quote_values
 from app.db import (
@@ -5051,10 +5052,7 @@ class TradingService:
 
     @staticmethod
     def _format_exception_detail(exc: Exception) -> str:
-        message = str(exc).strip()
-        if message:
-            return f"{exc.__class__.__name__}: {message}"
-        return exc.__class__.__name__
+        return connection_failure_category(exc)
 
     @staticmethod
     def _normalize_optional_float(value: object) -> float | None:
