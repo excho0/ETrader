@@ -181,6 +181,8 @@ IBKR may omit fields or require entitlements; discovery does not validate order
 eligibility, pricing, contract risk or execution. See the [IBKR contract details
 reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
 
+Account and symbol P&L tools wait for a new callback from a validated managed account. They return unavailable values on timeout, close temporary subscriptions they created, and report local receipt time rather than asserting broker-data freshness. Existing subscriptions are not canceled.
+
 `POST /api/v1/trading/contracts/pnl` and MCP `trading_contract_pnl` observe a new position P&L callback for a uniquely resolved, non-combination contract and managed account. A temporary subscription is closed after the observation; existing subscriptions are left intact. If no callback arrives, values remain unavailable. Receipt time is local and does not establish broker-value freshness or P&L currency.
 
 `GET /api/v1/trading/contracts/capabilities` and MCP `trading_contract_capabilities` describe software paths in this build. Conditional paths do not prove broker support, permissions, complete data, or execution readiness. The running deployment may differ from this build.
