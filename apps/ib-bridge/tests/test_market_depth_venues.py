@@ -91,3 +91,57 @@ async def test_venue_requests_are_serialized():
     release.set()
     assert len(await first) == len(await second) == 1
     assert calls == 2
+
+
+@pytest.mark.parametrize('collection', ['_futures', '_results'])
+async def test_foreign_venue_request_is_not_overwritten(collection):
+    client = IBGatewayClient(Settings(env='test'))
+    client.ensure_connected = AsyncMock()
+    occupied = object()
+    getattr(client.ib.wrapper, collection)['mktDepthExchanges'] = occupied
+    client.ib.reqMktDepthExchangesAsync = AsyncMock()
+    with pytest.raises(TradingValidationError, match='already in progress'):
+        await client.market_depth_venues()
+    assert getattr(client.ib.wrapper, collection)['mktDepthExchanges'] is occupied
+    client.ib.reqMktDepthExchangesAsync.assert_not_called()
+
+
+async def test_broker_exception_is_not_exposed_in_traceback():
+    import traceback
+    client = IBGatewayClient(Settings(env='test'))
+    client.ensure_connected = AsyncMock()
+    async def fail(): raise ValueError('PRIVATE_VENUE_CANARY')
+    client.ib.reqMktDepthExchangesAsync = fail
+    with pytest.raises(TradingValidationError) as error:
+        await client.market_depth_venues()
+    assert 'PRIVATE_VENUE_CANARY' not in ''.join(traceback.format_exception(error.value))
+    assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize('timeout', [0, -1, float('inf'), float('nan'), 301, True, '30'])
+async def test_invalid_timeout_is_rejected_before_connection(timeout):
+    client = IBGatewayClient(Settings(env='test').model_copy(update={'ib_request_timeout_seconds': timeout}))
+    client.ensure_connected = AsyncMock()
+    with pytest.raises(TradingValidationError, match='finite timeout'):
+        await client.market_depth_venues()
+    client.ensure_connected.assert_not_awaited()
+
+
+def test_venue_api_requires_read_access():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.deps import get_trading_service
+    from app.api.routes.trading import router
+    from app.core.config import get_settings
+
+    service = TradingService(Settings(env='test'))
+    service._client.market_depth_venues = AsyncMock(return_value=[venue()])
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_trading_service] = lambda: service
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, env='test', auth_enabled=True,
+                                                               auth_agent_token='read-only-test-token')
+    with TestClient(app) as http:
+        assert http.get('/trading/contracts/market-depth-venues').status_code == 401
+        response = http.get('/trading/contracts/market-depth-venues', headers={'Authorization': 'Bearer read-only-test-token'})
+    assert response.status_code == 200 and response.json()['venues'][0]['exchange'] == 'NYSE'
