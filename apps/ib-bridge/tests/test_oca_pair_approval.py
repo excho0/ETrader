@@ -458,7 +458,8 @@ async def test_leg_markers_are_atomic_ordered_and_never_evidence_of_acceptance(d
     svc, created = await approved_intent_service()
     with execution_guard.hold('test_oca_legs'):
         await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
-        rows = lambda: database.execute_sql('SELECT leg_index, state FROM oca_leg_journal ORDER BY leg_index').fetchall()
+        def rows():
+            return database.execute_sql('SELECT leg_index, state FROM oca_leg_journal ORDER BY leg_index').fetchall()
         assert rows() == [(0, 'planned'), (1, 'planned')]
         with pytest.raises(TradingValidationError):
             oca_leg_journal.mark_attempted(order(), account='DU123', leg=1)
