@@ -394,7 +394,10 @@ an order without a broker-reported account is rejected as ambiguous.
 `GET /api/v1/trading/contracts/capabilities` and MCP
 `trading_contract_capabilities` list implemented paths by security type.
 Conditional paths do not establish broker availability, permissions, complete
-data or readiness for execution. LIVE execution remains blocked.
+data or readiness for execution. Pass `sec_type` to describe one type, including
+unlisted broker types; the fallback reports only conditional generic contract-ID
+reads and keeps product risk and execution unsupported. `FUT+CONTFUT` is a
+discovery-only selector. LIVE execution remains blocked.
 `POST /api/v1/trading/contracts/stock-symbol-search` and MCP
 `trading_search_stock_symbols` search broker symbol/name candidates. Results can
 include other security types, so inspect `sec_type` and qualify a contract before

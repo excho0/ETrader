@@ -325,9 +325,11 @@ async def generic_open_orders(account: str | None = None) -> GenericOpenOrdersRe
 @mcp.tool(name="trading_contract_capabilities", title="Read contract capability matrix",
           description="Report implemented software paths and their limitations; this does not establish broker entitlements.",
           annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False), structured_output=True)
-async def generic_contract_capabilities() -> ContractCapabilitiesResponse:
+async def generic_contract_capabilities(
+    sec_type: Annotated[str | None, Field(min_length=1, max_length=24, pattern=r"^[A-Za-z+]+$")] = None,
+) -> ContractCapabilitiesResponse:
     require_mcp_scopes(READ_SCOPE)
-    return contract_capabilities()
+    return contract_capabilities(sec_type)
 
 
 @mcp.tool(name="trading_combo_contract_history", title="Read combination history",
