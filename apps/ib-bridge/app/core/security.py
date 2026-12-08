@@ -11,6 +11,7 @@ from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.lowlevel.server import request_ctx
 
 from app.core.config import Settings, get_settings
+from app.core.token_policy import is_plausible_production_bearer
 
 READ_SCOPE = "read"
 DIAGNOSTICS_SCOPE = "diagnostics"
@@ -42,6 +43,9 @@ def build_token_map(settings: Settings) -> dict[str, AuthPrincipal]:
     if (settings.auth_agent_token and settings.auth_execute_token
             and settings.auth_agent_token == settings.auth_execute_token):
         raise ValueError("Agent and execute tokens must be distinct")
+    if (settings.env == "prod" and (not is_plausible_production_bearer(settings.auth_agent_token)
+                                    or not is_plausible_production_bearer(settings.auth_execute_token))):
+        raise ValueError("Production tokens must be bearer-compatible and not trivially repetitive")
     tokens: dict[str, AuthPrincipal] = {}
 
     def register(token: str | None, scopes: set[str]) -> None:
