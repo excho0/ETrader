@@ -173,6 +173,15 @@ IBKR may omit fields or require entitlements; discovery does not validate order
 eligibility, pricing, contract risk or execution. See the [IBKR contract details
 reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
 
+`GET /api/v1/trading/contracts/portfolio` and MCP `trading_generic_portfolio`
+preserve broker security types, contract IDs, derivative fields and combination
+legs for an account-scoped cached portfolio observation. An explicit account is
+required when multiple accounts are visible. Cache completeness and freshness
+are unverified, so reconciliation is always reported incomplete. The legacy
+positions endpoint rejects unsupported security types instead of treating them
+as stocks; use the generic view for inspection. This is not product-specific
+risk or execution support.
+
 Examples:
 
 - `GET /api/v1/`

@@ -38,6 +38,7 @@ from app.models.trading import (
     ConnectivityProbeResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
+    GenericPortfolioResponse,
     ExecutionReportResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
@@ -124,6 +125,15 @@ async def discover_contracts(query: ContractDiscoveryRequest) -> ContractDiscove
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.discover_contracts(query)
+
+
+@mcp.tool(name="trading_generic_portfolio", title="Observe broker portfolio contracts",
+          description="Read account-scoped cached portfolio contracts; completeness and freshness are not established.",
+          annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True), structured_output=True)
+async def generic_portfolio(account: str | None = None) -> GenericPortfolioResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_portfolio(account)
 
 
 def build_mcp_server(*, secure_http: bool) -> FastMCP:
