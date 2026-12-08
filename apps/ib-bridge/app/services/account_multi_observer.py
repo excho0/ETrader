@@ -185,7 +185,8 @@ class AccountMultiObserver:
                 if future is not None and self.ib.wrapper._futures.get(req_id) is future:
                     self.ib.wrapper._endReq(req_id)
                 try:
-                    if sent and self.client.is_connected():
+                    if (sent and self.client.is_connected() and self.client.ib is self.ib
+                            and self.client._session_generation == generation):
                         self.ib.client.cancelAccountUpdatesMulti(req_id)
                 except Exception:
                     self.poisoned_generation = generation
