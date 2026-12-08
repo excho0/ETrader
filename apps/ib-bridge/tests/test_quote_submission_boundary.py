@@ -44,7 +44,7 @@ async def test_market_quote_expiring_during_qualification_prevents_broker_side_e
     broker = client()
     async def qualification(*_):
         await asyncio.sleep(0.07)
-        return Contract(conId=10, secType='STK')
+        return Contract(conId=10, secType='STK' if kind == InstrumentType.STOCK else 'CASH')
     monkeypatch.setattr(adapter, 'qualify_contract', qualification)
     now = datetime.now(UTC)
     with pytest.raises(TradingValidationError, match='expired before submission'):
@@ -98,7 +98,7 @@ async def test_account_observation_expiring_during_qualification_blocks_first_le
     broker._ib.bracketOrder = lambda **kwargs: [Order(orderType='LMT'), Order(orderType='LMT'), Order(orderType='STP')]
     async def qualification(*_):
         await asyncio.sleep(0.07)
-        return Contract(conId=10, secType='STK')
+        return Contract(conId=10, secType='STK' if kind == InstrumentType.STOCK else 'CASH')
     monkeypatch.setattr(adapter, 'qualify_contract', qualification)
     common = dict(instrument_type=kind, symbol='AAPL', action='BUY', quantity=1, exchange='SMART',
                   currency='USD', primary_exchange=None, time_in_force='DAY', expected_binding=(1, 'DU123'),
