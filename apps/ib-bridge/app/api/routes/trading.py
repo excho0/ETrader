@@ -518,7 +518,7 @@ async def historical_bars(
             what_to_show=what_to_show,
             use_rth=use_rth,
         ),
-        seconds=trading_service._settings.ib_request_timeout_seconds + 1.0,
+        seconds=trading_service.historical_total_timeout_seconds(1),
     )
 
 
@@ -546,7 +546,7 @@ async def multi_timeframe_bars(
             what_to_show=what_to_show,
             use_rth=use_rth,
         ),
-        seconds=trading_service._settings.ib_request_timeout_seconds + 1.0,
+        seconds=trading_service.historical_total_timeout_seconds(4),
     )
 
 
@@ -580,7 +580,7 @@ async def level_map(
             what_to_show=what_to_show,
             use_rth=use_rth,
         ),
-        seconds=trading_service._settings.ib_request_timeout_seconds + 1.0,
+        seconds=trading_service.historical_total_timeout_seconds(2),
     )
 
 
