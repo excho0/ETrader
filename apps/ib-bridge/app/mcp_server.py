@@ -130,7 +130,7 @@ class LocalhostMCPAuthBypassApp:
             address = ipaddress.ip_address(host)
         except ValueError:
             return False
-        return address.is_private or address.is_loopback
+        return address.is_loopback
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not settings.mcp_http_localhost_auth_bypass:
@@ -150,7 +150,7 @@ class LocalhostMCPAuthBypassApp:
                 settings.auth_execute_token
                 if settings.mcp_http_localhost_bypass_scope == "execute"
                 else settings.auth_agent_token
-            ) or settings.auth_agent_token or settings.auth_execute_token
+            )
             if token:
                 headers.append((b"authorization", f"Bearer {token}".encode("utf-8")))
                 scope = {**scope, "headers": headers}
@@ -1805,6 +1805,7 @@ async def reconcile_broker_state() -> BrokerReconciliationResponse:
 
 
 def main() -> None:
+    from app.core.security import stdio_transport_context
     configure_logging(
         settings.log_level,
         log_path=settings.resolved_log_path(),
@@ -1823,7 +1824,8 @@ def main() -> None:
         settings.ib_client_id,
         settings.auto_connect_on_startup,
     )
-    mcp.run()
+    with stdio_transport_context():
+        mcp.run()
 
 
 if __name__ == "__main__":
