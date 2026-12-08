@@ -133,3 +133,14 @@ async def test_existing_fx_position_is_unmodeled_for_same_or_other_contract(cont
                   position=20, avgCost=1)
     result = await exposure_for(positions=[fx])
     assert result.unmodeled_position_count == 1
+
+
+@pytest.mark.parametrize('rate_account', ['DU123', 'All'])
+def test_cross_currency_pending_order_is_unvalued_even_with_cached_rate(rate_account):
+    trade = open_order(total=2, remaining=2)
+    trade.contract = Contract(conId=999, secType='STK', currency='EUR')
+    trade.order.lmtPrice = 100
+    summary = [SimpleNamespace(account='DU123', tag='NetLiquidation', currency='USD', value='10000'),
+               SimpleNamespace(account=rate_account, tag='ExchangeRate', currency='EUR', value='0.01')]
+    amount, unvalued = TradingService._estimate_other_pending_orders([trade], [], summary, 'DU123', 'USD')
+    assert amount == 0 and unvalued == 1
