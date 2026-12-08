@@ -5,6 +5,8 @@ from typing import Literal
 from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.token_policy import is_plausible_production_bearer
+
 
 _SAFE_POLICY_ERRORS = frozenset({
     "Agent and execute tokens must be distinct",
@@ -12,6 +14,7 @@ _SAFE_POLICY_ERRORS = frozenset({
     "Production does not permit MCP authentication bypasses",
     "Production requires separate agent and execute tokens of at least 24 characters",
     "Production requires an explicit paper or live broker target",
+    "Production tokens must be bearer-compatible and not trivially repetitive",
 })
 _SAFE_NO_CONTEXT_TYPES = frozenset({
     "missing", "string_type", "int_type", "int_parsing", "float_type", "float_parsing",
@@ -201,6 +204,9 @@ class Settings(BaseSettings):
                 or not self.auth_execute_token or len(self.auth_execute_token) < 24
                 or self.auth_agent_token == self.auth_execute_token):
             raise ValueError("Production requires separate agent and execute tokens of at least 24 characters")
+        if (not is_plausible_production_bearer(self.auth_agent_token)
+                or not is_plausible_production_bearer(self.auth_execute_token)):
+            raise ValueError("Production tokens must be bearer-compatible and not trivially repetitive")
         if self.ib_target_mode == "auto":
             raise ValueError("Production requires an explicit paper or live broker target")
         return self
