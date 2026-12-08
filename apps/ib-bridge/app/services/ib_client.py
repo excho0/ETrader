@@ -66,6 +66,7 @@ class IBGatewayClient:
         self._execution_snapshot_last_request: float | None = None
         self._pnl_lock = asyncio.Lock()
         self._account_summary_observer = None
+        self._account_multi_observer = None
 
     @property
     def ib(self) -> IB:
@@ -338,6 +339,13 @@ class IBGatewayClient:
     async def account_summary(self) -> list[AccountValue]:
         await self.ensure_connected()
         return await self._ib.accountSummaryAsync()
+
+    async def observe_account_multi(self, *, account: str, ledger_only: bool):
+        """Return request-scoped Paper callbacks; never authorization or proof of completeness."""
+        if self._account_multi_observer is None:
+            from app.services.account_multi_observer import AccountMultiObserver
+            self._account_multi_observer = AccountMultiObserver(self)
+        return await self._account_multi_observer.observe(account=account, ledger_only=ledger_only)
 
     async def observe_account_summary(self, *, account: str) -> tuple[list[AccountValue], datetime]:
         """Observe request-scoped rows; not proof of broker freshness or completeness."""

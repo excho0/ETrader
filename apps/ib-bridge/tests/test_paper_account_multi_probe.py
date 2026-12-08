@@ -135,3 +135,24 @@ async def test_disconnect_occurs_even_when_broker_cancellation_fails():
         await inspect_paper_account_multi(settings(), explicit_client_id='47984', ledger_only=True,
                                           client_factory=lambda _: gateway)
     assert not gateway.connected
+
+
+async def test_isolated_observer_probe_redacts_rows_and_disconnects():
+    from app.services.account_multi_observer import AccountMultiObservation
+    from datetime import UTC, datetime
+    from ib_async import AccountValue
+    from scripts.paper_account_multi_probe import inspect_paper_account_multi_observer
+
+    gateway = FakeGateway(settings())
+    async def observe(*, account, ledger_only):
+        assert account == 'DUSECRET' and ledger_only
+        return AccountMultiObservation(account=account, rows=(AccountValue(account, 'CashBalance', 'PRIVATE_BALANCE',
+                                        'PRIVATE_CURRENCY', ''),), session_generation=1, ledger_only=True,
+                                       observed_at=datetime.now(UTC), ready_marker_seen=False)
+    gateway.observe_account_multi = observe
+    result = await inspect_paper_account_multi_observer(settings(), explicit_client_id='47984', ledger_only=True,
+                                                        client_factory=lambda _: gateway)
+    assert result['source'] == 'isolated_observer' and result['row_count'] == 1
+    assert not result['coverage_verified'] and not result['authorizes_execution']
+    assert all(secret not in json.dumps(result) for secret in ('DUSECRET', 'PRIVATE_BALANCE', 'PRIVATE_CURRENCY'))
+    assert not gateway.connected
