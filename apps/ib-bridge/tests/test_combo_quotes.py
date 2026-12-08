@@ -18,6 +18,9 @@ def request():
 @pytest.mark.asyncio
 async def test_combo_quote_preserves_leg_identity_and_signed_sized_prices():
     client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
     calls = []
     async def data(contract, *, market_data_type, signed_quotes):
         calls.append((contract, market_data_type, signed_quotes))
@@ -41,6 +44,9 @@ async def test_combo_quote_preserves_leg_identity_and_signed_sized_prices():
 @pytest.mark.asyncio
 async def test_combo_quote_fallback_and_unsized_sentinel():
     client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
     calls = []
     async def data(contract, *, market_data_type, signed_quotes):
         calls.append(market_data_type)
@@ -63,3 +69,18 @@ def test_combo_quote_requires_explicit_valid_legs():
         ComboQuoteRequest(symbol='SPY', currency='USD', exchange='SMART', legs=[
             {'con_id': 10, 'ratio': 1, 'action': 'BUY', 'exchange': 'SMART'},
             {'con_id': 20, 'ratio': 0, 'action': 'SELL', 'exchange': 'SMART'}])
+
+
+@pytest.mark.asyncio
+async def test_combo_quote_rejects_reconnect():
+    from app.core.errors import TradingValidationError
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    async def data(contract, *, market_data_type, signed_quotes):
+        client._session_generation += 1
+        return Ticker()
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.request_market_data = data
+    with pytest.raises(TradingValidationError, match='session changed'):
+        await client.combo_contract_quote(request())
