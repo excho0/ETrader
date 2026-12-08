@@ -20,6 +20,49 @@ def test_external_actions_are_pinned_to_full_commit_shas() -> None:
                     assert re.fullmatch(r'[^@]+@[0-9a-f]{40}', action), f'{path.name}: {action}'
 
 
+def test_pr_template_explains_default_and_stacked_targets() -> None:
+    template = (ROOT / '.github' / 'pull_request_template.md').read_text()
+    assert 'Target `dev` for a normal PR' in template
+    assert 'link the parent PR' in template
+
+
+def test_pr_triage_guides_non_default_base_once() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'pr-triage.yml').read_text())
+    job = workflow['jobs']['triage']
+    step = next(item for item in job['steps'] if item.get('name') == 'Explain non-default PR targets')
+    script = step['with']['script']
+    js = "const script = " + json.dumps(script) + r""";
+      const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+      const run = new AsyncFunction('github', 'context', 'core', 'require', script);
+      (async () => {
+        const comments = [];
+        const github = {
+          paginate: async () => comments,
+          rest: {
+            repos: {get: async () => ({data: {default_branch: 'dev'}})},
+            issues: {
+              listComments: async () => ({data: comments}),
+              createComment: async value => comments.push({body: value.body})
+            }
+          }
+        };
+        const context = {repo: {owner: 'owner', repo: 'repo'}, issue: {number: 8},
+          payload: {pull_request: {base: {ref: 'codex/parent'}}}};
+        const core = {info: () => {}};
+        await run(github, context, core, require);
+        if (comments.length !== 1 || !comments[0].body.includes('codex/parent') ||
+            !comments[0].body.includes('dev') || !comments[0].body.includes('parent PR'))
+          throw Error('missing stacked PR guidance');
+        await run(github, context, core, require);
+        if (comments.length !== 1) throw Error('duplicate guidance comment');
+        context.payload.pull_request.base.ref = 'dev';
+        await run(github, context, core, require);
+        if (comments.length !== 1) throw Error('default-branch PR received warning');
+      })().catch(e => { console.error(e); process.exit(1); });
+    """;
+    subprocess.run(['node', '-e', js], check=True, capture_output=True, text=True)
+
+
 def run_script(workflow: str, harness: str) -> None:
     path = ROOT / ".github" / "workflows" / f"{workflow}.yml"
     data = yaml.safe_load(path.read_text())
