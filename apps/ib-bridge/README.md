@@ -97,6 +97,7 @@ IB_CLIENT_ID=11
 IB_PAPER_ACCOUNT=your-paper-account-id
 IB_READ_ONLY=true
 ALLOW_PAPER_ORDERS=false
+ENABLE_PAPER_MARGIN_PREVIEW=false
 ALLOW_LIVE_ORDERS=false
 ENV=dev
 AUTH_ENABLED=true
@@ -593,3 +594,11 @@ a true value is not an order approval and can change immediately. The account
 risk snapshot uses the same Paper status. LIVE submission is hard-blocked and
 `live_order_submission_enabled` remains false even if its configuration flag is
 true. Clients relying on the earlier flag-only meaning must handle this change.
+
+### Experimental Paper margin preview
+
+The guarded broker what-if path is disabled by default and supports only an
+explicit read-only Paper configuration with all order submission disabled. It
+is not an executable order or risk approval and has not been verified against
+a broker in its current implementation. See [Paper margin preview](docs/paper-margin-preview.md)
+for prerequisites, limitations and the broker API reference.
