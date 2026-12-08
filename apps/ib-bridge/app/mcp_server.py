@@ -53,6 +53,8 @@ from app.models.trading import (
     ComboHistoryResponse,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    GenericContractPnLRequest,
+    GenericContractPnLResponse,
     GenericHistoryRequest,
     GenericHistoryResponse,
 
@@ -477,6 +479,16 @@ async def pnl_subscriptions() -> PnLSubscriptionsResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_pnl_subscriptions()
+
+
+@mcp.tool(name='trading_contract_pnl', title='Contract Position P&L',
+          description='Observe P&L for one uniquely resolved broker position contract and managed account; data may be unavailable.',
+          annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False), structured_output=True,
+          meta={'category': 'portfolio', 'risk_tier': 'safe', 'side_effects': 'opens_or_reuses_pnl_subscription'})
+async def contract_pnl(query: GenericContractPnLRequest) -> GenericContractPnLResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_generic_contract_pnl(query)
 
 
 @mcp.tool(name='trading_cancel_pnl_subscription', title='Release P&L Subscription',
