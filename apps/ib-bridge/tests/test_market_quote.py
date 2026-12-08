@@ -8,6 +8,12 @@ from app.services.trading import TradingService
 from app.services.ib_client import IBGatewayClient
 
 
+def quote_client(market_quote):
+    async def connected(): pass
+    return SimpleNamespace(market_quote=market_quote, ensure_connected=connected,
+                           is_connected=lambda: True, _session_generation=1)
+
+
 def test_unset_and_nonpositive_ticker_prices_do_not_count_as_quotes() -> None:
     ticker = SimpleNamespace(bid=-1, ask=0, last=float("nan"), close=-1)
     assert not IBGatewayClient.ticker_has_value(ticker)
@@ -31,7 +37,7 @@ async def test_closed_venue_still_returns_delayed_quote_when_market_data_exists(
         }
 
     service._instrument_closed_note = closed_note  # type: ignore[method-assign]
-    service._client = SimpleNamespace(market_quote=market_quote)
+    service._client = quote_client(market_quote)
 
     quote = await service.get_market_quote(InstrumentContractSpec(symbol="AAPL"))
 
@@ -53,7 +59,7 @@ async def test_closed_venue_note_is_preserved_when_quote_unavailable() -> None:
         raise ValueError("Market data error 10089 for symbol=AAPL")
 
     service._instrument_closed_note = closed_note  # type: ignore[method-assign]
-    service._client = SimpleNamespace(market_quote=market_quote)
+    service._client = quote_client(market_quote)
 
     quote = await service.get_market_quote(InstrumentContractSpec(symbol="AAPL"))
 
@@ -74,15 +80,93 @@ async def test_market_snapshot_cache_is_bound_to_connection_generation() -> None
         calls.append(client._session_generation)
         return {"ticker": SimpleNamespace(contract=SimpleNamespace(conId=client._session_generation),
                   bid=100.0, ask=100.2, last=100.1, close=99.5), "data_mode": "live"}
-    client = SimpleNamespace(market_quote=market_quote, _session_generation=1)
+    client = quote_client(market_quote)
     service._instrument_closed_note = closed_note
     service._client = client
     first = await service.get_instrument_snapshot(InstrumentContractSpec(symbol="AAPL"))
     assert first.con_id == 1
     assert (await service.get_instrument_snapshot(InstrumentContractSpec(symbol="AAPL"))).con_id == 1
+    from app.core.errors import TradingValidationError
+    client.is_connected = lambda: False
+    with pytest.raises(TradingValidationError, match='session unavailable'):
+        await service.get_instrument_snapshot(InstrumentContractSpec(symbol="AAPL"))
+    client.is_connected = lambda: True
     client._session_generation = 2
     assert (await service.get_instrument_snapshot(InstrumentContractSpec(symbol="AAPL"))).con_id == 2
     assert calls == [1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('point', ['venue', 'quote', 'snapshot'])
+async def test_quote_observation_rejects_session_changes(point):
+    from app.core.errors import TradingValidationError
+    from app.models.trading import MarketQuoteResponse
+    service = TradingService(Settings(env='test'))
+    async def quote(_spec):
+        if point == 'quote':
+            service._client._session_generation += 1
+        return {'ticker': SimpleNamespace(bid=1, ask=2, last=1, close=1), 'data_mode': 'live'}
+    service._client = quote_client(quote)
+    async def venue(_spec):
+        if point == 'venue':
+            service._client._session_generation += 1
+        return None
+    service._instrument_closed_note = venue
+    if point == 'snapshot':
+        async def observed(_spec):
+            service._client._session_generation += 1
+            return MarketQuoteResponse(symbol='ABC', exchange='SMART', currency='USD', data_mode='live')
+        service.get_market_quote = observed
+    with pytest.raises(TradingValidationError, match='session changed'):
+        if point == 'snapshot':
+            await service.get_instrument_snapshot(InstrumentContractSpec(symbol='ABC'))
+        else:
+            await service.get_market_quote(InstrumentContractSpec(symbol='ABC'))
+
+
+@pytest.mark.asyncio
+async def test_quote_can_complete_after_single_request_timeout():
+    import asyncio
+    service = TradingService(Settings(env='test', ib_market_data_timeout_seconds=0.01))
+    async def closed_note(_spec): return None
+    async def delayed_quote(_spec):
+        await asyncio.sleep(1.1)  # Longer than the old outer budget of 1.01 seconds.
+        return {'ticker': SimpleNamespace(bid=100, ask=101, last=100, close=99), 'data_mode': 'delayed'}
+    service._instrument_closed_note = closed_note
+    service._client = quote_client(delayed_quote)
+    result = await service.get_market_quote(InstrumentContractSpec(symbol='AAPL'))
+    assert result.data_mode == 'delayed' and result.quote_available
+
+
+@pytest.mark.asyncio
+async def test_venue_lookup_timeout_does_not_discard_quote():
+    import asyncio
+    service = TradingService(Settings(env='test', ib_market_data_timeout_seconds=0.01))
+    async def closed_note(_spec): await asyncio.sleep(2)
+    async def quote(_spec):
+        return {'ticker': SimpleNamespace(bid=100, ask=101, last=100, close=99), 'data_mode': 'delayed'}
+    service._instrument_closed_note = closed_note
+    service._client = quote_client(quote)
+    result = await service.get_market_quote(InstrumentContractSpec(symbol='AAPL'))
+    assert result.data_mode == 'delayed' and result.quote_available
+
+
+@pytest.mark.asyncio
+async def test_quote_deadline_cancels_hung_broker_request(monkeypatch):
+    import asyncio
+    service = TradingService(Settings(env='test'))
+    monkeypatch.setattr(TradingService, 'quote_request_timeout_seconds', property(lambda self: 0.01))
+    cancelled = []
+    async def closed_note(_spec): return None
+    async def hung_quote(_spec):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+    service._instrument_closed_note = closed_note
+    service._client = quote_client(hung_quote)
+    result = await service.get_market_quote(InstrumentContractSpec(symbol='AAPL'))
+    assert result.data_mode == 'unavailable' and not result.quote_available and cancelled == [True]
 
 
 @pytest.mark.asyncio
