@@ -61,7 +61,7 @@ async def test_history_rejects_unbounded_timeout_before_connect(timeout):
     from unittest.mock import AsyncMock
     from app.core.errors import TradingValidationError
 
-    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=timeout))
+    client = IBGatewayClient(Settings(env='test').model_copy(update={'ib_request_timeout_seconds': timeout}))
     client.ensure_connected = AsyncMock()
     with pytest.raises(TradingValidationError, match='finite timeout'):
         await client.request_historical_bars(Contract(conId=1), symbol='ABC', timeframe='1 day', duration='1 D',

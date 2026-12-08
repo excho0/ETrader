@@ -91,7 +91,7 @@ async def test_discovery_rejects_unbounded_timeout_before_connecting(timeout):
     from unittest.mock import AsyncMock
     from app.core.errors import TradingValidationError
 
-    client = IBGatewayClient(Settings(env="test", ib_request_timeout_seconds=timeout))
+    client = IBGatewayClient(Settings(env="test").model_copy(update={"ib_request_timeout_seconds": timeout}))
     client.ensure_connected = AsyncMock()
     with pytest.raises(TradingValidationError, match="finite timeout"):
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
