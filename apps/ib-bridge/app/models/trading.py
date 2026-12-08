@@ -173,7 +173,12 @@ class DiscoveredContract(BaseModel):
     real_expiration_date: str = ""
     last_trade_time: str = ""
     market_name: str = ""
+    industry: str = ""
+    category: str = ""
+    subcategory: str = ""
     stock_type: str = ""
+    md_size_multiplier: int | None = None
+    agg_group: int | None = None
     price_magnifier: int | None = None
     suggested_size_increment: float | None = None
     economic_value_rule: str = ""

@@ -491,6 +491,11 @@ class TradingService:
                 underlying_symbol=item.underSymbol, underlying_sec_type=item.underSecType,
                 contract_month=item.contractMonth, real_expiration_date=item.realExpirationDate,
                 last_trade_time=item.lastTradeTime, market_name=item.marketName, stock_type=item.stockType,
+                industry=item.industry, category=item.category, subcategory=item.subcategory,
+                md_size_multiplier=(item.mdSizeMultiplier if type(item.mdSizeMultiplier) is int
+                                    and 0 < item.mdSizeMultiplier < 2147483647 else None),
+                agg_group=(item.aggGroup if type(item.aggGroup) is int
+                           and 0 <= item.aggGroup < 2147483647 else None),
                 price_magnifier=item.priceMagnifier if isinstance(item.priceMagnifier, int) and 0 < item.priceMagnifier < 2147483647 else None,
                 suggested_size_increment=(value if (value := self._normalize_optional_float(item.suggestedSizeIncrement)) is not None and value > 0 else None),
                 economic_value_rule=item.evRule,
