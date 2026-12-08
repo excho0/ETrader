@@ -496,7 +496,13 @@ async def test_percentage_sizing_converts_base_currency() -> None:
         return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="3300"),
                 SimpleNamespace(account="All", tag="ExchangeRate", currency="USD", value="3.3")]
 
+    async def accounts(): return ["DU123"]
+    async def observe(*, account): return await summary(), None
     service._client.account_summary = summary
+    service._client.observe_account_summary = observe
+    service._client.managed_accounts = accounts
+    service._client._session_generation = 1
+    service._client.is_connected = lambda: True
     result = await service.get_cash_sizing(CashSizingRequest(symbol="AAPL", currency="USD", reference_price=10,
         budget_type="net_liquidation_percent", budget_value=10))
     assert result.notional_budget == pytest.approx(100)
@@ -512,7 +518,13 @@ async def test_forex_pair_sizing_uses_pair_quote_currency() -> None:
         return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="3000"),
                 SimpleNamespace(account="All", tag="ExchangeRate", currency="JPY", value="0.02")]
 
+    async def accounts(): return ["DU123"]
+    async def observe(*, account): return await summary(), None
     service._client.account_summary = summary
+    service._client.observe_account_summary = observe
+    service._client.managed_accounts = accounts
+    service._client._session_generation = 1
+    service._client.is_connected = lambda: True
     result = await service.get_cash_sizing(CashSizingRequest(instrument_type="forex", symbol="GBPJPY",
         currency="USD", reference_price=200, budget_type="net_liquidation_percent", budget_value=10))
     assert result.notional_budget == pytest.approx(15000)
