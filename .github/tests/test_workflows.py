@@ -20,6 +20,49 @@ def test_external_actions_are_pinned_to_full_commit_shas() -> None:
                     assert re.fullmatch(r'[^@]+@[0-9a-f]{40}', action), f'{path.name}: {action}'
 
 
+def test_pr_template_explains_default_and_stacked_targets() -> None:
+    template = (ROOT / '.github' / 'pull_request_template.md').read_text()
+    assert 'Target `dev` for a normal PR' in template
+    assert 'link the parent PR' in template
+
+
+def test_pr_triage_guides_non_default_base_once() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'pr-triage.yml').read_text())
+    job = workflow['jobs']['triage']
+    step = next(item for item in job['steps'] if item.get('name') == 'Explain non-default PR targets')
+    script = step['with']['script']
+    js = "const script = " + json.dumps(script) + r""";
+      const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+      const run = new AsyncFunction('github', 'context', 'core', 'require', script);
+      (async () => {
+        const comments = [];
+        const github = {
+          paginate: async () => comments,
+          rest: {
+            repos: {get: async () => ({data: {default_branch: 'dev'}})},
+            issues: {
+              listComments: async () => ({data: comments}),
+              createComment: async value => comments.push({body: value.body})
+            }
+          }
+        };
+        const context = {repo: {owner: 'owner', repo: 'repo'}, issue: {number: 8},
+          payload: {pull_request: {base: {ref: 'codex/parent'}}}};
+        const core = {info: () => {}};
+        await run(github, context, core, require);
+        if (comments.length !== 1 || !comments[0].body.includes('codex/parent') ||
+            !comments[0].body.includes('dev') || !comments[0].body.includes('parent PR'))
+          throw Error('missing stacked PR guidance');
+        await run(github, context, core, require);
+        if (comments.length !== 1) throw Error('duplicate guidance comment');
+        context.payload.pull_request.base.ref = 'dev';
+        await run(github, context, core, require);
+        if (comments.length !== 1) throw Error('default-branch PR received warning');
+      })().catch(e => { console.error(e); process.exit(1); });
+    """;
+    subprocess.run(['node', '-e', js], check=True, capture_output=True, text=True)
+
+
 def run_script(workflow: str, harness: str) -> None:
     path = ROOT / ".github" / "workflows" / f"{workflow}.yml"
     data = yaml.safe_load(path.read_text())
@@ -118,5 +161,53 @@ def test_issue_triage_is_idempotent_and_selects_milestone() -> None:
         if (!labels.includes('area:risk') || !labels.includes('area:security') || !labels.includes('area:contracts'))
           throw Error('Hebrew triage failed');
         if (!comments[0]?.body.includes('רשימת בדיקה ראשונית')) throw Error('Hebrew checklist missing');
+      })().catch(e => { console.error(e); process.exit(1); });
+    """)
+
+
+def test_triage_distinguishes_security_types_and_prioritizes_issue_title() -> None:
+    run_script("issue-triage", r"""
+      const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+      const run = new AsyncFunction('github', 'context', 'core', script);
+      (async () => {
+        let labels = [], assigned = null;
+        const listMilestones = () => {}, listComments = () => {};
+        const github = {paginate: async f => f === listMilestones ? [
+          {number: 1, title: '01 - Secure foundation'}, {number: 2, title: '02 - Verified execution risk'},
+          {number: 3, title: '03 - Broker contract coverage'}, {number: 4, title: '04 - Live readiness'}] : [],
+          rest: {issues: {listMilestones, listComments, addLabels: async x => labels = x.labels,
+            update: async x => assigned = x.milestone, checkUserCanBeAssigned: async () => {},
+            addAssignees: async () => {}, createComment: async () => {}}}};
+        const issue = {number: 1, title: '', body: '', assignees: [], milestone: null, user: {login:'owner'}};
+        const context = {repo:{owner:'owner',repo:'repo'},payload:{issue}};
+        const core = {info:()=>{}};
+        issue.title = 'Represent other contract types in portfolio risk';
+        issue.body = 'Preserve the broker security type and order identifiers.';
+        await run(github, context, core);
+        if (labels.includes('area:security') || assigned !== 2) throw Error('risk issue misclassified');
+        issue.title = 'Correlate broker historical-data errors with request IDs'; issue.body = '';
+        await run(github, context, core);
+        if (!labels.includes('area:contracts') || assigned !== 3) throw Error('history issue misclassified');
+        issue.title = 'Add broker stock symbol and name search'; issue.body = 'Return derivative security types.';
+        await run(github, context, core);
+        if (labels.includes('area:security') || assigned !== 3) throw Error('search issue misclassified');
+        issue.title = 'Protect authentication tokens'; issue.body = 'Affected security types include stocks.';
+        await run(github, context, core);
+        if (!labels.includes('area:security') || assigned !== 1) throw Error('security issue misclassified');
+        issue.title = 'Reject future-dated execution observations'; issue.body = 'A future timestamp affects daily risk.';
+        await run(github, context, core);
+        if (labels.includes('area:contracts') || assigned !== 2) throw Error('future timestamp misclassified');
+        issue.title = 'תיקון סיכון לחישוב עתידי'; issue.body = '';
+        await run(github, context, core);
+        if (labels.includes('area:contracts') || assigned !== 2) throw Error('Hebrew future misclassified');
+        issue.title = 'Support futures'; issue.body = '';
+        await run(github, context, core);
+        if (!labels.includes('area:contracts') || assigned !== 3) throw Error('futures not classified');
+        issue.title = 'תמיכה בחוזים עתידיים'; issue.body = '';
+        await run(github, context, core);
+        if (!labels.includes('area:contracts') || assigned !== 3) throw Error('Hebrew futures not classified');
+        issue.milestone = {number: 4}; assigned = null;
+        await run(github, context, core);
+        if (assigned !== null) throw Error('existing milestone was overwritten');
       })().catch(e => { console.error(e); process.exit(1); });
     """)

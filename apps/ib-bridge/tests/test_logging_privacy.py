@@ -1,0 +1,111 @@
+import logging
+
+from app.core.logging import configure_logging
+
+
+def test_broker_account_info_logs_are_disabled_even_at_debug_level(tmp_path):
+    configure_logging("DEBUG", log_path=str(tmp_path / "bridge.log"))
+    assert not logging.getLogger("ib_async.wrapper").isEnabledFor(logging.INFO)
+    assert logging.getLogger("ib_async.wrapper").isEnabledFor(logging.WARNING)
+
+
+def test_broker_errors_access_paths_and_tracebacks_do_not_leak(tmp_path, capsys):
+    log_path = tmp_path / "privacy.log"
+    configure_logging("DEBUG", log_path=str(log_path))
+    account = "DU987654321"
+    token = "secret_bearer_abcdefghijklmnopqrstuvwxyz"
+    logging.getLogger("ib_async.wrapper").error("Error 321, reqId 17: account=%s token=%s", account, token)
+    logging.getLogger("uvicorn.app.ib").warning("Broker error data=%s", token)
+    logging.getLogger("uvicorn.app.trading").info("Quote requested for account %s", account)
+    logging.getLogger("uvicorn.app.audit").info("order_submitted symbol=%s quantity=%s", account, 123)
+    logging.getLogger("httpx").warning("request failed token=%s", token)
+    try:
+        raise RuntimeError(f"broker account {account} authorization {token}")
+    except RuntimeError:
+        logging.getLogger("uvicorn.error").exception("Request failed for %s", account)
+    logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d',
+        "192.0.2.25:1234", "GET", f"/account/{account}?token={token}", "1.1", 200)
+    for handler in logging.getLogger("uvicorn").handlers:
+        handler.flush()
+    file_text = log_path.read_text()
+    assert "IBKR error code 321" in file_text and "HTTP GET status=200" in file_text
+    text = file_text + capsys.readouterr().err
+    assert account not in text and token not in text and "192.0.2.25" not in text
+    assert "IBKR error code 321" in text
+    assert "order_submitted; details withheld" in text
+    assert "HTTP GET status=200" in text
+
+
+def test_privacy_filters_fail_closed_on_malformed_records():
+    from app.core.logging import AccessPrivacyFilter, BrokerPrivacyFilter
+
+    record = logging.LogRecord("ib_async.wrapper", logging.ERROR, "", 0, "bad %s %s", ("secret",), None)
+    assert BrokerPrivacyFilter().filter(record)
+    assert "secret" not in record.getMessage()
+    access = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "secret path", (), None)
+    assert AccessPrivacyFilter().filter(access)
+    assert "secret" not in access.getMessage()
+
+
+def test_database_sql_parameters_and_errors_are_not_logged_even_in_debug(tmp_path, capsys):
+    from peewee import SqliteDatabase
+
+    path = tmp_path / 'database-privacy.log'
+    configure_logging('DEBUG', log_path=str(path))
+    db_logger = logging.getLogger('peewee')
+    account = 'DU_FAKE_ACCOUNT_12345'
+    token = 'FAKE_TEST_SECRET_987654321'
+    assert not db_logger.isEnabledFor(logging.DEBUG)
+    db = SqliteDatabase(':memory:')
+    try:
+        db.execute_sql('SELECT ?', (account,))
+        # Even if another component turns SQL debug logging back on, managed
+        # handlers still redact the record instead of exposing its parameters.
+        db_logger.setLevel(logging.DEBUG)
+        db.execute_sql('SELECT ?', (token,))
+        db_logger.warning('SQL warning for account %s', account)
+        try:
+            raise ValueError(f'{account} {token}')
+        except ValueError:
+            db_logger.exception('SQL failed for account %s', account)
+        for handler in db_logger.handlers:
+            handler.flush()
+        output = path.read_text() + capsys.readouterr().err
+        assert account not in output and token not in output
+        assert 'SELECT ?' not in output and 'Traceback' not in output
+        assert output.count('Database diagnostic details withheld') >= 2
+    finally:
+        db.close()
+        db_logger.setLevel(logging.WARNING)
+
+
+def test_forged_sanitized_markers_cannot_bypass_filters():
+    from app.core.logging import AccessPrivacyFilter, BrokerPrivacyFilter
+
+    record = logging.LogRecord('ib_async.wrapper', logging.ERROR, '', 0, 'secret %s', ('CANARY',), None)
+    record._etrader_privacy_sanitized = True
+    assert BrokerPrivacyFilter().filter(record)
+    assert 'CANARY' not in record.getMessage()
+    access = logging.LogRecord('uvicorn.access', logging.INFO, '', 0, 'secret path CANARY', (), None)
+    access._etrader_access_sanitized = True
+    assert AccessPrivacyFilter().filter(access)
+    assert 'CANARY' not in access.getMessage()
+
+
+def test_malformed_access_method_is_safely_redacted():
+    from app.core.logging import AccessPrivacyFilter
+    record = logging.LogRecord('uvicorn.access', logging.INFO, '', 0, 'ignored', ('client', [], 'CANARY', '1.1', 200), None)
+    assert AccessPrivacyFilter().filter(record)
+    assert 'CANARY' not in record.getMessage()
+    assert 'UNKNOWN' in record.getMessage()
+
+
+def test_framework_warnings_are_redacted(tmp_path):
+    path = tmp_path / 'framework.log'
+    configure_logging('DEBUG', log_path=str(path))
+    logger = logging.getLogger('uvicorn.error')
+    logger.warning('Broker warning PRIVATE_CANARY_987')
+    for handler in logger.handlers:
+        handler.flush()
+    assert 'PRIVATE_CANARY_987' not in path.read_text()
+    assert 'Sensitive diagnostic details withheld' in path.read_text()
