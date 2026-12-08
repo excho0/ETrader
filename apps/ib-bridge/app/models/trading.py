@@ -437,6 +437,8 @@ class AccountPnLResponse(BaseModel):
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
     source: str = "ib_pnl_subscription"
+    observed_at: str | None = None
+    notice: str = "A recent callback is not proof of complete or continuously current account data."
 
 
 class SymbolPnLResponse(InstrumentTypeAwareModel):
@@ -454,6 +456,8 @@ class SymbolPnLResponse(InstrumentTypeAwareModel):
     position: float | None = None
     value: float | None = None
     source: str = "ib_pnl_single_subscription"
+    observed_at: str | None = None
+    notice: str = "A recent callback is not proof of complete or continuously current position data."
 
 
 class PnLSubscriptionItem(BaseModel):
