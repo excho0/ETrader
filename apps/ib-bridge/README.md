@@ -181,6 +181,8 @@ IBKR may omit fields or require entitlements; discovery does not validate order
 eligibility, pricing, contract risk or execution. See the [IBKR contract details
 reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
 
+`POST /api/v1/trading/contracts/pnl` and MCP `trading_contract_pnl` observe a new position P&L callback for a uniquely resolved, non-combination contract and managed account. A temporary subscription is closed after the observation; existing subscriptions are left intact. If no callback arrives, values remain unavailable. Receipt time is local and does not establish broker-value freshness or P&L currency.
+
 `GET /api/v1/trading/contracts/open-orders` and MCP `trading_generic_open_orders` expose account-scoped open orders visible to the current broker session, retaining product identity and combo legs. Other sessions may have additional orders; missing order-account identity is rejected. This is a read-only observation, not proof of complete reconciliation.
 
 `GET /api/v1/trading/contracts/portfolio` and MCP `trading_generic_portfolio`

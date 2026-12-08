@@ -340,6 +340,33 @@ class GenericOpenOrdersResponse(BaseModel):
     notice: str = "Only open orders visible to this broker session are reported; other sessions may have additional orders."
 
 
+class GenericContractPnLRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    con_id: int = Field(strict=True, gt=0, lt=2147483647)
+    exchange: str = Field(min_length=1, max_length=64)
+    account: str | None = Field(default=None, min_length=1, max_length=128)
+    model_code: str = Field(default='', max_length=128)
+
+
+class GenericContractPnLResponse(BaseModel):
+    account: str
+    model_code: str
+    con_id: int
+    sec_type: str
+    symbol: str
+    exchange: str
+    contract_currency: str
+    position: float | None = None
+    value: float | None = None
+    value_currency: str | None = None
+    daily_pnl: float | None = None
+    unrealized_pnl: float | None = None
+    realized_pnl: float | None = None
+    observed_at: str | None = None
+    notice: str = ("Local receipt time is not broker data time; values, currencies, completeness and "
+                   "freshness are not independently verified. P&L is not product risk or trading approval.")
+
+
 class SupportedInstrumentTypesResponse(BaseModel):
     supported_instrument_types: list[InstrumentType]
     default_instrument_type: InstrumentType

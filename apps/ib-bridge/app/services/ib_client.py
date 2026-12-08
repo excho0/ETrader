@@ -45,6 +45,8 @@ class IBGatewayClient:
         self._ib = IB()
         self._lock = asyncio.Lock()
         self._market_data_lock = asyncio.Lock()
+        self._generic_pnl_lock = asyncio.Lock()
+        self._generic_pnl_poisoned_generation: int | None = None
         self._depth_venues_lock = asyncio.Lock()
         self._depth_venues_poisoned_generation: int | None = None
         self._logger = logging.getLogger("uvicorn.app.ib")
@@ -293,6 +295,65 @@ class IBGatewayClient:
         pnl = existing[0] if existing else self._ib.reqPnL(account, model_code)
         await asyncio.sleep(0.25)
         return pnl
+
+    async def observe_generic_pnl_single(self, *, account: str, model_code: str, con_id: int):
+        """Wait for a new callback and retire only a subscription created here."""
+        async with self._generic_pnl_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            if self._generic_pnl_poisoned_generation == generation:
+                raise TradingValidationError("P&L observation requires reconnect")
+            key = (account, model_code, con_id)
+            existing = [p for p in self._ib.pnlSingle(account, conId=con_id)
+                        if p.account == account and p.modelCode == model_code and p.conId == con_id]
+            if len(existing) > 1:
+                raise TradingValidationError("Ambiguous P&L subscription")
+            changed = asyncio.Event()
+            target = None
+            observed = None
+            received = None
+            created = False
+            def on_update(value):
+                nonlocal observed, received
+                if value is target:
+                    observed = copy.copy(value)
+                    received = datetime.now(UTC)
+                    changed.set()
+            self._ib.pnlSingleEvent.connect(on_update)
+            try:
+                if existing:
+                    target = existing[0]
+                else:
+                    if len(self._ib.pnl()) + len(self._ib.pnlSingle()) >= 50:
+                        raise TradingValidationError("P&L subscription limit reached")
+                    created = True
+                    request_failed = False
+                    try:
+                        target = self._ib.reqPnLSingle(account, model_code, con_id)
+                    except Exception:
+                        request_failed = True
+                    if request_failed:
+                        raise TradingValidationError("P&L subscription request failed")
+                try:
+                    await asyncio.wait_for(changed.wait(), timeout=self._settings.ib_market_data_timeout_seconds)
+                except TimeoutError:
+                    pass
+                if not self.is_connected() or self._session_generation != generation:
+                    raise TradingValidationError("Broker session changed during P&L observation")
+                return observed, received
+            finally:
+                self._ib.pnlSingleEvent.disconnect(on_update)
+                if created and self.is_connected() and self._session_generation == generation:
+                    try:
+                        req_id = self._ib.wrapper.pnlSingleKey2ReqId.get(key)
+                        if req_id is not None:
+                            if target is not None and self._ib.wrapper.reqId2PnlSingle.get(req_id) is not target:
+                                raise RuntimeError("Subscription identity changed")
+                            self._ib.cancelPnLSingle(account, model_code, con_id)
+                    except Exception:
+                        self._generic_pnl_poisoned_generation = generation
+                    if self._generic_pnl_poisoned_generation == generation:
+                        raise TradingValidationError("P&L subscription cleanup failed; reconnect before retrying")
 
     async def symbol_pnl_single(self, *, account: str, model_code: str, con_id: int) -> PnLSingle:
         await self.ensure_connected()
