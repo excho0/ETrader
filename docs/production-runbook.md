@@ -78,10 +78,17 @@ sudo docker compose --project-directory . \
 ```
 
 Use `--profile gw` instead of `--profile tws` and replace `ib-tws` with
-`ib-gateway` when the selected backend is Gateway. After client-token migration,
-file and image checks, fresh backups, and the scheduled maintenance window,
-recreate the bridge and broker service together so the loopback mappings take
-effect:
+`ib-gateway` when the selected backend is Gateway. Before recreating either
+service, run the candidate data-volume access check in step 3 of the
+[Paper hardening migration](paper-security-migration.md). Resolve
+`candidate_data_dir_access_unsafe` against the exact data directory resolved by
+the production Compose model; do not use the post-recreate check below as the
+first test of UID/GID access. A failed mount check can leave the bridge in a
+restart loop before it can serve requests.
+
+Only after client-token migration, file and image checks, verified backups,
+preflight review and the scheduled maintenance window should you recreate the
+bridge and broker service together so the loopback mappings take effect:
 
 ```sh
 compose=(sudo docker compose --project-directory . \
@@ -93,9 +100,9 @@ compose=(sudo docker compose --project-directory . \
 "${compose[@]}" up -d --no-build --force-recreate ib-tws ib-bridge
 ```
 
-Immediately run the deployment preflight against the recreated containers using
-the source revision paired with the image digest in the protected interpolation
-file. The preflight compares the running image label to that revision; deploy the
+After recreation, run the deployment preflight again against the recreated
+containers using the source revision paired with the image digest in the
+protected interpolation file. The preflight compares the running image label to that revision; deploy the
 digest as well, because the label is self-reported metadata.
 
 ```sh
