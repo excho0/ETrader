@@ -36,8 +36,8 @@ def encrypt_backup(source: str, destination: str, recipient: str, *, gpg_home: s
             raise EncryptionError('Source must be a regular, singly linked file')
         if os.path.lexists(destination_path):
             raise EncryptionError('Destination already exists')
-        if Path(str(source_path) + '-wal').exists():
-            raise EncryptionError('Source has a WAL sidecar; use a completed standalone backup')
+        if any(os.path.lexists(str(source_path) + suffix) for suffix in ('-wal', '-shm', '-journal')):
+            raise EncryptionError('Source has SQLite sidecars; use a completed standalone backup')
         with sqlite3.connect(source_path.as_uri() + '?mode=ro', uri=True) as db:
             if db.execute('PRAGMA journal_mode').fetchone() != ('delete',):
                 raise EncryptionError('Source must be a standalone backup in DELETE journal mode')
@@ -51,7 +51,7 @@ def encrypt_backup(source: str, destination: str, recipient: str, *, gpg_home: s
         parent = destination_path.parent.resolve(strict=True)
         target = parent / destination_path.name
         fd, temp_name = tempfile.mkstemp(prefix='.etrader-encrypted-', suffix='.gpg', dir=parent)
-        args = ['gpg', '--batch', '--no-tty', '--no-auto-key-retrieve', '--trust-model', 'always',
+        args = ['gpg', '--no-options', '--batch', '--no-tty', '--no-auto-key-retrieve', '--trust-model', 'always',
                 '--encrypt', '--recipient', recipient.upper()]
         env = os.environ.copy()
         if gpg_home is not None:

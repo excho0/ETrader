@@ -55,3 +55,9 @@ def test_rejects_untrusted_inputs_and_bad_fingerprint(backup, tmp_path):
     with pytest.raises(EncryptionError, match='quarantined|safely|standalone'):
         encrypt_backup(str(unquarantined), str(tmp_path / 'out.gpg'), 'A' * 40)
     assert not (tmp_path / 'out.gpg').exists()
+
+    sidecar = backup.with_name(backup.name + '-wal')
+    sidecar.write_bytes(b'pending WAL')
+    with pytest.raises(EncryptionError, match='sidecars'):
+        encrypt_backup(str(backup), str(tmp_path / 'sidecar.gpg'), 'A' * 40)
+    assert not (tmp_path / 'sidecar.gpg').exists()
