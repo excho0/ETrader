@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Callable
 
 # Preserve direct-script invocation as well as ``python -m scripts...``.
 if __package__ in (None, ""):
@@ -78,6 +78,30 @@ def _is_loopback(address: str) -> bool:
         return False
 
 
+def _logging(container: dict[str, Any], name: str,
+             add: Callable[[str, str, str], None]) -> None:
+    """Require the bounded local log policy used by the production overlay."""
+    host_config = container.get("HostConfig")
+    log_config = host_config.get("LogConfig") if isinstance(host_config, dict) else None
+    if not isinstance(log_config, dict):
+        add("blocker", f"{name}_logging_unknown",
+            f"{name}: Docker logging configuration is unavailable.")
+        return
+    if log_config.get("Type") != "local":
+        add("blocker", f"{name}_logging_driver_unsafe",
+            f"{name}: Docker local logging driver is required.")
+        return
+    options = log_config.get("Config")
+    if not isinstance(options, dict):
+        add("blocker", f"{name}_logging_bounds_unknown",
+            f"{name}: bounded log rotation settings are unavailable.")
+        return
+    expected = {"max-size": "10m", "max-file": "5", "compress": "true"}
+    if any(options.get(key) != value for key, value in expected.items()):
+        add("blocker", f"{name}_logging_bounds_unsafe",
+            f"{name}: bounded local log rotation must match the production policy.")
+
+
 def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
            expected_revision: str | None = None) -> dict[str, Any]:
     findings: list[dict[str, str]] = []
@@ -107,8 +131,10 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
                 add("blocker", f"{name}_port_exposed", f"{name}: {container_port} is published beyond loopback.")
 
     ports(bridge, "bridge")
+    _logging(bridge, "bridge", add)
     if broker is not None:
         ports(broker, "broker")
+        _logging(broker, "broker", add)
     else:
         add("blocker", "broker_not_inspected", "Broker container not inspected; verify broker desktop and API access separately.")
 
@@ -154,7 +180,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
         add("blocker", "target_not_explicit", "IB_TARGET_MODE must explicitly select paper or live.")
     return {"blocker_count": sum(item["severity"] == "blocker" for item in findings),
             "findings": findings,
-            "notice": "Configuration inspection only; the image revision label is self-reported metadata, not cryptographic provenance. This does not verify firewall rules, access from container networks, token strength, broker identity, broker-side read-only enforcement, order safety, artifact signatures, or production readiness."}
+            "notice": "Configuration inspection only; the image revision label is self-reported metadata, not cryptographic provenance. This does not verify firewall rules, access from container networks, token strength, broker identity, broker-side read-only enforcement, host journal retention/access, order safety, artifact signatures, or production readiness."}
 
 
 def _inspect(name: str) -> dict[str, Any]:
