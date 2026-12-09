@@ -28,6 +28,8 @@ _MAX_SYMBOL_SAMPLE_FRAME_FIELDS = 65_536
 _MAX_SYMBOL_SAMPLE_FRAME_CHARS = 4_194_304
 _MAX_DEPTH_VENUES = 4_096
 _MAX_DEPTH_VENUE_FRAME_CHARS = 1_048_576
+_MAX_NEWS_PROVIDER_ROWS = 512
+_MAX_NEWS_PROVIDER_FRAME_CHARS = 262_144
 
 
 class _MarketDepthVenueDecoderGuard:
@@ -74,6 +76,47 @@ class _MarketDepthVenueDecoderGuard:
 
     def intact(self) -> bool:
         return self.decoder.handlers.get(80) == self.decode
+
+
+class _NewsProvidersDecoderGuard:
+    """Bound the request-ID-less news-provider catalog before SDK allocation."""
+
+    def __init__(self, decoder) -> None:
+        self.decoder = decoder
+        self.original = decoder.handlers.get(85)
+        if not callable(self.original):
+            raise TradingConnectionError("News-provider decoder is unavailable")
+        self.failed = False
+        self.in_request = False
+        self.poisoned = False
+
+    def decode(self, fields):
+        if self.poisoned:
+            return None
+        if not self.in_request:
+            return self.original(fields)
+        try:
+            if (not isinstance(fields, (list, tuple)) or len(fields) < 2
+                    or len(fields) > 2 + _MAX_NEWS_PROVIDER_ROWS * 2
+                    or any(type(value) is not str for value in fields)):
+                raise ValueError
+            if sum(map(len, fields)) > _MAX_NEWS_PROVIDER_FRAME_CHARS or int(fields[0]) != 85:
+                raise ValueError
+            count = int(fields[1])
+            if not 0 <= count <= _MAX_NEWS_PROVIDER_ROWS or len(fields) != 2 + count * 2:
+                raise ValueError
+            for index in range(2, len(fields), 2):
+                if len(fields[index]) > 128 or len(fields[index + 1]) > 512:
+                    raise ValueError
+            return self.original(fields)
+        except Exception:
+            # Prevent Decoder.interpret from logging a raw malformed frame or
+            # completing the shared catalog future with partial provider rows.
+            self.failed = True
+            return None
+
+    def intact(self) -> bool:
+        return self.decoder.handlers.get(85) == self.decode
 
 
 def _contract_details_frame_is_bounded(fields: object) -> bool:
@@ -173,6 +216,11 @@ class IBGatewayClient:
         self._risk_market_data_decoder_guard = None
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
+        self._news_providers_lock = asyncio.Lock()
+        self._news_providers_poisoned_generation: int | None = None
+        self._news_providers_broker = None
+        self._news_providers_decoder = None
+        self._news_providers_decoder_guard: _NewsProvidersDecoderGuard | None = None
         self._depth_venues_lock = asyncio.Lock()
         self._depth_venues_poisoned_generation: int | None = None
         self._depth_venues_decoder = None
@@ -906,8 +954,79 @@ class IBGatewayClient:
             return True
 
     async def news_providers(self) -> list[object]:
-        await self.ensure_connected()
-        return list(await self._ib.reqNewsProvidersAsync())
+        timeout = self._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not math.isfinite(timeout) or not 0 < timeout <= 300):
+            raise TradingValidationError("News-provider request requires a finite timeout")
+        try:
+            await asyncio.wait_for(self.ensure_connected(), timeout=timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            raise TradingConnectionError("News-provider connection failed or timed out") from None
+        try:
+            await asyncio.wait_for(self._news_providers_lock.acquire(), timeout=timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            raise TradingConnectionError("News-provider request queue timed out") from None
+        try:
+            generation = self._session_generation
+            broker = self._ib
+            if (not isinstance(generation, int) or isinstance(generation, bool) or generation <= 0
+                    or not self.is_connected()):
+                raise TradingConnectionError("News-provider request requires a connected broker session")
+            if self._news_providers_broker is None:
+                self._news_providers_broker = broker
+            elif self._news_providers_broker is not broker:
+                raise TradingConnectionError("News-provider client changed; create a new client")
+            if self._news_providers_poisoned_generation == generation:
+                raise TradingConnectionError("News-provider request unavailable until reconnect")
+            decoder = broker.client.decoder
+            if self._news_providers_decoder is not decoder:
+                previous = self._news_providers_decoder_guard
+                if previous is not None and previous.intact():
+                    previous.decoder.handlers[85] = previous.original
+                guard = _NewsProvidersDecoderGuard(decoder)
+                decoder.handlers[85] = guard.decode
+                self._news_providers_decoder = decoder
+                self._news_providers_decoder_guard = guard
+            guard = self._news_providers_decoder_guard
+            if guard is None or not guard.intact():
+                self._news_providers_poisoned_generation = generation
+                raise TradingConnectionError("News-provider decoder changed; reconnect before retrying")
+            if guard.poisoned and self._news_providers_poisoned_generation != generation:
+                guard.poisoned = False
+            key = "newsProviders"
+            if key in broker.wrapper._futures or key in broker.wrapper._results:
+                raise TradingConnectionError("News-provider request already in progress")
+            guard.failed = False
+            guard.in_request = True
+            request = None
+            future = None
+            try:
+                request = broker.reqNewsProvidersAsync()
+                future = broker.wrapper._futures.get(key)
+                rows = await asyncio.wait_for(request, timeout=timeout)
+                if rows is None or guard.failed or not guard.intact():
+                    raise TradingConnectionError("Broker returned malformed news-provider data")
+                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                    raise TradingConnectionError("Broker session changed during news-provider request")
+                return list(rows)
+            except asyncio.CancelledError:
+                self._news_providers_poisoned_generation = generation
+                guard.poisoned = True
+                raise
+            except Exception:
+                self._news_providers_poisoned_generation = generation
+                guard.poisoned = True
+                raise TradingConnectionError("News-provider request failed; reconnect before retrying") from None
+            finally:
+                guard.in_request = False
+                if future is not None and broker.wrapper._futures.get(key) is future:
+                    broker.wrapper._endReq(key, success=False)
+        finally:
+            self._news_providers_lock.release()
 
     async def historical_news(
         self,
