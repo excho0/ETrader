@@ -6,7 +6,7 @@ ETrader is a self-hosted Interactive Brokers bridge with REST and MCP interfaces
 
 > **Production and LIVE trading are not ready.** The running bridge is restarting and its effective settings are not production-safe. Keep real orders disabled.
 
-The current `dev` revision is [`fd50137`](https://github.com/excho0/ETrader/commit/fd50137e7109ba68bbff33b21afc62fcd512a9f3). The protected production Compose model resolves successfully to the Paper-only, read-only candidate image [`ghcr.io/excho0/etrader/ib-bridge@sha256:bc3476a9ad52d3e8d5511071d7fa8fa8c9aa999672d5d93b98b828475c841ee7`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), revision `6471136c1fa9814d80137e371ca38af4d40ab576`. It has **not** replaced the running container.
+The latest application-code revision is [`fd50137`](https://github.com/excho0/ETrader/commit/fd50137e7109ba68bbff33b21afc62fcd512a9f3); the current `dev` tip also includes this documentation-only roadmap refresh. The protected production Compose model resolves successfully to the Paper-only, read-only candidate image [`ghcr.io/excho0/etrader/ib-bridge@sha256:bc3476a9ad52d3e8d5511071d7fa8fa8c9aa999672d5d93b98b828475c841ee7`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), revision `6471136c1fa9814d80137e371ca38af4d40ab576`. It has **not** replaced the running container.
 
 The latest exact runtime preflight found **16 blockers**, including the restarting bridge, unbounded journald logging, unsafe or missing auth and risk settings, an unknown running image revision, and the non-production environment. The detailed, sanitized findings are tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
 
