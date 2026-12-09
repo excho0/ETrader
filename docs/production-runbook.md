@@ -77,10 +77,26 @@ digest as well, because the label is self-reported metadata.
 
 ```sh
 approved_revision="$(sed -n 's/^APPROVED_BRIDGE_REVISION=//p' /etc/etrader/production.env)"
+candidate_image="$(sed -n 's/^IB_BRIDGE_IMAGE=//p' /etc/etrader/production.env)"
+candidate_data_dir="$(docker compose --project-directory . \
+  --env-file /etc/etrader/production.env \
+  -f docker-compose.yml -f docker-compose.production.yml \
+  --profile mcp --profile tws config --format json | \
+  jq -er '.services["ib-bridge"].volumes[] | select(.target == "/data/ib-bridge").source')"
 uv run python scripts/deployment_preflight.py \
   --expected-revision "$approved_revision" \
+  --candidate-image "$candidate_image" \
+  --candidate-data-dir "$candidate_data_dir" \
   --bridge etrader-ib-bridge --broker etrader-ib-tws
 ```
+
+The preflight also starts a disposable, network-isolated container with the
+candidate image's configured UID/GID and checks read/write access to the
+resolved data mount, including existing files and subdirectories. The bounded
+walk rejects symlinks and non-regular entries. Its root filesystem is read-only;
+the probe performs no writes to the host directory. Provision a service-owned
+mount for the candidate UID/GID before rollout if this check fails. It does not
+change ownership or permissions.
 
 The example candidate itself currently fails the live-runtime preflight and is
 not ready to deploy. A conservative Paper deployment also does not resolve

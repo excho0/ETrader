@@ -255,20 +255,31 @@ covered by this local limit.
 ## Authentication
 
 Before a production rollout, inspect the running Docker settings without printing
-tokens or account data:
+tokens or account data. The candidate image must already be pulled by its
+digest, and the host path must be the one Compose will mount at
+`/data/ib-bridge`:
 
 ```sh
-uv run python scripts/deployment_preflight.py --expected-revision "$APPROVED_BRIDGE_REVISION" --bridge etrader-ib-bridge --broker etrader-ib-tws
+candidate_data_dir="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/ib-bridge"}}{{.Source}}{{end}}{{end}}' etrader-ib-bridge)"
+uv run python scripts/deployment_preflight.py \
+  --expected-revision "$APPROVED_BRIDGE_REVISION" \
+  --candidate-image "$IB_BRIDGE_IMAGE" \
+  --candidate-data-dir "$candidate_data_dir" \
+  --bridge etrader-ib-bridge --broker etrader-ib-tws
 ```
 
 Use the full source commit SHA approved for deployment as
 `APPROVED_BRIDGE_REVISION`. The bridge image must carry the matching
 `org.opencontainers.image.revision` label; missing or mismatched provenance is a
 blocker. The label detects accidental drift but is self-reported metadata, not a
-cryptographic attestation; deploy the exact CI-published digest as well. Use the
-gateway container name if applicable. An external broker cannot be
-inspected by this command and must be verified separately. Missing explicit
-security settings are reported as blockers, because image defaults can differ.
+cryptographic attestation; deploy the exact CI-published digest as well. The
+preflight also checks that the digest-pinned candidate is non-root and can
+read/write the configured data directory using an isolated, no-network probe
+that makes no host-file changes. Resolve `candidate_data_dir_access_unsafe`
+before recreating the service. Use the gateway container name if applicable.
+An external broker cannot be inspected by this command and must be verified
+separately. Missing explicit security settings are reported as blockers,
+because image defaults can differ.
 This conservative check requires explicit `IB_READ_ONLY=true` and
 `ALLOW_PAPER_ORDERS=false`; enabling Paper submissions or omitting either setting
 is a blocker. `IB_READ_ONLY` is a bridge setting, not verification that TWS or
