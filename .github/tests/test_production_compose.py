@@ -1,0 +1,63 @@
+import json
+from pathlib import Path
+import subprocess
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolved_config(broker_profile: str) -> dict:
+    result = subprocess.run(
+        [
+            "docker", "compose", "--project-directory", str(ROOT),
+            "--env-file", str(ROOT / ".env.production.example"),
+            "-f", str(ROOT / "docker-compose.yml"),
+            "-f", str(ROOT / "docker-compose.production.yml"),
+            "--profile", "mcp", "--profile", broker_profile,
+            "config", "--format", "json",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    if result.returncode != 0:
+        raise AssertionError("Production Compose model did not validate")
+    return json.loads(result.stdout)
+
+
+def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
+    config = _resolved_config("tws")
+    bridge = config["services"]["ib-bridge"]
+    tws = config["services"]["ib-tws"]
+
+    assert "build" not in bridge
+    assert bridge["image"].startswith("ghcr.io/excho0/etrader/ib-bridge:")
+    assert [(port["host_ip"], port["published"]) for port in bridge["ports"]] == [
+        ("127.0.0.1", "8040")
+    ]
+    assert all(port["host_ip"] == "127.0.0.1" for port in tws["ports"])
+
+    environment = bridge["environment"]
+    assert {key: environment[key] for key in (
+        "ENV", "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
+        "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "ALLOW_LIVE_ORDERS",
+        "ENABLE_PAPER_MARGIN_PREVIEW", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
+    )} == {
+        "ENV": "prod", "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false",
+        "MCP_STDIO_AUTH_BYPASS": "false", "IB_TARGET_MODE": "paper", "IB_READ_ONLY": "true",
+        "ALLOW_PAPER_ORDERS": "false", "ALLOW_LIVE_ORDERS": "false",
+        "ENABLE_PAPER_MARGIN_PREVIEW": "false", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
+    }
+    assert environment["AUTH_AGENT_TOKEN"] and environment["AUTH_EXECUTE_TOKEN"]
+    assert environment["AUTH_AGENT_TOKEN"] != environment["AUTH_EXECUTE_TOKEN"]
+    assert environment["AUTH_AGENT_TOKEN"] != "change-me-agent-token"
+    assert environment["AUTH_EXECUTE_TOKEN"] != "change-me-execute-token"
+    assert bridge["pull_policy"] == "always"
+
+
+def test_gateway_production_ports_are_also_loopback_only():
+    config = _resolved_config("gw")
+    gateway = config["services"]["ib-gateway"]
+    assert all(port["host_ip"] == "127.0.0.1" for port in gateway["ports"])

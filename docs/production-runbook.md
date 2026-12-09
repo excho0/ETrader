@@ -13,6 +13,49 @@ verified. Configuration flags in isolation are not a live-readiness test.
 
 ## Secure the deployment
 
+Use [`docker-compose.production.yml`](../docker-compose.production.yml) as an
+explicit production overlay. It requires a CI-published, commit-specific bridge
+image and a protected bridge env file, removes the local build path, replaces
+host port bindings with loopback-only bindings, sets `ENV=prod`, forces auth on
+and both bypasses off, and keeps the broker read-only with Paper and LIVE order
+submission disabled. Supply its interpolation values from a separate owner-only
+file based on [`.env.production.example`](../.env.production.example); the
+example values are deliberately invalid and must never be deployed. The bridge
+env file should contain only non-token runtime settings; the Compose
+interpolation file supplies the two required bearer tokens.
+The overlay uses Compose's `!override` and `!reset` tags, which require Docker
+Compose v2.24.4 or newer ([Compose merge reference](https://docs.docker.com/reference/compose-file/merge/)).
+
+Validate the resolved model without changing running containers:
+
+```sh
+docker compose --project-directory . \
+  --env-file /etc/etrader/production.env \
+  -f docker-compose.yml -f docker-compose.production.yml \
+  --profile mcp --profile tws config --quiet
+```
+
+Use `--profile gw` instead of `--profile tws` and replace `ib-tws` with
+`ib-gateway` when the selected backend is Gateway. After client-token migration,
+file and image checks, fresh backups, and the scheduled maintenance window,
+recreate the bridge and broker service together so the loopback mappings take
+effect:
+
+```sh
+compose=(docker compose --project-directory . \
+  --env-file /etc/etrader/production.env \
+  -f docker-compose.yml -f docker-compose.production.yml \
+  --profile mcp --profile tws)
+"${compose[@]}" config --quiet
+"${compose[@]}" pull ib-bridge
+"${compose[@]}" up -d --no-build --force-recreate ib-tws ib-bridge
+```
+
+Immediately run the deployment preflight against the recreated containers using
+the approved source commit. This overlay prepares a conservative Paper
+deployment; it does not resolve account-value freshness or FX exposure, and it
+cannot authorize LIVE orders.
+
 - Bind the bridge, broker API and remote desktop ports to loopback or an explicitly
   trusted private network. Restrict host access and never expose the broker API or
   desktop directly to the public internet.
@@ -33,13 +76,10 @@ verified. Configuration flags in isolation are not a live-readiness test.
   validate backups and restore of the paper and live databases separately. SQLite
   backups must be consistent, including any WAL data; use SQLite's backup API or
   stop the writer before copying. Keep backups encrypted and access-controlled.
-- Compose can build a local development image by default. For a coordinated
-  deployment, set `IB_BRIDGE_IMAGE` to the approved CI-published digest and
-  `IB_BRIDGE_ENV_FILE` to the protected runtime file, then use
-  `docker compose --profile mcp pull ib-bridge` and
-  `docker compose --profile mcp up -d --no-build ib-bridge` from the approved
-  source checkout. This recreates only the bridge service; preflight and the
-  broker/client checks remain mandatory.
+- The production overlay removes the local build path and selects the
+  CI-published image. Apply it only with the coordinated command above; the
+  bridge and selected broker container must both be recreated for host port
+  bindings to take effect. Preflight and broker/client checks remain mandatory.
 
 All new Paper submissions are temporarily blocked until broker account-value freshness
 and account-wide FX exposure are independently verified. The local receipt time
