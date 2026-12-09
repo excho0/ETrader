@@ -1020,7 +1020,7 @@ class PortfolioRiskItem(BaseModel):
     symbol: str
     currency: str
     position: float
-    average_cost: float
+    average_cost: float | None = None
     estimated_mark_price: float | None = None
     broker_market_value: float | None = None
     estimated_notional: float | None = None
