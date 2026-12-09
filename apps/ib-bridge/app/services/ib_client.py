@@ -55,6 +55,7 @@ class IBGatewayClient:
         self._session_generation = 0
         self._risk_position_cache_guard = None
         self._risk_execution_cache_guard = None
+        self._risk_open_order_cache_guard = None
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
         self._depth_venues_lock = asyncio.Lock()
@@ -205,6 +206,9 @@ class IBGatewayClient:
                 if self._risk_execution_cache_guard is not None:
                     self._risk_execution_cache_guard.restore()
                     self._risk_execution_cache_guard = None
+                if self._risk_open_order_cache_guard is not None:
+                    self._risk_open_order_cache_guard.restore()
+                    self._risk_open_order_cache_guard = None
                 with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
                     await broker.connectAsync(
                         candidate["host"],
@@ -229,6 +233,10 @@ class IBGatewayClient:
                 )
                 from app.services.risk_execution_cache_guard import RiskExecutionCacheDecoderGuard
                 self._risk_execution_cache_guard = RiskExecutionCacheDecoderGuard(
+                    self, broker, next_generation
+                )
+                from app.services.risk_open_order_cache_guard import RiskOpenOrderCacheDecoderGuard
+                self._risk_open_order_cache_guard = RiskOpenOrderCacheDecoderGuard(
                     self, broker, next_generation
                 )
                 self._connected_host = candidate["host"]
@@ -439,6 +447,8 @@ class IBGatewayClient:
 
     async def open_trades(self) -> list[Trade]:
         await self.ensure_connected()
+        if self._risk_open_order_cache_guard is not None:
+            self._risk_open_order_cache_guard.require_healthy(self._session_generation)
         return list(self._ib.openTrades())
 
     async def risk_open_trades(self) -> list[Trade]:
@@ -457,6 +467,8 @@ class IBGatewayClient:
                 raise TradingValidationError("A connected broker session is required for order snapshot")
             if self._observation_poisoned_generation == generation:
                 raise TradingValidationError("Broker order snapshot is unavailable until reconnect")
+            if self._risk_open_order_cache_guard is not None:
+                self._risk_open_order_cache_guard.require_healthy(generation)
             decoder = broker.client.decoder
             handlers = decoder.handlers
             open_order_handler = handlers.get(5)  # openOrder
@@ -479,14 +491,18 @@ class IBGatewayClient:
                 before = list(broker.openTrades())
                 if self._ib is not broker or self._session_generation != generation or not self.is_connected():
                     raise SessionChanged()
-                handlers[5] = guarded_open_order
+                if self._risk_open_order_cache_guard is None:
+                    handlers[5] = guarded_open_order
                 try:
                     snapshot = await asyncio.wait_for(broker.reqAllOpenOrdersAsync(),
                                                       timeout=self._settings.ib_request_timeout_seconds)
                 finally:
-                    if handlers.get(5) is guarded_open_order:
+                    if (self._risk_open_order_cache_guard is None
+                            and handlers.get(5) is guarded_open_order):
                         handlers[5] = open_order_handler
-                if decoder_errors or handlers.get(5) is not open_order_handler:
+                if self._risk_open_order_cache_guard is not None:
+                    self._risk_open_order_cache_guard.require_healthy(generation)
+                elif decoder_errors or handlers.get(5) is not open_order_handler:
                     raise ValueError("Broker returned malformed open-order data")
                 if not isinstance(snapshot, (list, tuple)):
                     raise ValueError("Broker returned no snapshot")
@@ -517,6 +533,8 @@ class IBGatewayClient:
 
     async def open_orders(self) -> list[Order]:
         await self.ensure_connected()
+        if self._risk_open_order_cache_guard is not None:
+            self._risk_open_order_cache_guard.require_healthy(self._session_generation)
         return list(self._ib.openOrders())
 
     async def fills(self) -> list[Fill]:
