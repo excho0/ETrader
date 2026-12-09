@@ -2,13 +2,13 @@
 
 ETrader is a self-hosted Interactive Brokers bridge with REST and MCP interfaces. This roadmap separates source-code delivery from broker verification and deployment. A merged PR, passing CI, or published image does not establish that the running service is ready to trade.
 
-## Current readiness — 2026-12-09
+## Current readiness — 2026-12-10
 
 > **Production and LIVE trading are not ready.** The running bridge is restarting and its effective settings are not production-safe. Keep real orders disabled.
 
 The latest CI-published bridge image contains the runtime source from [`9136a6a`](https://github.com/excho0/ETrader/commit/9136a6a9e3691f76eee3e108d5519aafb38f9db0), including host-side preflight checks for restart loops and active data-mount access. Later `dev` changes affect only the roadmap, Compose defaults, and documentation. The candidate image is [`ghcr.io/excho0/etrader/ib-bridge@sha256:d36c8edce938d7db1cb4699200722b4948bc9156ff74eef5d6b3ac336ff39516`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), with OCI revision `9136a6a9e3691f76eee3e108d5519aafb38f9db0` and numeric UID/GID `10001:10001`. I pulled it locally and verified the digest, revision label, and user. It has **not** replaced the running container.
 
-The read-only preflight of the live containers against this candidate found **18 blockers**, including the bridge restart loop, inaccessible active data mount for UID/GID `10001:10001`, journald logging on the existing containers, unsafe or missing auth and risk settings, an unknown running image revision, and the non-production environment. The probe did not write to the data mount or contact the broker. Sanitized findings are tracked in [issue #12](https://github.com/excho0/ETrader/issues/12); the restart and mount checks were added in [#598](https://github.com/excho0/ETrader/pull/598).
+The read-only preflight of the live containers against this candidate was rerun on 2026-12-10 and found **18 blockers**. The bridge is still restarting; the active data mount is mode `0700` and owned by host UID/GID `1000:100`, so the candidate UID/GID `10001:10001` cannot access it. Other blockers include unbounded journald logging, unsafe or missing auth and risk settings, an unknown running image revision, and the non-production environment. The probe did not write to the data mount or contact the broker. Sanitized findings are tracked in [issue #12](https://github.com/excho0/ETrader/issues/12); the restart and mount checks were added in [#598](https://github.com/excho0/ETrader/pull/598).
 
 A fresh SQLite online-backup snapshot was staged locally and passed integrity and candidate-UID access checks. It is not an off-host backup. No cloud backup target is configured, and no maintenance window has been approved. Do not migrate or restart the broker service until a protected off-host backup, restore procedure, and maintenance window are in place.
 
@@ -47,7 +47,7 @@ Do not create a Paper trade solely to satisfy either review gate. The connected 
 
 ## Repository operations
 
-`dev` is the default and protected branch. GitHub's delete-branch-on-merge setting is enabled; merged PR branches are removed automatically. Repository workflows provide CI, security analysis, issue enrichment, and assignment. Check current branch and PR state on [GitHub](https://github.com/excho0/ETrader).
+`dev` is the default and protected branch. GitHub's repository-wide delete-branch-on-merge setting is disabled. A separate workflow removes eligible source branches only after merged PRs targeting `dev`, while preserving branches used by open PRs; the remaining narrow race is tracked in [issue #377](https://github.com/excho0/ETrader/issues/377). Repository workflows provide CI, security analysis, issue enrichment, and assignment. Check current branch and PR state on [GitHub](https://github.com/excho0/ETrader).
 
 ## Operating rule
 
