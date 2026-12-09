@@ -25,15 +25,19 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest release evidence: [#515](https://github.com/excho0/ETrader/pull/515)
-merged directly to `dev` as `d630a28c9f3928020963550a3c15f3ac4fb5afb9`.
-Bridge CI, CodeQL and the tested-image publication workflow passed. The
-immutable image `ghcr.io/excho0/etrader/ib-bridge@sha256:80487fa6fb5b91c49f60d581ff44427d39ce84ad34be566f5682ed00bbcb5821`
+Latest release evidence: [#518](https://github.com/excho0/ETrader/pull/518)
+merged directly to `dev` as `2f69915e0bf33e0a0db587fe9dd9be881fa80215`.
+Bridge CI passed with 1,695 tests; CodeQL, post-merge checks and the tested-image
+publication workflow passed. The immutable image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:e27c162d25c0a4b7dbc17b47d6e4b8f2536dc35d18ce1cb24a19f00cba45a204`
 was pulled and inspected; its OCI source-revision label matches that commit and
 its runtime user is `10001:10001`. The CI release smoke ran in an isolated
-container without network access. PRs [#514](https://github.com/excho0/ETrader/pull/514)
-and #515 add fail-closed handling for malformed option-chain and P&L decoder
-callbacks. Earlier [#490](https://github.com/excho0/ETrader/pull/490) and
+container without network access. PR #518 rejects malformed account-summary and
+account-update callbacks before `ib_async` can log their raw values. Earlier
+[#514](https://github.com/excho0/ETrader/pull/514) and
+[#515](https://github.com/excho0/ETrader/pull/515) add fail-closed handling for
+malformed option-chain and P&L decoder callbacks. Earlier
+[#490](https://github.com/excho0/ETrader/pull/490) and
 [#488](https://github.com/excho0/ETrader/pull/488) improved generic
 `ContractDetails` and BAG discovery. These releases do not add combo execution
 or product-specific risk support. The revision label is self-reported metadata;
@@ -125,9 +129,9 @@ that it is running in production.
 - **Repository foundation is in `dev`:** protected `dev`, required CI, dependency
   and image SBOMs, tested image publication, issue enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `d630a28c9f3928020963550a3c15f3ac4fb5afb9` passed
+  drift checks. `dev` commit `2f69915e0bf33e0a0db587fe9dd9be881fa80215` passed
   PR and push CI and published the immutable image digest above. PRs #488 and
-  #490 improve generic BAG and contract-detail observations; #514 and #515 add
+  #490 improve generic BAG and contract-detail observations; #514, #515 and #518 add
   fail-closed guards for malformed decoder callbacks. This candidate has not
   been deployed.
 - **Risk and account readiness remain gated:** account values and account-wide
