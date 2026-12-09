@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 import subprocess
 
 
@@ -31,9 +32,16 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     config = _resolved_config("tws")
     bridge = config["services"]["ib-bridge"]
     tws = config["services"]["ib-tws"]
+    interpolation = dict(
+        line.split("=", 1)
+        for line in (ROOT / ".env.production.example").read_text().splitlines()
+        if line and not line.startswith("#") and "=" in line
+    )
 
     assert "build" not in bridge
-    assert bridge["image"].startswith("ghcr.io/excho0/etrader/ib-bridge:")
+    assert bridge["image"] == interpolation["IB_BRIDGE_IMAGE"]
+    assert re.fullmatch(r"ghcr\.io/excho0/etrader/ib-bridge@sha256:[0-9a-f]{64}", bridge["image"])
+    assert re.fullmatch(r"[0-9a-f]{40}", interpolation["APPROVED_BRIDGE_REVISION"])
     assert [(port["host_ip"], port["published"]) for port in bridge["ports"]] == [
         ("127.0.0.1", "8040")
     ]
