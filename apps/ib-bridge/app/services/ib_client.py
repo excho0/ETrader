@@ -57,6 +57,7 @@ class IBGatewayClient:
         self._risk_execution_cache_guard = None
         self._risk_open_order_cache_guard = None
         self._risk_pnl_cache_guard = None
+        self._risk_market_data_decoder_guard = None
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
         self._depth_venues_lock = asyncio.Lock()
@@ -213,6 +214,9 @@ class IBGatewayClient:
                 if self._risk_open_order_cache_guard is not None:
                     self._risk_open_order_cache_guard.restore()
                     self._risk_open_order_cache_guard = None
+                if self._risk_market_data_decoder_guard is not None:
+                    self._risk_market_data_decoder_guard.restore()
+                    self._risk_market_data_decoder_guard = None
                 with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
                     await broker.connectAsync(
                         candidate["host"],
@@ -245,6 +249,10 @@ class IBGatewayClient:
                 )
                 from app.services.risk_pnl_cache_guard import RiskPnLCacheDecoderGuard
                 self._risk_pnl_cache_guard = RiskPnLCacheDecoderGuard(self, broker, next_generation)
+                from app.services.risk_market_data_decoder_guard import RiskMarketDataDecoderGuard
+                self._risk_market_data_decoder_guard = RiskMarketDataDecoderGuard(
+                    self, broker, next_generation
+                )
                 self._connected_host = candidate["host"]
                 self._connected_mode = candidate["mode"]
                 self._connected_port = candidate["port"]
@@ -1599,6 +1607,9 @@ class IBGatewayClient:
     async def _request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False,
                                    require_sized_sides: bool = False) -> Ticker:
         await self.ensure_connected()
+        generation = self._session_generation
+        if self._risk_market_data_decoder_guard is not None:
+            self._risk_market_data_decoder_guard.require_healthy(generation)
         contract_id = getattr(contract, "conId", 0)
         self._logger.info(
             "Requesting market data con_id=%s market_data_type=%s",
@@ -1669,6 +1680,8 @@ class IBGatewayClient:
         deadline = asyncio.get_running_loop().time() + self._settings.ib_market_data_timeout_seconds
         try:
             while True:
+                if self._risk_market_data_decoder_guard is not None:
+                    self._risk_market_data_decoder_guard.require_healthy(generation)
                 if ((self.combo_ticker_has_value(ticker) if require_sized_sides else
                      any(generic_quote_values(ticker)[name] is not None for name in ("bid", "ask", "last", "close")) if signed_quotes else self.ticker_has_value(ticker)) and
                     (market_data_type != 1 or (ticker._etrader_bid_received_at is not None
