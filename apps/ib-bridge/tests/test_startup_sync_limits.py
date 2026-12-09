@@ -27,6 +27,12 @@ def test_decoder_dispatch_uses_startup_callback_limit(monkeypatch):
     broker = IB()
     monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'position', 1)
     decoder = broker.client.decoder
+    parsed = []
+    original_parse = decoder.parse
+    def track_parse(value):
+        parsed.append(value)
+        return original_parse(value)
+    decoder.parse = track_parse
     first = ['61', '1', 'DU1', '101', 'AAA', 'STK', '', '0', '', '0', '', 'USD', '', '', '1', '10']
     second = ['61', '1', 'DU1', '102', 'BBB', 'STK', '', '0', '', '0', '', 'USD', '', '', '1', '10']
 
@@ -37,6 +43,7 @@ def test_decoder_dispatch_uses_startup_callback_limit(monkeypatch):
             broker.connectedEvent.emit()
 
     assert [item.contract.conId for item in broker.wrapper.positions['DU1'].values()] == [101]
+    assert len(parsed) == 1
 
 
 def test_malformed_decoder_frame_fails_startup_without_logging_payload(caplog):
@@ -50,6 +57,29 @@ def test_malformed_decoder_frame_fails_startup_without_logging_payload(caplog):
             broker.connectedEvent.emit()
 
     assert 'PRIVATE_ACCOUNT_FRAME' not in caplog.text
+
+
+def test_oversized_wire_record_is_rejected_before_decoder_parsing(monkeypatch):
+    broker = IB()
+    monkeypatch.setattr(startup_sync_guard, '_MAX_STARTUP_RECORD_CHARS', 32)
+    decoder = broker.client.decoder
+    parsed = []
+    original_parse = decoder.parse
+
+    def track_parse(value):
+        parsed.append(value)
+        return original_parse(value)
+
+    decoder.parse = track_parse
+    frame = ['61', '1', 'DU1', '101', 'A' * 33, 'STK', '', '0', '', '0', '', 'USD', '', '', '1', '10']
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            decoder.interpret(frame)
+            broker.connectedEvent.emit()
+
+    assert not parsed
+    assert not broker.wrapper.positions
 
 
 def test_order_callback_limit_fails_before_adding_overflow_trade(monkeypatch):

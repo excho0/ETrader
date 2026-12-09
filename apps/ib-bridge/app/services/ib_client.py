@@ -4,7 +4,7 @@ import logging
 import math
 from datetime import UTC, datetime
 from typing import Literal, TypedDict
-from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, Ticker, Trade
+from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, StartupFetch, StartupFetchALL, Ticker, Trade
 
 from app.core.config import Settings
 from app.core.error_privacy import connection_failure_category
@@ -204,6 +204,10 @@ class IBGatewayClient:
                         timeout=self._settings.ib_connect_timeout_seconds,
                         readonly=self._settings.ib_read_only,
                         raiseSyncErrors=True,
+                        # The default startup fetch stores unbounded execution
+                        # history in shared broker caches. Historical reads use
+                        # the separate bounded observer.
+                        fetchFields=StartupFetchALL & ~StartupFetch.EXECUTIONS,
                     )
                     if self._ib is not broker:
                         raise ConnectionError('Broker object changed during startup')
