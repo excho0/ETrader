@@ -1688,7 +1688,7 @@ async def submit_position_exit_oca(
     description=(
         "Return the active trading policy thresholds and execution controls for the current "
         "paper or live mode, including notional caps, spread rules, approval requirements, "
-        "and order-submission enablement."
+        "order-submission enablement, and whether guardrails may proceed without a usable quote."
     ),
     annotations=READ_ONLY,
     structured_output=True,

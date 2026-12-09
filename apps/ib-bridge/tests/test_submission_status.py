@@ -11,7 +11,8 @@ from app.services.trading import TradingService
 @pytest.mark.asyncio
 async def test_policy_distinguishes_configuration_from_current_binding_and_live_block():
     settings = Settings(env='test', ib_target_mode='paper', ib_paper_account='DU_TEST',
-                        ib_read_only=False, allow_paper_orders=True, allow_live_orders=True)
+                        ib_read_only=False, allow_paper_orders=True, allow_live_orders=True,
+                        risk_allow_orders_without_quote=True)
     service = TradingService(settings)
     client = IBGatewayClient(settings)
     client._connected_mode = 'paper'
@@ -20,6 +21,7 @@ async def test_policy_distinguishes_configuration_from_current_binding_and_live_
     result = await service.get_policy_profile()
     assert result.daily_exposure_accounting_available is False
     assert "not cumulative daily exposure" in result.daily_exposure_notice
+    assert result.risk_allow_orders_without_quote is True
     assert result.paper_order_submission_configured and result.live_order_submission_configured
     assert not result.paper_order_submission_enabled and not result.live_order_submission_enabled
     assert 'account-value and FX verification' in result.submission_status_notice
