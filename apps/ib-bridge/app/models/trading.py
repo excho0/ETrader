@@ -1350,7 +1350,9 @@ class SubmissionBrokerObservation(BaseModel):
     broker_reference: str | None
     orders: list[ObservedSubmissionOrder]
     fills: list[ObservedSubmissionFill]
-    notice: str = ("Only records cached by this broker session are shown. Missing records do not prove an order "
+    observed_at: datetime
+    notice: str = ("Orders come from a bounded broker snapshot and executions from a request-scoped snapshot. "
+                   "Missing records do not prove an order "
                    "was not accepted; this observation does not resolve the journal or authorize trading.")
 
 
