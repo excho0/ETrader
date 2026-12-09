@@ -39,7 +39,31 @@ _RELEVANT_ENV = frozenset({
     "RISK_LIVE_REQUIRE_APPROVAL",
 })
 _REVISION = re.compile(r"^[0-9a-f]{40}$")
+_IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _REVISION_LABEL = "org.opencontainers.image.revision"
+_DATA_ACCESS_CHECK = """import os, stat, sys
+stack = [(\"/candidate\", 0)]
+visited = 0
+while stack:
+    path, depth = stack.pop()
+    if depth > 16 or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+        sys.exit(1)
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                visited += 1
+                if visited > 10000 or entry.is_symlink():
+                    sys.exit(1)
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append((entry.path, depth + 1))
+                elif entry.is_file(follow_symlinks=False):
+                    if not os.access(entry.path, os.R_OK | os.W_OK):
+                        sys.exit(1)
+                else:
+                    sys.exit(1)
+    except OSError:
+        sys.exit(1)
+"""
 
 
 def _env(container: dict[str, Any]) -> tuple[dict[str, str], bool]:
@@ -206,16 +230,98 @@ def _inspect(name: str) -> dict[str, Any]:
         raise RuntimeError("Container inspection failed; check Docker access and the container name.") from exc
 
 
+def _inspect_candidate(image: str) -> tuple[str | None, str | None]:
+    """Read only the candidate image's configured user and source revision."""
+    try:
+        user_result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{json .Config.User}}", "--", image],
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        revision_result = subprocess.run(
+            ["docker", "image", "inspect", "--format",
+             f"{{{{json (index .Config.Labels \"{_REVISION_LABEL}\")}}}}", "--", image],
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        user = json.loads(user_result.stdout)
+        revision = json.loads(revision_result.stdout)
+        return (user if isinstance(user, str) else None,
+                revision if isinstance(revision, str) else None)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        # Docker errors can contain environment data; never echo them.
+        raise RuntimeError("Candidate image inspection failed; pull and verify the approved image first.") from exc
+
+
+def _candidate_findings(image: str | None, data_dir: str | None,
+                        expected_revision: str | None) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+
+    def add(code: str, message: str) -> None:
+        findings.append({"severity": "blocker", "code": code, "message": message})
+
+    if not isinstance(image, str) or not _IMAGE_DIGEST.search(image):
+        add("candidate_image_not_pinned", "Candidate image must be identified by an immutable sha256 digest.")
+        return findings
+    if not isinstance(expected_revision, str) or not _REVISION.fullmatch(expected_revision):
+        add("candidate_expected_revision_invalid", "Candidate image requires the approved full source revision.")
+        return findings
+    candidate_user, candidate_revision = _inspect_candidate(image)
+    if not isinstance(candidate_revision, str) or not _REVISION.fullmatch(candidate_revision):
+        add("candidate_image_revision_unknown", "Candidate image has no valid source revision label.")
+    elif candidate_revision != expected_revision:
+        add("candidate_image_revision_mismatch", "Candidate image does not match the approved source revision.")
+    if findings:
+        return findings
+
+    match = re.fullmatch(r"([0-9]+)(?::([0-9]+))?", candidate_user or "")
+    if match is None or int(match.group(1)) == 0:
+        add("candidate_image_user_unsafe", "Candidate image must run as an explicit non-root numeric UID/GID.")
+        return findings
+    uid = int(match.group(1))
+    gid = int(match.group(2)) if match.group(2) is not None else uid
+    if not isinstance(data_dir, str) or not Path(data_dir).is_absolute():
+        add("candidate_data_dir_unknown", "Supply the absolute host path mounted at /data/ib-bridge.")
+        return findings
+    if "," in data_dir:
+        add("candidate_data_dir_unsupported", "Candidate data directory contains a path character Docker cannot safely mount here.")
+        return findings
+
+    # Exercise kernel permission checks on the directory and its contents using
+    # the candidate identity and actual bind mount. The disposable probe has no
+    # network and a read-only container root; it performs access checks only.
+    try:
+        result = subprocess.run(
+            ["docker", "run", "--rm", "--network", "none", "--read-only", "--user", f"{uid}:{gid}",
+             "--mount", f"type=bind,source={data_dir},target=/candidate",
+             "--entrypoint", "/usr/local/bin/python", image, "-c", _DATA_ACCESS_CHECK],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        add("candidate_data_dir_access_unknown", "Could not verify candidate access to the mounted data directory.")
+    else:
+        if result.returncode != 0:
+            add("candidate_data_dir_access_unsafe",
+                "Candidate UID/GID cannot read and write the configured bridge data directory.")
+    return findings
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge", default="etrader-ib-bridge")
     parser.add_argument("--broker", help="TWS or Gateway container name; omit only for an external broker")
     parser.add_argument("--expected-revision", required=True,
                         help="full source commit SHA approved for the bridge image")
+    parser.add_argument("--candidate-image", required=True,
+                        help="digest-pinned bridge image to deploy; it must already be available to Docker")
+    parser.add_argument("--candidate-data-dir", required=True,
+                        help="absolute host directory that Compose will mount at /data/ib-bridge")
     args = parser.parse_args()
     try:
         report = assess(_inspect(args.bridge), _inspect(args.broker) if args.broker else None,
                         args.expected_revision)
+        candidate_findings = _candidate_findings(args.candidate_image, args.candidate_data_dir,
+                                                 args.expected_revision)
+        report["findings"].extend(candidate_findings)
+        report["blocker_count"] += len(candidate_findings)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2

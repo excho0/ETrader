@@ -57,15 +57,28 @@ Do not use this procedure to enable real-money orders.
    Gateway running and manage any orders in its UI. If the broker container also
    requires a configuration change, coordinate that separately because it can
    interrupt the broker session and require interactive sign-in.
-3. Run `uv run python scripts/deployment_preflight.py --expected-revision
-   "$APPROVED_BRIDGE_REVISION" --bridge etrader-ib-bridge --broker etrader-ib-tws`
-   from `apps/ib-bridge` on the host, using the full source commit SHA recorded
-   for the approved image. Preflight compares its OCI source-revision label and
-   blocks if the image is unlabelled or differs. The label is self-reported and
-   only detects accidental drift; deploy the CI-published digest as well. Use
-   the actual broker container name if different. Resolve every reported blocker; this
-   inspection does not prove firewall reachability, token strength or account
-   identity.
+3. Before recreating the bridge, run the candidate volume check from
+   `apps/ib-bridge` on the host. It may still report blockers for the running
+   configuration; resolve `candidate_data_dir_access_unsafe` before downtime:
+
+   ```sh
+   candidate_data_dir="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/ib-bridge"}}{{.Source}}{{end}}{{end}}' etrader-ib-bridge)"
+   uv run python scripts/deployment_preflight.py \
+     --expected-revision "$APPROVED_BRIDGE_REVISION" \
+     --candidate-image "$IB_BRIDGE_IMAGE" \
+     --candidate-data-dir "$candidate_data_dir" \
+     --bridge etrader-ib-bridge --broker etrader-ib-tws
+   ```
+
+   The preflight verifies the digest-pinned candidate's revision and non-root
+   UID/GID, then uses a disposable, network-isolated container to check
+   read/write access to the data directory and existing entries without
+   writing to them. After recreation, run the same command again to check the
+   deployed revision and complete runtime configuration. The source label is
+   self-reported, so deploy the exact CI-published digest as well. Use the
+   actual broker container name if different. Resolve every reported blocker;
+   the inspection does not prove firewall reachability, token strength or
+   account identity.
 4. Verify from the relevant host and client networks that unauthorized REST and
    MCP access is denied, an agent credential can perform intended reads, and an
    agent credential cannot invoke execution. Verify remote access is denied or
