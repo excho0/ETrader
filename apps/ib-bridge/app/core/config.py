@@ -14,6 +14,7 @@ _SAFE_POLICY_ERRORS = frozenset({
     "Production does not permit MCP authentication bypasses",
     "Production requires separate agent and execute tokens of at least 24 characters",
     "Production requires an explicit paper or live broker target",
+    "Production does not permit orders without a usable quote",
     "Production tokens must be bearer-compatible and not trivially repetitive",
 })
 _SAFE_NO_CONTEXT_TYPES = frozenset({
@@ -209,6 +210,8 @@ class Settings(BaseSettings):
             raise ValueError("Production tokens must be bearer-compatible and not trivially repetitive")
         if self.ib_target_mode == "auto":
             raise ValueError("Production requires an explicit paper or live broker target")
+        if self.risk_allow_orders_without_quote:
+            raise ValueError("Production does not permit orders without a usable quote")
         return self
 
     @field_validator(
