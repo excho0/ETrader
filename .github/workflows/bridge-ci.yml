@@ -29,8 +29,9 @@ jobs:
       - name: Test repository automation
         run: uv run python -m pytest -q ../../.github/tests
       - name: Validate live read-only Compose overlay
-        working-directory: ../..
+        working-directory: .
         run: |
+          set -o pipefail
           docker compose --project-directory . --env-file .env.production.example \
             -f docker-compose.yml -f docker-compose.production.yml \
             -f docker-compose.live-readonly.yml --profile mcp --profile tws \
