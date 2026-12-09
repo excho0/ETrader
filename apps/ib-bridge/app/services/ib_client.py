@@ -2,6 +2,7 @@ import asyncio
 import copy
 import logging
 import math
+import threading
 from datetime import UTC, datetime
 from typing import Literal, TypedDict
 from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, StartupFetch, StartupFetchALL, Ticker, Trade
@@ -15,6 +16,25 @@ from app.services.products.quote_values import generic_quote_values
 from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
 from app.services.startup_sync_guard import guard_startup_sync
+
+
+_MAX_CONTRACT_DETAILS_CALLBACKS = 512
+_MAX_CONTRACT_DETAILS_FRAME_FIELDS = 512
+_MAX_CONTRACT_DETAILS_FRAME_CHARS = 16_384
+
+
+def _contract_details_frame_is_bounded(fields: object) -> bool:
+    """Reject oversized broker rows before they become cached Python objects."""
+    if not isinstance(fields, (list, tuple)) or len(fields) > _MAX_CONTRACT_DETAILS_FRAME_FIELDS:
+        return False
+    chars = 0
+    for value in fields:
+        if type(value) is not str:
+            return False
+        chars += len(value)
+        if chars > _MAX_CONTRACT_DETAILS_FRAME_CHARS:
+            return False
+    return True
 
 
 class QuoteResult(TypedDict):
@@ -75,6 +95,7 @@ class IBGatewayClient:
         self._paper_whatif_poisoned_generation: int | None = None
         self._paper_whatif_last_request: float | None = None
         self._contract_details_lock = asyncio.Lock()
+        self._contract_details_pending_generations: set[int] = set()
         self._execution_snapshot_lock = asyncio.Lock()
         self._execution_snapshot_poisoned_generation: int | None = None
         self._execution_snapshot_last_request: float | None = None
@@ -878,6 +899,10 @@ class IBGatewayClient:
             await self.ensure_connected()
             generation = self._session_generation
             broker = self._ib
+            if generation in self._contract_details_pending_generations:
+                raise TradingConnectionError(
+                    "Previous contract details request is still draining from the broker"
+                )
             if not self.is_connected() or type(generation) is not int or generation <= 0:
                 raise TradingConnectionError("Contract details session is unavailable")
 
@@ -889,11 +914,33 @@ class IBGatewayClient:
                 raise TradingConnectionError("Contract details decoder is unavailable")
 
             decoder_errors: list[bool] = []
+            callback_count = 0
+            overflow = False
+            callback_lock = threading.Lock()
+            request_id: int | None = None
+            request = None
+            keep_guards = False
             guards = {}
             for message_id, original in originals.items():
                 def guarded(fields, _original=original):
+                    nonlocal callback_count, overflow
+                    if not _contract_details_frame_is_bounded(fields):
+                        decoder_errors.append(True)
+                        return None
                     try:
+                        callback_request_id = int(fields[1])
+                    except (IndexError, TypeError, ValueError):
+                        decoder_errors.append(True)
+                        return None
+                    if request_id is not None and callback_request_id != request_id:
                         return _original(fields)
+                    try:
+                        with callback_lock:
+                            if callback_count >= _MAX_CONTRACT_DETAILS_CALLBACKS:
+                                overflow = True
+                                return None
+                            callback_count += 1
+                            return _original(fields)
                     except Exception:
                         # Decoder.interpret normally logs and swallows callback
                         # errors, including the raw broker fields. Preserve the
@@ -907,11 +954,17 @@ class IBGatewayClient:
             try:
                 for message_id, guarded in guards.items():
                     handlers[message_id] = guarded
-                result = await asyncio.wait_for(
-                    broker.reqContractDetailsAsync(contract), timeout=timeout
-                )
+                request = broker.reqContractDetailsAsync(contract)
+                if isinstance(request, asyncio.Future):
+                    request_id = next((key for key, future in broker.wrapper._futures.items()
+                                       if future is request), None)
+                result = await asyncio.wait_for(asyncio.shield(request), timeout=timeout)
                 if decoder_errors:
                     raise TradingConnectionError("Broker returned malformed contract-details data")
+                if overflow:
+                    raise TradingValidationError(
+                        "Broker returned more than 512 contract details; narrow the query"
+                    )
                 if any(handlers.get(message_id) is not guarded
                        for message_id, guarded in guards.items()):
                     raise TradingConnectionError("Contract details decoder changed during request")
@@ -920,15 +973,44 @@ class IBGatewayClient:
                     raise TradingConnectionError("Broker session changed during contract details request")
                 return list(result or [])
             except asyncio.CancelledError:
+                if isinstance(request, asyncio.Future) and not request.done():
+                    keep_guards = True
+                    self._contract_details_pending_generations.add(generation)
+                    request.add_done_callback(
+                        lambda _future: self._restore_contract_details_guards(
+                            handlers, guards, originals, generation
+                        )
+                    )
+                raise
+            except asyncio.TimeoutError:
+                if isinstance(request, asyncio.Future) and not request.done():
+                    keep_guards = True
+                    self._contract_details_pending_generations.add(generation)
+                    request.add_done_callback(
+                        lambda _future: self._restore_contract_details_guards(
+                            handlers, guards, originals, generation
+                        )
+                    )
+                raise TradingConnectionError(
+                    "Broker contract details request failed or timed out"
+                ) from None
+            except TradingValidationError:
                 raise
             except TradingConnectionError:
                 raise
             except Exception:
                 raise TradingConnectionError("Broker contract details request failed or timed out") from None
             finally:
-                for message_id, guarded in guards.items():
-                    if handlers.get(message_id) is guarded:
-                        handlers[message_id] = originals[message_id]
+                if not keep_guards:
+                    for message_id, guarded in guards.items():
+                        if handlers.get(message_id) is guarded:
+                            handlers[message_id] = originals[message_id]
+
+    def _restore_contract_details_guards(self, handlers, guards, originals, generation: int) -> None:
+        for message_id, guarded in guards.items():
+            if handlers.get(message_id) is guarded:
+                handlers[message_id] = originals[message_id]
+        self._contract_details_pending_generations.discard(generation)
 
     async def contract_details(self, contract: Contract) -> ContractDetails | None:
         details = await self._request_contract_details(contract)
