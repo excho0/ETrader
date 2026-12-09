@@ -785,3 +785,10 @@ Contract IDs supplied in JSON requests must be integer numbers from 1 through
 coerced. Contract discovery also accepts `0` as an unset sentinel when a
 separate explicit identity is provided. This is a compatibility change for
 clients that previously supplied numeric strings or booleans.
+
+Contract detail discovery bounds broker callbacks before `ib_async` stores
+them: at most 512 detail rows per request, with at most 512 fields and 16,384
+characters per callback frame. An oversized or malformed frame fails closed;
+more than 512 matching rows fails with guidance to narrow the query instead of
+returning a partial result. The API `limit` remains a presentation limit within
+that bounded broker result and does not change the upstream cap.

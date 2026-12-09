@@ -31,6 +31,12 @@ source revision; it is not deployment approval. Its bearer values remain
 deliberately invalid and must never be deployed. The bridge env file should
 contain only non-token runtime settings; the Compose interpolation file supplies
 the two required bearer tokens.
+The production overlay configures Docker's `local` logging driver for the bridge
+and selected broker containers, with compressed rotation capped at five 10 MB
+files per container. This applies only when containers are recreated with the
+overlay. It does not change the running journald-backed containers or remove
+existing journal records; configure host access and system journal retention
+separately. See Docker's [local logging driver](https://docs.docker.com/engine/logging/drivers/local/).
 The application rejects `ENV=prod` startup unless `IB_READ_ONLY=true` and
 Paper/LIVE order submissions and Paper margin what-if are disabled.
 The overlay uses Compose's `!override` and `!reset` tags, which require Docker

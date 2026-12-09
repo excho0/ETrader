@@ -1,16 +1,34 @@
 services:
   ib-gateway:
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
     ports: !override
       - "127.0.0.1:4002:4002"
       - "127.0.0.1:5900:5900"
 
   ib-tws:
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
     ports: !override
       - "127.0.0.1:7496:7498"
       - "127.0.0.1:7497:7499"
       - "127.0.0.1:3370:3389"
 
   ib-bridge:
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
     image: ${IB_BRIDGE_IMAGE:?Set IB_BRIDGE_IMAGE to the approved CI-published image}
     build: !reset null
     pull_policy: always
