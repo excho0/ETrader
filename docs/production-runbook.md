@@ -90,6 +90,38 @@ New OCA exits are blocked until pair-aware risk, approval and recovery controls
 are implemented and verified. Manage existing broker orders in TWS or Gateway;
 the block does not cancel or alter them. See [issue #319](https://github.com/excho0/ETrader/issues/319).
 
+## Broker startup synchronization limits
+
+The pinned `ib_async` startup path accepts only bounded initial observations.
+The bridge caps each of these callback streams at 2,000 rows: positions,
+portfolio updates, open orders, completed orders, account values and
+multi-account updates. It also caps their combined callback count at 5,000,
+limits each retained record to 8,192 characters and 100 items per collection,
+and rejects wire records over 512 fields or 8,192 characters. Exceeding a
+limit fails the connection attempt before accepting the partial startup state.
+
+Each startup request uses `IB_CONNECT_TIMEOUT_SECONDS` (10 seconds by
+default). A timeout, callback error, overflow, or broker-object change prevents
+the bridge from declaring the connection ready. Automatic execution-history
+startup loading is disabled because it retains unbounded history in the shared
+broker cache; execution observations use the separate bounded observer and
+require a reserved `IB_EXECUTION_OBSERVER_CLIENT_ID`.
+
+When `IB_READ_ONLY=true`, `ib_async` does not request open or completed orders
+as part of its startup synchronization. Query open orders explicitly after
+connection and reconcile them with broker state; an empty startup cache does
+not prove that no orders exist. Order visibility is limited to the active IB
+API session.
+
+These controls bound selected startup callbacks and records. They do not prove
+that the entire broker connection, transport buffers, later observations or
+all library caches have a global memory bound. If startup fails at a limit,
+keep order submission disabled, inspect broker state and the sanitized
+connection error, then verify the expected Paper callback volume before
+changing any cap. Do not treat a healthy startup as proof of order safety or
+broker-data completeness. The running deployment must be migrated and checked
+separately; editing this runbook or the `dev` branch does not change it.
+
 ## Test before connecting a live account
 
 1. Run the automated tests and lint, then complete a paper-account smoke test of
