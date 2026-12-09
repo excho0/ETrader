@@ -76,3 +76,12 @@ def test_backup_rejects_symlink_source(source, tmp_path):
     with pytest.raises(BackupError, match='regular'):
         create_backup(str(link), str(tmp_path / 'copy.sqlite'))
     assert Path(source).exists()
+
+
+@pytest.mark.parametrize('timeout', [0, -1, float('nan'), float('inf'), 301, True, '30'])
+def test_backup_rejects_invalid_timeout_before_creating_artifacts(source, tmp_path, timeout):
+    destination = tmp_path / 'invalid-timeout.sqlite'
+    with pytest.raises(BackupError, match='finite'):
+        create_backup(source, str(destination), timeout_seconds=timeout)
+    assert not destination.exists()
+    assert not list(tmp_path.glob('.etrader-backup-*'))

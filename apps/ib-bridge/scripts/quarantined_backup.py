@@ -6,6 +6,7 @@ not an automated restore or broker reconciliation procedure.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sqlite3
 import stat
@@ -21,8 +22,9 @@ class BackupError(Exception):
 
 
 def create_backup(source: str, destination: str, *, timeout_seconds: float = 30) -> None:
-    if timeout_seconds <= 0:
-        raise BackupError('Backup timeout must be positive')
+    if (type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
+            or not 0 < timeout_seconds <= 300):
+        raise BackupError('Backup timeout must be finite and between 0 and 300 seconds')
     source_path = Path(source).absolute()
     destination_path = Path(destination).absolute()
     try:
