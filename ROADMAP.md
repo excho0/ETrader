@@ -93,31 +93,31 @@ utilities. Earlier #518 and #511–#515 add additional fail-closed decoder guard
 #488 and #490 improve generic BAG and `ContractDetails` discovery. Combo
 execution and product-specific derivative risk remain unsupported.
 
-Latest read-only runtime verification on 2026-12-09 reran the current `dev`
+Latest read-only runtime verification on 2026-12-09 ran the current `dev`
 preflight against the actual `etrader-ib-bridge` and `etrader-ib-tws`
-containers using the preceding candidate source revision
-`4e0c0370a040deb284c14e7b157d0c47b593bf06`; it reported 21 blockers. The
-newer candidate from #581 has not yet been run through that host-specific
-preflight. Four
-bridge/broker ports are published beyond loopback, both containers use the
-unbounded host journald log driver instead of the bounded local policy, and the
-running bridge image has no valid source revision label, authentication is
-disabled and HTTP localhost bypass is enabled, stdio bypass/LIVE-order/Paper-
-margin-preview settings are not explicit, broker read-only is disabled, Paper
-submissions and orders without a usable quote are permitted,
-delayed-market-order blocking is disabled, wide-spread policy and live approval
-are unspecified, bearer credentials fail policy, and `ENV` is not `prod`.
-The candidate image also runs as UID/GID `10001:10001`, which cannot access the
-configured data mount and its existing entries. No ownership or permission
-changes were made. A separate empty mount owned by the candidate UID/GID is
-prepared for migration; it contains no copied broker databases and still needs
-a fresh, protected restore before use.
+containers with the #581 candidate
+`ghcr.io/excho0/etrader/ib-bridge@sha256:4e8e27f582bb9bd96723cc4c78b417e50de9094a70665dd2a51a81662a0feec6`
+and source revision `88d8f81e263119e2c83c286a9dd4c265c1c3b09d`. It reports 21
+blockers. Four bridge/broker ports are published beyond loopback, both running
+containers use the unbounded host journald driver, the active bridge has no
+valid revision label, auth is disabled and HTTP localhost bypass is enabled,
+stdio bypass/LIVE-order/Paper-margin-preview settings are missing, broker
+read-only is disabled, Paper submissions and orders without a usable quote are
+permitted, delayed-market blocking is disabled, wide-spread policy and live
+approval are unspecified, bearer credentials fail policy, `ENV` is not `prod`,
+and the candidate UID/GID `10001:10001` cannot access the active data mount.
+The candidate revision label and runtime UID were independently verified; an
+empty disposable mount passed the UID access probe. The active mount was only
+scanned for access metadata; no ownership or permission changes were made. A
+protected restore and migration are still required.
 
 Read-only MCP calls report a connected Paper session, Paper submissions
 currently enabled, one broker position and zero open orders. Broker/local
-reconciliation is healthy at the observed snapshot. The connected MCP catalog
-still advertises only `stock` and `forex`, not the generic contract tools in
-`dev`. The checked-in Compose ports are loopback-bound and parse successfully,
+reconciliation is healthy at the observed snapshot. The connected MCP runtime
+exposes generic qualification, quote, history and snapshot entrypoints, but its
+product registry still supports only `stock` and `forex`; broad security-type
+discovery, the source capability matrix, option-chain and combo tools are not
+exposed. The checked-in Compose ports are loopback-bound and parse successfully,
 but the running containers have not been recreated with that configuration.
 The latest digest-verified candidate image from #581 is pinned in
 `.env.production.example`; it remains undeployed. No service,
@@ -244,9 +244,10 @@ that it is running in production.
   contract types, guards their contract-field inventory in [#492](https://github.com/excho0/ETrader/pull/492),
   and has guarded generic discovery/observation fallbacks, but
   broker entitlements and product-specific order/risk behavior still need
-  validation. The currently connected MCP catalog exposes only the stock/forex
-  instrument wrappers; the `dev` discovery, generic observation and capability
-  matrix tools are not yet present in that runtime. See the runtime/source audit
+  validation. The connected MCP runtime has generic qualification, quote,
+  history and snapshot tools but its adapter registry supports only stocks and
+  forex; broad contract discovery, the capability matrix, option chains and
+  combo tools are not yet present there. See the runtime/source audit
   in [#18](https://github.com/excho0/ETrader/issues/18), plus
   [#22](https://github.com/excho0/ETrader/issues/22) and
   [#177](https://github.com/excho0/ETrader/issues/177). Read-only option/combo
@@ -259,10 +260,9 @@ that it is running in production.
   tests; the current `dev` update does not provide the missing Paper evidence.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The latest
-  last host-specific preflight against both running containers reports 21
-  blockers for the preceding image; the newer #581 candidate has not yet been
-  run through that host-specific preflight. Journald logging-driver mismatch
-  remains among the blockers.
+  host-specific preflight for the digest-pinned #581 candidate reports 21
+  blockers, including candidate access failure on the active data mount and
+  journald logging-driver mismatch.
   The
   active bridge remains separate from this newer candidate; a coordinated
   deployment, credential migration, protected off-host backup, account
