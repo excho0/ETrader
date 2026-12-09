@@ -269,6 +269,78 @@ async def test_malformed_contract_details_callback_fails_closed(message_id, fiel
     assert decoder.handlers[message_id] is not None
 
 
+async def test_contract_details_callback_collection_stops_at_hard_cap():
+    from app.core.errors import TradingValidationError
+    from app.services.ib_client import _MAX_CONTRACT_DETAILS_CALLBACKS
+
+    client = IBGatewayClient(Settings(env="test"))
+    broker = _connected_client(client)
+    decoder = broker.client.decoder
+    seen = []
+    decoder.handlers[10] = lambda fields: seen.append(fields)
+    decoder.handlers[18] = lambda fields: seen.append(fields)
+    original_handler = decoder.handlers[10]
+
+    async def request(contract):
+        for index in range(_MAX_CONTRACT_DETAILS_CALLBACKS + 1):
+            decoder.handlers[10](["10", "8", "123", str(index)])
+        return []
+
+    broker.reqContractDetailsAsync = request
+    with pytest.raises(TradingValidationError, match="more than 512"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    assert len(seen) == _MAX_CONTRACT_DETAILS_CALLBACKS
+    assert decoder.handlers[10] is original_handler
+
+
+async def test_oversized_contract_details_frame_is_rejected_before_decoder():
+    from app.core.errors import TradingConnectionError
+
+    client = IBGatewayClient(Settings(env="test"))
+    broker = _connected_client(client)
+    decoder = broker.client.decoder
+    seen = []
+    decoder.handlers[10] = lambda fields: seen.append(fields)
+
+    async def request(contract):
+        decoder.handlers[10](["10", "8", "123", "x" * 16_385])
+        return []
+
+    broker.reqContractDetailsAsync = request
+    with pytest.raises(TradingConnectionError, match="malformed contract-details"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    assert seen == []
+
+
+async def test_timed_out_contract_details_request_keeps_guard_until_future_drains():
+    import asyncio
+    from app.core.errors import TradingConnectionError
+
+    settings = Settings(env="test").model_copy(update={"ib_request_timeout_seconds": 0.01})
+    client = IBGatewayClient(settings)
+    broker = _connected_client(client)
+    decoder = broker.client.decoder
+    original_handler = decoder.handlers[10]
+    future = asyncio.get_running_loop().create_future()
+
+    def request(contract):
+        broker.wrapper._futures[88] = future
+        return future
+
+    broker.reqContractDetailsAsync = request
+    with pytest.raises(TradingConnectionError, match="timed out"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    assert client._session_generation in client._contract_details_pending_generations
+    assert decoder.handlers[10] is not original_handler
+    with pytest.raises(TradingConnectionError, match="still draining"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+
+    future.set_result([])
+    await asyncio.sleep(0)
+    assert decoder.handlers[10] is original_handler
+    assert client._session_generation not in client._contract_details_pending_generations
+
+
 async def test_null_client_reports_discovery_unavailable():
     from app.core.errors import TradingConnectionError
 
