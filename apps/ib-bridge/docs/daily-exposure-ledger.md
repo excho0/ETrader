@@ -12,6 +12,16 @@ this is an explicit policy choice, not a claim about the IBKR trading session.
 Open reservations carry across midnight. An execution ID is idempotent only
 when all recorded details match; corrections fail closed for manual recovery.
 
+Existing or opening positions are not seeded into this daily ledger, and fills
+are never netted against those positions or against reducing fills. Position
+exposure is a separate guardrail input; this ledger measures gross transacted
+notional during the local day plus outstanding reservations. It is not a
+measure of starting exposure, net exposure, P&L, concentration, margin, or loss.
+Pending orders remain fully reserved across midnight and after a reported
+cancel/reject until complete broker execution reconciliation can safely release
+them. Commissions and other transaction costs are outside this prototype's
+amount model.
+
 Reservations and limits are committed under SQLite `BEGIN IMMEDIATE` so separate
 connections cannot both use the same capacity. A partial fill is double counted
 against its full reservation, deliberately. A cancelled or rejected status alone
