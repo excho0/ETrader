@@ -25,14 +25,21 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest application source and artifact evidence: [#564](https://github.com/excho0/ETrader/pull/564)
-merged directly to `dev` as `8b60a8a14b6afed131bdc5b9e55f65fc19a3c366`.
+Latest application source and artifact evidence: [#569](https://github.com/excho0/ETrader/pull/569)
+merged directly to `dev` as `6c2080541d592f9f0e9a57ee813d7bc23b1fc666`.
 Bridge CI, CodeQL, Analyze Python, triage and tested-image publication passed.
 The immutable image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:50a9547cc009bb7b058f934a22aedc4601558f7ee289c4f2711a412a3cf52a32`
-was published from the exact tested CI artifact for that source revision. #564
-bounds symbol-sample frames before SDK decoding. The production example pins
-this candidate and revision; it has not been deployed to the running bridge.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:b1dd2126d593e96530ea5e42057ce66fe8a17e21659d68da68ec441f565fbdc1`
+was published from the exact tested CI artifact; its OCI revision label matches
+the source SHA and its runtime user is `10001:10001`. #569 rejects partial
+historical-news responses after malformed decoder callbacks. The production
+example pins this candidate and revision; it has not been deployed to the
+running bridge.
+
+Earlier [#564](https://github.com/excho0/ETrader/pull/564), merged directly to
+`dev` as `8b60a8a14b6afed131bdc5b9e55f65fc19a3c366`, bounds symbol-sample
+frames before SDK decoding; its prior candidate digest was
+`sha256:50a9547cc009bb7b058f934a22aedc4601558f7ee289c4f2711a412a3cf52a32`.
 
 Earlier [#560](https://github.com/excho0/ETrader/pull/560), merged directly to
 `dev` as `33777d56d3384e42bf305304f1703c729ae7c45b`, rejects malformed
@@ -94,8 +101,8 @@ reconciliation is healthy at the observed snapshot. The connected MCP catalog
 still advertises only `stock` and `forex`, not the generic contract tools in
 `dev`. The checked-in Compose ports are loopback-bound and parse successfully,
 but the running containers have not been recreated with that configuration.
-The verified candidate image from #564 is now pinned in
-`.env.production.example` by PR #566; it remains undeployed. No service,
+The verified candidate image from #569 is now pinned in
+`.env.production.example` by PR #570; it remains undeployed. No service,
 credential or broker state was changed. These checks do not establish firewall
 reachability, account identity, broker-side read-only enforcement, complete
 history or account-wide readiness, or LIVE readiness.
@@ -195,8 +202,9 @@ that it is running in production.
   enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
   drift checks. The latest application revision is
-  `8b60a8a14b6afed131bdc5b9e55f65fc19a3c366`; the production example pins its
-  tested image digest. PR #564 bounds symbol-sample decoding; #560 guards
+  `6c2080541d592f9f0e9a57ee813d7bc23b1fc666`; the production example pins its
+  tested image digest. PR #569 rejects malformed historical-news responses;
+  #564 bounds symbol-sample decoding; #560 guards
   malformed market-rule decoding; #556
   closes numeric decoder and guarded-account
   summary gaps; #553 bounds historical frames; #550 guards malformed size
