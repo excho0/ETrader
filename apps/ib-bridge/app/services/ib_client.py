@@ -26,6 +26,54 @@ _MAX_SYMBOL_SAMPLE_TYPES_PER_DESCRIPTION = 128
 _MAX_SYMBOL_SAMPLE_TYPES_PER_FRAME = 16_384
 _MAX_SYMBOL_SAMPLE_FRAME_FIELDS = 65_536
 _MAX_SYMBOL_SAMPLE_FRAME_CHARS = 4_194_304
+_MAX_DEPTH_VENUES = 4_096
+_MAX_DEPTH_VENUE_FRAME_CHARS = 1_048_576
+
+
+class _MarketDepthVenueDecoderGuard:
+    """Bound the uncorrelated market-depth venue list before SDK allocation."""
+
+    def __init__(self, decoder) -> None:
+        self.decoder = decoder
+        self.original = decoder.handlers.get(80)
+        if not callable(self.original):
+            raise TradingConnectionError("Market-depth venue decoder is unavailable")
+        self.failed = False
+        self.in_request = False
+        self.poisoned = False
+
+    def decode(self, fields):
+        # This response has no request ID. Once our request is retired after a
+        # timeout, discard its late reply instead of completing a later future.
+        if self.poisoned:
+            return None
+        if not self.in_request:
+            return self.original(fields)
+        try:
+            if (not isinstance(fields, (list, tuple)) or len(fields) < 2
+                    or len(fields) > 2 + _MAX_DEPTH_VENUES * 5
+                    or any(type(value) is not str for value in fields)):
+                raise ValueError
+            if sum(map(len, fields)) > _MAX_DEPTH_VENUE_FRAME_CHARS:
+                raise ValueError
+            if int(fields[0]) != 80:
+                raise ValueError
+            count = int(fields[1])
+            if not 0 <= count <= _MAX_DEPTH_VENUES or len(fields) != 2 + count * 5:
+                raise ValueError
+            if any(len(value) > 256 for value in fields[2:]):
+                raise ValueError
+            for index in range(6, len(fields), 5):
+                int(fields[index])
+            return self.original(fields)
+        except Exception:
+            # Decoder.interpret otherwise logs malformed raw frames and
+            # suppresses parsing failures, potentially ending with partial rows.
+            self.failed = True
+            return None
+
+    def intact(self) -> bool:
+        return self.decoder.handlers.get(80) == self.decode
 
 
 def _contract_details_frame_is_bounded(fields: object) -> bool:
@@ -127,6 +175,8 @@ class IBGatewayClient:
         self._observation_lock = asyncio.Lock()
         self._depth_venues_lock = asyncio.Lock()
         self._depth_venues_poisoned_generation: int | None = None
+        self._depth_venues_decoder = None
+        self._depth_venues_decoder_guard: _MarketDepthVenueDecoderGuard | None = None
         self._market_data_lock = asyncio.Lock()
         self._symbol_search_lock = asyncio.Lock()
         self._symbol_search_broker = None
@@ -1148,23 +1198,46 @@ class IBGatewayClient:
                 raise TradingValidationError("Market-depth client changed; create a new client")
             if self._depth_venues_poisoned_generation == generation:
                 raise TradingValidationError("Market-depth venue request unavailable until reconnect")
+            decoder = broker.client.decoder
+            if self._depth_venues_decoder is not decoder:
+                previous = self._depth_venues_decoder_guard
+                if previous is not None and previous.intact():
+                    previous.decoder.handlers[80] = previous.original
+                guard = _MarketDepthVenueDecoderGuard(decoder)
+                decoder.handlers[80] = guard.decode
+                self._depth_venues_decoder = decoder
+                self._depth_venues_decoder_guard = guard
+            guard = self._depth_venues_decoder_guard
+            if guard is None or not guard.intact():
+                self._depth_venues_poisoned_generation = generation
+                raise TradingValidationError("Market-depth venue decoder changed; reconnect before retrying")
+            if guard.poisoned and self._depth_venues_poisoned_generation != generation:
+                # The prior session's socket has been replaced; no uncorrelated
+                # callback from it can be matched to this new request.
+                guard.poisoned = False
             key = "mktDepthExchanges"
             if key in broker.wrapper._futures or key in broker.wrapper._results:
                 raise TradingValidationError("Market-depth venue request already in progress")
+            guard.failed = False
+            guard.in_request = True
             try:
                 rows = await asyncio.wait_for(broker.reqMktDepthExchangesAsync(),
                                               timeout=timeout)
-                if rows is None:
+                if rows is None or guard.failed or not guard.intact():
                     raise ValueError("Broker returned no venue response")
             except asyncio.CancelledError:
                 self._depth_venues_poisoned_generation = generation
+                guard.poisoned = True
                 raise
             except Exception:
                 self._depth_venues_poisoned_generation = generation
+                guard.poisoned = True
             else:
                 if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
                     raise TradingValidationError("Broker session changed during market-depth venue request")
                 return list(rows)
+            finally:
+                guard.in_request = False
             raise TradingValidationError("Market-depth venue request failed; reconnect before retrying")
 
     def _on_symbol_samples(self, req_id, descriptions):
