@@ -88,6 +88,19 @@ def test_valid_historical_row_remains_available():
     guard.restore()
 
 
+def test_oversized_historical_bar_frame_fails_before_retaining_rows():
+    client, broker, guard = make_guard()
+    received = []
+    broker.wrapper.historicalData = lambda req_id, bar: received.append((req_id, bar))
+
+    broker.client.decoder.interpret(["17", "100", "start", "end", "5001"])
+
+    assert received == []
+    with pytest.raises(TradingValidationError, match="historical-data observation is invalid"):
+        guard.require_historical_healthy(1)
+    guard.restore()
+
+
 def test_valid_unrelated_decoder_callback_does_not_poison_market_data():
     client, broker, guard = make_guard()
 
