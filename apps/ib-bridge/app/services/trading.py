@@ -4209,7 +4209,7 @@ class TradingService:
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
         status = str(trade.orderStatus.status)
-        self._audit_logger.info("order_cancel_requested order_id=%s status=%s", order_id, status)
+        self._audit_logger.info("order_cancel_requested")
         await self._write_audit_event(
             "order_cancel_requested",
             {"order_id": order_id, "status": status},
@@ -4602,14 +4602,7 @@ class TradingService:
                 await ack.wait(expected_trades, con_id, broker_reference, self._settings.ib_request_timeout_seconds)
                 status = str(expected_trades[0].orderStatus.status)
 
-        self._audit_logger.info(
-            "order_submitted symbol=%s action=%s quantity=%s order_type=%s order_id=%s",
-            request.symbol,
-            request.action,
-            request.quantity,
-            request.order_type,
-            order_id,
-        )
+        self._audit_logger.info("order_submitted")
         response = OrderSubmissionResponse(
             instrument_type=request.instrument_type,
             order_id=order_id,
