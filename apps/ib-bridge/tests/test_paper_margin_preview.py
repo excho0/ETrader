@@ -87,6 +87,37 @@ async def test_wrong_or_multiple_accounts_and_live_mode_are_rejected():
         assert broker._ib.client.sent == []
 
 
+async def test_managed_account_change_before_wire_rejects_without_request():
+    broker = client()
+    calls = 0
+    def accounts():
+        nonlocal calls
+        calls += 1
+        return ['DU123'] if calls < 3 else ['DU123', 'DU999']
+    broker._ib.managedAccounts = accounts
+
+    with pytest.raises(TradingValidationError, match='configured sole managed account'):
+        await broker.paper_margin_preview(query())
+
+    assert broker._ib.client.sent == []
+
+
+async def test_managed_account_change_after_wire_discards_whatif_result():
+    broker = client()
+    calls = 0
+    def accounts():
+        nonlocal calls
+        calls += 1
+        return ['DU123'] if calls < 4 else ['DU123', 'DU999']
+    broker._ib.managedAccounts = accounts
+
+    with pytest.raises(TradingValidationError, match='configured sole managed account'):
+        await broker.paper_margin_preview(query())
+
+    assert len(broker._ib.client.sent) == 1
+    assert broker._ib.client.sent[0][2].whatIf is True
+
+
 @pytest.mark.parametrize(('security','venue','price','count'), [
     ('BAG','SMART',1,1), ('NEWS','SMART',1,1), ('STK','NYSE',1,2), ('STK','OTHER',1,1),
     ('STK','SMART',0,1), ('STK','SMART',-1,1), ('STK','SMART',1,0),
