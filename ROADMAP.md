@@ -6,9 +6,11 @@ ETrader is a self-hosted Interactive Brokers bridge with REST and MCP interfaces
 
 > **Production and LIVE trading are not ready.** The running bridge is restarting and its effective settings are not production-safe. Keep real orders disabled.
 
-The latest CI-published candidate is [`ghcr.io/excho0/etrader/ib-bridge@sha256:ee387ffbc0cac78e82b39c99fb8e2d27a4696ea3b526c7b2533743c315090b4b`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), with OCI revision [`a0f2341`](https://github.com/excho0/ETrader/commit/a0f2341205bd5bcb71363029d584793b78a861ab) and numeric UID/GID `10001:10001`. It includes the merged opt-in Paper `what-if` feature from #585. I pulled it by digest and verified its image metadata. It has **not** replaced the running container.
+The latest CI-published candidate is [`ghcr.io/excho0/etrader/ib-bridge@sha256:b509a0d0cc880032dffae42b874a8e89622f9b0465c9873d05663951a787a46f`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), with OCI revision [`426375a`](https://github.com/excho0/ETrader/commit/426375a5f4020e8a33f047991ff7af0c4142667f) and numeric UID/GID `10001:10001`. It includes the merged opt-in Paper `what-if` feature from #585 and bounded, read-only execution observations from #458. I pulled it by digest and verified its image metadata. It has **not** replaced the running container.
 
 The read-only preflight of the live containers against this candidate was rerun on 2026-12-10 and found **18 blockers**. The bridge is still restarting; the active data mount is mode `0700` and owned by host UID/GID `1000:100`, so the candidate UID/GID `10001:10001` cannot access it. Other blockers include unbounded journald logging, unsafe or missing auth and risk settings, an unknown running image revision, and the non-production environment. This refreshed preflight used an isolated disposable container for the candidate mount-access check; it did not write to the data mount or contact the broker. Sanitized findings are tracked in [issue #12](https://github.com/excho0/ETrader/issues/12); the restart and mount checks were added in [#598](https://github.com/excho0/ETrader/pull/598).
+
+PR #458 is merged. Its separate Paper execution observer returned an empty seven-day UTC snapshot (`requested_since` present, not truncated) and explicitly reports incomplete history and no trading authorization. This does not establish nonempty-history parsing or completeness/recovery; continue tracking that evidence in [issue #8](https://github.com/excho0/ETrader/issues/8). No Paper trades were created to produce evidence.
 
 A fresh SQLite online-backup snapshot was staged locally and passed integrity and candidate-UID access checks. It is not an off-host backup. No cloud backup target is configured, and no maintenance window has been approved. Do not migrate or restart the broker service until a protected off-host backup, restore procedure, and maintenance window are in place.
 
@@ -42,7 +44,7 @@ Milestones are dependency-ordered. Their live state is tracked on GitHub: [04 â€
 
 ## Work currently in review
 
-- [#458](https://github.com/excho0/ETrader/pull/458) â€” bounded read-only execution observations on a separate connection. Draft; all current CI checks pass. An empty Paper snapshot was received, but it did not establish nonempty-history coverage or completeness/recovery.
+No source PR was open when this snapshot was prepared. Review current PR state on [GitHub](https://github.com/excho0/ETrader/pulls).
 
 [#585](https://github.com/excho0/ETrader/pull/585) is merged. Its supervised Paper what-if preview did not create an executable order. Do not create a Paper trade solely to satisfy a review gate. The connected runtime must be migrated and checked separately from these source changes.
 
