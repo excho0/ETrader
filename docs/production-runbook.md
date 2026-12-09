@@ -33,12 +33,13 @@ contain only non-token runtime settings; the Compose interpolation file supplies
 the two required bearer tokens. The bootstrap command creates a root-owned
 mode-`0600` interpolation file; run Compose commands that read it with `sudo`,
 as shown below.
-The production overlay configures Docker's `local` logging driver for the bridge
-and selected broker containers, with compressed rotation capped at five 10 MB
-files per container. This applies only when containers are recreated with the
-overlay. It does not change the running journald-backed containers or remove
-existing journal records; configure host access and system journal retention
-separately. See Docker's [local logging driver](https://docs.docker.com/engine/logging/drivers/local/).
+The base Compose file and production overlay configure Docker's `local` logging
+driver for the bridge and broker containers, with compressed rotation capped
+at five 10 MB files per container. This applies only when containers are
+recreated with the selected Compose model. It does not change already running
+containers or remove existing journal records; configure host access and system
+journal retention separately. See Docker's
+[local logging driver](https://docs.docker.com/engine/logging/drivers/local/).
 Application file logs use a service-owned directory with mode `0700`; log files
 and rotated files use mode `0600`. The service account must own the writable
 log directory, and `LOG_FILE_NAME` must be a file name rather than a path.
