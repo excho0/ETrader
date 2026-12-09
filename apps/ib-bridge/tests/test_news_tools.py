@@ -133,3 +133,21 @@ async def test_get_news_article_returns_article_payload() -> None:
     assert response.article_type == 0
     assert response.article_text == "<p>Body &amp; text</p><br><div>Next line</div>"
     assert response.article_text_plain == "Body & text\nNext line"
+
+
+def test_news_article_decoder_guard_bounds_and_correlates_frames() -> None:
+    from app.services.ib_client import _MAX_NEWS_ARTICLE_CHARS, _NewsArticleDecoderGuard
+
+    seen = []
+    decoder = SimpleNamespace(handlers={83: lambda fields: seen.append(fields)})
+    guard = _NewsArticleDecoderGuard(decoder)
+    decoder.handlers[83] = guard.decode
+
+    decoder.handlers[83](["83", "1", "17", "0", "article"])
+    guard.abandoned_req_ids.add(18)
+    decoder.handlers[83](["83", "1", "18", "0", "late"])
+    decoder.handlers[83](["83", "1", "19", "0", "x" * (_MAX_NEWS_ARTICLE_CHARS + 1)])
+
+    assert len(seen) == 1
+    assert seen[0][2] == "17"
+    assert guard.failed
