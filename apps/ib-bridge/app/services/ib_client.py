@@ -30,6 +30,42 @@ _MAX_DEPTH_VENUES = 4_096
 _MAX_DEPTH_VENUE_FRAME_CHARS = 1_048_576
 _MAX_NEWS_PROVIDER_ROWS = 512
 _MAX_NEWS_PROVIDER_FRAME_CHARS = 262_144
+_MAX_NEWS_ARTICLE_CHARS = 1_048_576
+
+
+class _NewsArticleDecoderGuard:
+    """Bound article bodies before the pinned SDK materializes NewsArticle."""
+
+    def __init__(self, decoder) -> None:
+        self.decoder = decoder
+        self.original = decoder.handlers.get(83)
+        if not callable(self.original):
+            raise TradingConnectionError("News-article decoder is unavailable")
+        self.abandoned_req_ids: set[int] = set()
+        self.failed = False
+
+    def decode(self, fields):
+        try:
+            if (not isinstance(fields, (list, tuple)) or len(fields) != 5
+                    or any(type(value) is not str for value in fields)
+                    or int(fields[0]) != 83):
+                raise ValueError
+            req_id, article_type = int(fields[2]), int(fields[3])
+            if not 0 < req_id < 2_147_483_647 or article_type not in (0, 1):
+                raise ValueError
+            if req_id in self.abandoned_req_ids:
+                self.abandoned_req_ids.discard(req_id)
+                return None
+            if (len(fields[4]) > _MAX_NEWS_ARTICLE_CHARS
+                    or sum(map(len, fields)) > _MAX_NEWS_ARTICLE_CHARS + 256):
+                raise ValueError
+            return self.original(fields)
+        except Exception:
+            self.failed = True
+            return None
+
+    def intact(self) -> bool:
+        return self.decoder.handlers.get(83) == self.decode
 
 
 class _MarketDepthVenueDecoderGuard:
@@ -247,6 +283,11 @@ class IBGatewayClient:
         self._execution_snapshot_last_request: float | None = None
         self._historical_news_lock = asyncio.Lock()
         self._historical_news_poisoned_generation: int | None = None
+        self._news_article_lock = asyncio.Lock()
+        self._news_article_poisoned_generation: int | None = None
+        self._news_article_decoder = None
+        self._news_article_decoder_guard: _NewsArticleDecoderGuard | None = None
+        self._news_article_guard_generation: int | None = None
         self._pnl_lock = asyncio.Lock()
         self._generic_pnl_poisoned_generation: int | None = None
         self._depth_venues_broker = None
@@ -1104,8 +1145,68 @@ class IBGatewayClient:
                 broker.errorEvent.disconnect(on_error)
 
     async def news_article(self, *, provider_code: str, article_id: str) -> object:
-        await self.ensure_connected()
-        return await self._ib.reqNewsArticleAsync(provider_code, article_id, [])
+        timeout = self._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not math.isfinite(timeout) or not 0 < timeout <= 300):
+            raise TradingValidationError("News-article request requires a finite timeout")
+        try:
+            await asyncio.wait_for(self.ensure_connected(), timeout=timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            raise TradingConnectionError("News-article connection failed or timed out") from None
+        try:
+            await asyncio.wait_for(self._news_article_lock.acquire(), timeout=timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            raise TradingConnectionError("News-article request queue timed out") from None
+        try:
+            generation, broker = self._session_generation, self._ib
+            if not self.is_connected() or type(generation) is not int or generation <= 0:
+                raise TradingConnectionError("News-article request requires a connected broker")
+            if self._news_article_poisoned_generation == generation:
+                raise TradingConnectionError("News-article request unavailable until reconnect")
+            decoder = broker.client.decoder
+            if self._news_article_decoder is not decoder:
+                previous = self._news_article_decoder_guard
+                if previous is not None and previous.intact():
+                    previous.decoder.handlers[83] = previous.original
+                guard = _NewsArticleDecoderGuard(decoder)
+                decoder.handlers[83] = guard.decode
+                self._news_article_decoder, self._news_article_decoder_guard = decoder, guard
+            guard = self._news_article_decoder_guard
+            if guard is None or not guard.intact():
+                self._news_article_poisoned_generation = generation
+                raise TradingConnectionError("News-article decoder changed; reconnect before retrying")
+            if self._news_article_guard_generation != generation:
+                guard.abandoned_req_ids.clear()
+                self._news_article_guard_generation = generation
+            req_id = broker.client.getReqId()
+            guard.failed = False
+            future = broker.wrapper.startReq(req_id)
+            broker.client.reqNewsArticle(req_id, provider_code, article_id, [])
+            try:
+                result = await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
+                if guard.failed or not self.is_connected() or self._session_generation != generation:
+                    self._news_article_poisoned_generation = generation
+                    raise TradingConnectionError("Broker returned an invalid news-article response")
+                return result
+            except asyncio.CancelledError:
+                self._news_article_poisoned_generation = generation
+                guard.abandoned_req_ids.add(req_id)
+                raise
+            except asyncio.TimeoutError:
+                self._news_article_poisoned_generation = generation
+                guard.abandoned_req_ids.add(req_id)
+                raise TradingConnectionError(
+                    "Broker news-article request timed out; reconnect before retrying"
+                ) from None
+            finally:
+                broker.wrapper._futures.pop(req_id, None)
+                broker.wrapper._results.pop(req_id, None)
+        finally:
+            self._news_article_lock.release()
 
     async def qualify_stock_contract(
         self,
