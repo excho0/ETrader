@@ -501,6 +501,7 @@ class TradingService:
                 economic_value_rule=item.evRule,
                 economic_value_multiplier=self._normalize_optional_float(item.evMultiplier) or None,
                 security_identifiers=identifiers, bond=bond, metadata_warnings=warnings,
+                include_expired=bool(contract.includeExpired),
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
                                          total_matches=len(details), truncated=len(details) > query.limit)
