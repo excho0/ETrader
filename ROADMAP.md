@@ -86,14 +86,15 @@ execution and product-specific derivative risk remain unsupported.
 Latest read-only runtime verification on 2026-12-09 reran the current `dev`
 preflight against the actual `etrader-ib-bridge` and `etrader-ib-tws`
 containers, expecting the approved candidate source revision
-`6c2080541d592f9f0e9a57ee813d7bc23b1fc666`; it reported 18 blockers. Four
-bridge/broker ports are published beyond loopback, the running bridge image has
-no valid source revision label, authentication is disabled and HTTP localhost
-bypass is enabled, stdio bypass/LIVE-order/Paper-margin-preview settings are
-not explicit, broker read-only is disabled, Paper submissions and orders
-without a usable quote are permitted, delayed-market-order blocking is
-disabled, wide-spread policy and live approval are unspecified, bearer
-credentials fail policy, and `ENV` is not `prod`.
+`6c2080541d592f9f0e9a57ee813d7bc23b1fc666`; it reported 20 blockers. Four
+bridge/broker ports are published beyond loopback, both containers use the
+unbounded host journald log driver instead of the bounded local policy, and the
+running bridge image has no valid source revision label, authentication is
+disabled and HTTP localhost bypass is enabled, stdio bypass/LIVE-order/Paper-
+margin-preview settings are not explicit, broker read-only is disabled, Paper
+submissions and orders without a usable quote are permitted,
+delayed-market-order blocking is disabled, wide-spread policy and live approval
+are unspecified, bearer credentials fail policy, and `ENV` is not `prod`.
 
 Read-only MCP calls report a connected Paper session, Paper submissions
 currently enabled, one broker position and zero open orders. Broker/local
@@ -239,7 +240,8 @@ that it is running in production.
   tests; the current `dev` update does not provide the missing Paper evidence.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The latest
-  read-only preflight against both running containers reports 18 blockers.
+  read-only preflight against both running containers reports 20 blockers,
+  including the journald logging-driver mismatch on both containers.
   The
   active bridge remains separate from this newer candidate; a coordinated
   deployment, credential migration, protected off-host backup, account
