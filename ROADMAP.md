@@ -15,7 +15,7 @@ Merged code and published container images do not change the running service.
 | --- | --- | --- |
 | 01 — Secure foundation | Protected default `dev`, CI, image publishing, issue/PR triage, scoped-token, log redaction, bounded production container-log rotation, and Paper preflight with bridge image-revision drift detection. | Apply and verify log rotation, secure existing journal/audit records and host retention/access ([#35](https://github.com/excho0/ETrader/issues/35)); secure and migrate the running bridge and broker endpoints, coordinate client credentials, and verify a fresh protected off-host backup and rollback ([#12](https://github.com/excho0/ETrader/issues/12)). |
 | 02 — Verified execution risk | Account-scoped risk observations, conservative pending-order handling, request isolation and an execution block for unverified account inputs. | Establish independently usable broker-value freshness and account-wide FX valuation ([#314](https://github.com/excho0/ETrader/issues/314), [#311](https://github.com/excho0/ETrader/issues/311)); complete durable exposure, reconciliation and failure testing ([#8](https://github.com/excho0/ETrader/issues/8)). |
-| 03 — Broker contract coverage | Read-only contract discovery, generic quotes/history, option chains and venue-aligned market-rule observations. | Validate each advertised product, venue, entitlement and operation; expand product-specific risk and remaining session protections ([#18](https://github.com/excho0/ETrader/issues/18), [#177](https://github.com/excho0/ETrader/issues/177)). Discovery does not imply order support. |
+| 03 — Broker contract coverage | Read-only contract discovery, generic quotes/history, option chains and venue-aligned market-rule observations; option/combo execution metadata and conservative non-stock portfolio-risk representation. | Validate each advertised product, venue, entitlement and operation; expand product-specific risk and remaining session protections ([#18](https://github.com/excho0/ETrader/issues/18), [#116](https://github.com/excho0/ETrader/issues/116), [#177](https://github.com/excho0/ETrader/issues/177)). Discovery does not imply order support. |
 | 04 — Live readiness | LIVE submissions are blocked in the current `dev` safeguards. | Finish prior exits, independently review the controls, verify the live account in read-only mode, and rehearse Paper recovery before considering real orders ([#9](https://github.com/excho0/ETrader/issues/9), [#15](https://github.com/excho0/ETrader/issues/15)). |
 
 The running bridge's recent journal contained account-related portfolio and
@@ -46,19 +46,19 @@ fail-closed decoder guards; #488 and #490 improve generic BAG and
 product-specific derivative risk. This candidate image has not been deployed to
 the running bridge.
 
-The latest read-only preflight with the current `dev` checker inspected both
-running bridge and broker containers using `32839ff531ff11b71e5d20156216824921ab5325`
-as the expected image revision. It reported 15 blockers: bridge,
-TWS desktop and API ports are published beyond loopback; the running bridge
-image lacks valid source revision metadata; authentication and bypass settings
-are unsafe or unavailable; broker read-only is off; Paper orders are enabled;
-orders without a usable quote are permitted; other settings are unsafe or
-unavailable; credentials fail conservative validation; and `ENV` is not
-explicitly `prod`. The connected MCP bridge still reports a ready Paper
-connection and advertises only `stock` and `forex`; that confirms connection
-health, not generic contract tool availability or account-wide readiness. No
-service was changed or restarted.
-These checks do not
+The latest read-only preflight inspected the actual bridge and TWS containers
+and reported 13 blockers: the bridge and broker ports are published beyond
+loopback; authentication is disabled and HTTP localhost bypass is enabled;
+broker read-only is disabled and Paper submissions are enabled; stdio bypass,
+LIVE-order and Paper-margin-preview settings are not explicit; bearer
+credentials fail policy; and `ENV` is not `prod`. The running bridge reports a
+ready Paper connection. Read-only observations found zero open orders and one
+position, while local/broker reconciliation reported healthy; these do not
+prove complete history or account-wide readiness. The connected MCP catalog
+still advertises only `stock` and `forex`, not the generic contract tools in
+`dev`. The checked-in Compose ports are loopback-bound and parse successfully,
+but the running containers have not been recreated with that configuration.
+No service, credential or broker state was changed. These checks do not
 establish firewall reachability, account identity, broker-side read-only
 enforcement, complete reconciliation or LIVE readiness.
 
@@ -68,12 +68,24 @@ regression guard for `ib_async.Contract`, `ComboLeg`, `DeltaNeutralContract` and
 drift that requires review but does not add contract operations or change the
 published image. The running MCP catalog and deployment remain unchanged.
 
+The merged integration now also satisfies and closes the source-level
+observation issues for option/combo metadata ([#287](https://github.com/excho0/ETrader/issues/287)),
+execution/session binding ([#439](https://github.com/excho0/ETrader/issues/439)),
+future execution timestamps ([#437](https://github.com/excho0/ETrader/issues/437)),
+ambiguous Paper order contract identities ([#443](https://github.com/excho0/ETrader/issues/443)),
+and risk open-order session binding ([#455](https://github.com/excho0/ETrader/issues/455)).
+These are code and test completions, not evidence of deployment, complete
+broker history or product-specific derivative risk. Issue [#116](https://github.com/excho0/ETrader/issues/116)
+now records its first three observation safeguards as implemented; the
+product-specific risk and execution criterion remains open.
+
 GitHub's native delete-on-merge setting is **disabled** so merges to
 intermediate PR branches cannot delete stack branches. The custom
 `Delete merged dev branches` workflow handles merged PRs targeting `dev` only;
-it keeps branches used by open PRs and uses a force-with-lease check before
-deletion. `dev` also prohibits force pushes and deletion and requires `test`
-and `Analyze Python`. The cleanup race and dependency checks remain tracked in
+it serializes per source branch, waits for post-merge events, checks open PR
+head/base usage twice, checks protection and merged SHA, and deletes with an
+exact-SHA lease. There is no atomic GitHub operation combining the final
+open-PR check with ref deletion, so the narrow race remains tracked in
 [#377](https://github.com/excho0/ETrader/issues/377). The combined integration
 review [#281](https://github.com/excho0/ETrader/pull/281) has been merged. The
 PR template and triage workflow direct normal work to `dev` and flag
@@ -140,8 +152,9 @@ that it is running in production.
   dependency and image SBOMs, tested image publication, issue
   enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `ca45bea5a0e9179f5d04da825b614880bdc0101b` passed
-  PR and push CI and published the immutable image digest above. PRs #488 and
+  drift checks. `dev` commit `08ff0e21dd66723b62436b117f545e670155b2d6` is
+  current; #538 updates the production example to the already published and
+  verified immutable image digest above. PRs #488 and
   #490 improve generic BAG and contract-detail observations; #514, #515 and
   #518 add malformed-decoder guards; #521–#528 add subsequent updates. PR #528
   adds production startup invariants for broker read-only mode and disabled
@@ -161,13 +174,18 @@ that it is running in production.
   matrix tools are not yet present in that runtime. See the runtime/source audit
   in [#18](https://github.com/excho0/ETrader/issues/18), plus
   [#22](https://github.com/excho0/ETrader/issues/22) and
-  [#177](https://github.com/excho0/ETrader/issues/177).
+  [#177](https://github.com/excho0/ETrader/issues/177). Read-only option/combo
+  execution metadata is implemented in `dev` ([#287](https://github.com/excho0/ETrader/issues/287));
+  three observation-safety criteria for other products are complete, while
+  product-specific risk remains open ([#116](https://github.com/excho0/ETrader/issues/116)).
 - **Execution observation:** [#458](https://github.com/excho0/ETrader/pull/458)
-  is the only open PR directly targeting `dev`; it remains a draft pending
-  review of its isolated-client behavior and nonempty Paper execution evidence.
+  is the only open PR directly targeting `dev`; its current head is
+  `8951a01bf713331c8879e322aa9f4269a3c0d46c`, it is 0 commits behind, and its
+  Bridge tests, Analyze Python, CodeQL and triage checks pass. It remains a
+  draft pending nonempty Paper execution evidence and history/recovery review.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The latest
-  read-only preflight against both running containers reports 15 blockers.
+  read-only preflight against both running containers reports 13 blockers.
   The
   active bridge remains separate from this newer candidate; a coordinated
   deployment, credential migration, protected off-host backup, account
