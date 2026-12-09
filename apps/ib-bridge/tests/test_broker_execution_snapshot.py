@@ -74,7 +74,9 @@ class FakeWrapper:
 
 
 class FakeWire:
-    def __init__(self, owner, mode): self.owner, self.mode, self.request = owner, mode, None
+    def __init__(self, owner, mode):
+        self.owner, self.mode, self.request = owner, mode, None
+        self.decoder = SimpleNamespace(handlers={11: lambda _fields: None})
     def getReqId(self): return 88
     def serverVersion(self): return 178
     def reqExecutions(self, req_id, query):
@@ -103,6 +105,38 @@ async def test_correlates_broker_errors_and_sends_account_filter():
     with pytest.raises(TradingConnectionError, match='rejected') as exc:
         await client.request_execution_snapshot(account='DU1')
     assert 'sensitive broker error' not in str(exc.value)
+    with pytest.raises(TradingConnectionError, match='reconnect'):
+        await client.request_execution_snapshot(account='DU1')
+
+
+def valid_execution_fields(req_id):
+    return ['11', str(req_id), '10', '123', 'ABC', 'FUT', '202612', '0', '', '100',
+            'GLOBEX', 'USD', 'ABCZ6', 'ABC', 'e.01', '20261208 12:00:00', 'DU1',
+            'GLOBEX', 'BOT', '2', '2.5', '12', '4', '0', '2', '2.5', 'ref', '', '0', '', '1']
+
+
+async def test_malformed_execution_callback_rejects_partial_snapshot_without_logging(caplog):
+    from ib_async import IB
+
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.01))
+    ib = IB()
+    ib.client.getReqId = lambda: 88
+    ib.client.serverVersion = lambda: 177
+    ib.isConnected = lambda: True
+    decoder = ib.client.decoder
+    original_handler = decoder.handlers[11]
+
+    def request(req_id, _query):
+        decoder.interpret(valid_execution_fields(req_id))
+        decoder.interpret(['11', str(req_id), '10', 'PRIVATE_MALFORMED_ROW'])
+        decoder.interpret(['55', '1', str(req_id)])
+
+    ib.client.reqExecutions = request
+    client._ib, client._session_generation = ib, 1
+    with pytest.raises(TradingConnectionError, match='malformed execution callback'):
+        await client.request_execution_snapshot(account='DU1')
+    assert decoder.handlers[11] is original_handler
+    assert 'PRIVATE_MALFORMED_ROW' not in caplog.text
     with pytest.raises(TradingConnectionError, match='reconnect'):
         await client.request_execution_snapshot(account='DU1')
 

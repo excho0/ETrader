@@ -487,19 +487,40 @@ class IBGatewayClient:
             now = asyncio.get_running_loop().time()
             if self._execution_snapshot_last_request is not None and now - self._execution_snapshot_last_request < 15:
                 raise TradingValidationError("Execution snapshots are rate limited; retry later")
+            decoder = broker.client.decoder
+            execution_handler = decoder.handlers.get(11)
+            if not callable(execution_handler):
+                self._execution_snapshot_poisoned_generation = generation
+                raise TradingConnectionError("Execution snapshot decoder is unavailable")
+            decoder_errors: list[bool] = []
             req_id = broker.client.getReqId()
             future = broker.wrapper.startReq(req_id)
             errors: list[int] = []
+
+            def guarded_execution_handler(fields):
+                try:
+                    execution_handler(fields)
+                except Exception:
+                    # ib_async.Decoder.interpret logs and suppresses handler
+                    # errors. Swallow here without payload logging, but make
+                    # the whole request fail even if execDetailsEnd follows.
+                    decoder_errors.append(True)
+
             def on_error(event_req_id, code, _message, _contract):
                 if event_req_id == req_id:
                     errors.append(code)
             broker.errorEvent.connect(on_error)
             self._execution_snapshot_last_request = now
             try:
+                decoder.handlers[11] = guarded_execution_handler
                 broker.client.reqExecutions(req_id, ExecutionFilter(acctCode=account))
                 result = await asyncio.wait_for(future, timeout=self._settings.ib_request_timeout_seconds)
                 if errors:
                     raise TradingConnectionError("Broker rejected the execution snapshot request")
+                if decoder_errors:
+                    raise TradingConnectionError("Broker returned a malformed execution callback")
+                if decoder.handlers.get(11) is not guarded_execution_handler:
+                    raise TradingConnectionError("Execution snapshot decoder changed during request")
                 if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
                     raise TradingConnectionError("Broker session changed during execution snapshot")
                 # ib_async defaults this field to False even when older broker
@@ -524,6 +545,8 @@ class IBGatewayClient:
                 raise TradingConnectionError("Broker execution snapshot failed; reconnect before retrying") from None
             finally:
                 broker.errorEvent.disconnect(on_error)
+                if decoder.handlers.get(11) is guarded_execution_handler:
+                    decoder.handlers[11] = execution_handler
 
     async def _observe_fresh_pnl(self, *, account: str, model_code: str, con_id: int | None):
         """Wait for a new callback and retire only a subscription created here."""
