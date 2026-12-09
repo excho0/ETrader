@@ -1,0 +1,11 @@
+# Optional overlay for live-account observation after production prerequisites
+# are satisfied. It intentionally keeps both order submission switches disabled.
+services:
+  ib-bridge:
+    environment:
+      IB_TARGET_MODE: "live"
+      IB_PREFERRED_MODE: "live"
+      IB_READ_ONLY: "true"
+      ALLOW_PAPER_ORDERS: "false"
+      ALLOW_LIVE_ORDERS: "false"
+      ENABLE_PAPER_MARGIN_PREVIEW: "false"
