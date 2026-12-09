@@ -2,7 +2,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from ib_async import Contract, Order, OrderStatus, Trade
+from ib_async import Contract, IB, Order, OrderStatus, Trade
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
@@ -19,11 +19,31 @@ def order(order_id, client_id, remaining):
 def client_with_snapshot(snapshot_fn, local):
     client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.03))
     client._session_generation = 1
-    client._ib = SimpleNamespace(isConnected=lambda: True, openTrades=lambda: local,
-                                 managedAccounts=lambda: ['DU123'], reqAllOpenOrdersAsync=snapshot_fn)
+    broker = IB()
+    broker.isConnected = lambda: True
+    broker.openTrades = lambda: local
+    broker.managedAccounts = lambda: ['DU123']
+    broker.reqAllOpenOrdersAsync = snapshot_fn
+    client._ib = broker
     async def connected(): pass
     client.ensure_connected = connected
     return client
+
+
+async def test_malformed_open_order_callback_rejects_partial_risk_snapshot(caplog):
+    client = client_with_snapshot(None, [])
+    decoder = client.ib.client.decoder
+    original = decoder.handlers[5]
+
+    async def snapshot():
+        decoder.interpret(['5', '88', 'PRIVATE_MALFORMED_OPEN_ORDER'])
+        return []
+
+    client.ib.reqAllOpenOrdersAsync = snapshot
+    with pytest.raises(TradingValidationError, match='snapshot failed'):
+        await client.risk_open_trades()
+    assert 'PRIVATE_MALFORMED' not in caplog.text
+    assert decoder.handlers[5] is original
 
 
 async def test_snapshot_adds_other_client_order_without_losing_pending_local_order():
