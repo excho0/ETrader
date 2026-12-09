@@ -2796,9 +2796,8 @@ class TradingService:
             average_cost = risk_number(position.avgCost)
             if quantity is None or quantity == 0:
                 continue
-            if average_cost is None:
-                warnings.append(f"Average cost is unavailable for {position.contract.symbol}.")
-                continue
+            if isinstance(position.avgCost, bool):
+                warnings.append("Average cost is invalid.")
             contract_id = getattr(position.contract, 'conId', 0)
             if type(contract_id) is not int or not 0 < contract_id < 2147483647:
                 contract_id = 0
