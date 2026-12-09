@@ -1,14 +1,21 @@
-from types import SimpleNamespace
-
 import pytest
-from ib_async import Contract, ContractDetails
+from ib_async import Contract, ContractDetails, IB
 from pydantic import ValidationError
 
 from app.core.config import Settings
-from app.core.errors import TradingValidationError
 from app.models.trading import ContractComboLeg, ContractDiscoveryRequest
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
+
+
+def _connected_client(client):
+    broker = IB()
+    broker.isConnected = lambda: True
+    client._ib = broker
+    client._session_generation = 1
+    async def connected(): pass
+    client.ensure_connected = connected
+    return broker
 
 
 @pytest.mark.parametrize("sec_type", [
@@ -51,13 +58,12 @@ async def test_discovery_preserves_contract_details_taxonomy_and_size_metadata()
 
 async def test_client_forwards_contract_identity_to_broker():
     client = IBGatewayClient(Settings(env="test"))
+    broker = _connected_client(client)
     seen = []
-    async def connected(): pass
     async def request(contract):
         seen.append(contract)
         return []
-    client.ensure_connected = connected
-    client._ib = SimpleNamespace(reqContractDetailsAsync=request, isConnected=lambda: True)
+    broker.reqContractDetailsAsync = request
     await client.discover_contracts(ContractDiscoveryRequest(sec_type="OPT", symbol="SPY", expiry="20271217",
                                                               right="C", strike=500, exchange="SMART"))
     assert seen[0].secType == "OPT" and seen[0].lastTradeDateOrContractMonth == "20271217"
@@ -74,13 +80,13 @@ async def test_client_forwards_contract_identity_to_broker():
 
 async def test_discovery_rejects_results_after_reconnect():
     client = IBGatewayClient(Settings(env="test"))
-    async def connected(): pass
+    broker = _connected_client(client)
     async def request(contract):
         client._session_generation += 1
         return []
-    client.ensure_connected = connected
-    client._ib = SimpleNamespace(reqContractDetailsAsync=request, isConnected=lambda: True)
-    with pytest.raises(TradingValidationError, match="session changed"):
+    broker.reqContractDetailsAsync = request
+    from app.core.errors import TradingConnectionError
+    with pytest.raises(TradingConnectionError, match="session changed"):
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
 
 
@@ -122,13 +128,35 @@ async def test_discovery_redacts_broker_exception():
     from app.core.errors import TradingConnectionError
 
     client = IBGatewayClient(Settings(env="test"))
-    async def connected(): pass
+    broker = _connected_client(client)
     async def request(contract): raise RuntimeError("dummy-secret-from-broker")
-    client.ensure_connected = connected
-    client._ib = SimpleNamespace(reqContractDetailsAsync=request, isConnected=lambda: True)
+    broker.reqContractDetailsAsync = request
     with pytest.raises(TradingConnectionError) as exc:
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
     assert "dummy-secret-from-broker" not in str(exc.value)
+
+
+@pytest.mark.parametrize("message_id,fields", [
+    (10, ["10", "88", "PRIVATE_MALFORMED_CONTRACT_ROW"]),
+    (18, ["18", "1", "88", "PRIVATE_MALFORMED_BOND_ROW"]),
+])
+async def test_malformed_contract_details_callback_fails_closed(message_id, fields, caplog):
+    from app.core.errors import TradingConnectionError
+
+    client = IBGatewayClient(Settings(env="test"))
+    broker = _connected_client(client)
+    decoder = broker.client.decoder
+
+    async def request(contract):
+        # ib_async normally catches and logs exceptions thrown by decoder handlers.
+        decoder.interpret(fields)
+        return []
+
+    broker.reqContractDetailsAsync = request
+    with pytest.raises(TradingConnectionError, match="malformed contract-details"):
+        await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+    assert "PRIVATE_MALFORMED" not in caplog.text
+    assert decoder.handlers[message_id] is not None
 
 
 async def test_null_client_reports_discovery_unavailable():
