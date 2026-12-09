@@ -66,6 +66,7 @@ def build_token_map(settings: Settings) -> dict[str, AuthPrincipal]:
 class StaticTokenVerifier(TokenVerifier):
     def __init__(self, settings: Settings) -> None:
         self._tokens = build_token_map(settings)
+        self._resource = settings.mcp_http_resource_server_url
 
     async def verify_token(self, token: str) -> AccessToken | None:
         principal = self._tokens.get(token)
@@ -77,7 +78,7 @@ class StaticTokenVerifier(TokenVerifier):
             client_id="etrader-static-client",
             scopes=sorted(principal.scopes),
             expires_at=None,
-            resource=None,
+            resource=self._resource,
         )
 
 
