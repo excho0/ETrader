@@ -36,6 +36,20 @@ async def test_malformed_persistent_open_order_callback_invalidates_cache_reads(
     guard.restore()
 
 
+@pytest.mark.parametrize("message_id", [3, 5])
+async def test_malformed_order_status_or_open_order_invalidates_cache_reads(message_id, caplog):
+    client, broker, guard = make_client()
+    fields = (["3", "1", "PRIVATE_MALFORMED_ORDER_STATUS_ROW"] if message_id == 3
+              else ["5", "PRIVATE_MALFORMED_OPEN_ORDER_ROW"])
+
+    broker.client.decoder.interpret(fields)
+
+    with pytest.raises(TradingConnectionError, match="open-order cache is invalid"):
+        await client.open_trades()
+    assert "PRIVATE_MALFORMED" not in caplog.text
+    guard.restore()
+
+
 async def test_malformed_open_order_invalidates_snapshot_even_when_end_follows(caplog):
     client, broker, guard = make_client()
     decoder = broker.client.decoder
@@ -51,6 +65,8 @@ async def test_malformed_open_order_invalidates_snapshot_even_when_end_follows(c
     assert "PRIVATE_MALFORMED" not in caplog.text
     assert decoder.handlers[5] is guard.guards[5]
     guard.restore()
+    assert decoder.logger is guard.original_logger
+    assert decoder.interpret == guard.original_interpret
 
 
 def test_restore_preserves_callbacks_replaced_by_another_owner():
@@ -66,3 +82,21 @@ def test_restore_preserves_callbacks_replaced_by_another_owner():
     guard.restore()
 
     assert broker.client.decoder.handlers[5] is replacement
+
+
+def test_restore_preserves_decoder_hooks_replaced_by_another_owner():
+    client = IBGatewayClient(Settings(env="test"))
+    broker = IB()
+    client._ib = broker
+    guard = RiskOpenOrderCacheDecoderGuard(client, broker, generation=1)
+
+    def replacement_interpret(fields):
+        return None
+
+    replacement_logger = object()
+    broker.client.decoder.interpret = replacement_interpret
+    broker.client.decoder.logger = replacement_logger
+    guard.restore()
+
+    assert broker.client.decoder.interpret is replacement_interpret
+    assert broker.client.decoder.logger is replacement_logger
