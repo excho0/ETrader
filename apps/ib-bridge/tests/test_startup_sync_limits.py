@@ -23,6 +23,22 @@ def test_position_callback_limit_fails_before_retaining_overflow(monkeypatch):
     assert [item.contract.conId for item in broker.wrapper.positions['DU1'].values()] == [101]
 
 
+def test_configured_position_budget_bounds_a_startup_burst_before_retaining_overflow():
+    broker = IB()
+    limit = startup_sync_guard._STARTUP_CALLBACK_LIMITS['position']
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            for con_id in range(1, limit + 2):
+                broker.wrapper.position('DU1', Contract(conId=con_id), 1, 10)
+            broker.connectedEvent.emit()
+
+    retained = broker.wrapper.positions['DU1']
+    assert len(retained) == limit
+    assert limit in retained
+    assert limit + 1 not in retained
+
+
 def test_decoder_dispatch_uses_startup_callback_limit(monkeypatch):
     broker = IB()
     monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'position', 1)
