@@ -211,10 +211,11 @@ that it is running in production.
   product-specific risk remains open ([#116](https://github.com/excho0/ETrader/issues/116)).
 - **Execution observation:** [#458](https://github.com/excho0/ETrader/pull/458)
   directly targets `dev`; its current head is
-  `4daace60c87eae63d6c10c73bc8a4fa70ab1a86e`, synchronized through application
-  commit `b4771f31d810af2a0411f35842c3b073dc9459b1`, based on `dev` at that
-  commit. The synchronized local bridge suite passes 1,800 tests; CI is running
-  on this head. It remains a draft
+  `e675b3d1335b4953d3a319c2c34cd19ee48ed23b`, synchronized through application
+  revision `b4771f31d810af2a0411f35842c3b073dc9459b1` and candidate pin #557,
+  based on current `dev` at `1fe1c32833a6102af99b723beac17f3361010f5a`. The
+  synchronized local bridge suite passes 1,800 tests; Bridge CI, CodeQL,
+  Analyze Python and triage pass on this head. It remains a draft
   pending nonempty Paper execution evidence and history/recovery review.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The latest
