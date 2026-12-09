@@ -168,6 +168,24 @@ account-value freshness or FX exposure and cannot authorize LIVE orders.
   bridge and selected broker container must both be recreated for host port
   bindings to take effect. Preflight and broker/client checks remain mandatory.
 
+### Rotate the IBKR Paper Trading password
+
+IBKR broker login credentials are separate from the bridge's bearer tokens. If
+the Paper Trading password must be rotated, use IBKR's
+[Paper account password reset](https://www.interactivebrokers.com/support/faq/content/change-password-paper-account-28229874):
+log into the live Client Portal, then open **User menu → Settings → Account
+Settings → Account Configuration → Paper Trading Account** and choose **Reset
+Paper Trading Password**. Confirm the correct Paper username in the portal.
+
+Update the password only in the protected env file selected by
+`IB_TWS_ENV_FILE` (or `IB_GATEWAY_ENV_FILE` for Gateway); keep the file owner-only
+and never put the value in Git, chat, screenshots, shell history, or command
+output. Schedule the broker-container restart because it will disconnect the
+Paper TWS/Gateway session. After restart, confirm the UI is in Paper trading
+mode, the API reconnects, and the bridge still has both order-submission switches
+off. Inspect any Paper orders in the broker UI; a restart does not establish
+their status.
+
 All new Paper submissions are temporarily blocked until broker account-value freshness
 and account-wide FX exposure are independently verified. The local receipt time
 of an account summary is not proof that its underlying values are current. Existing
