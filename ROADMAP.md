@@ -6,9 +6,9 @@ ETrader is a self-hosted Interactive Brokers bridge with REST and MCP interfaces
 
 > **Production and LIVE trading are not ready.** The running bridge is restarting and its effective settings are not production-safe. Keep real orders disabled.
 
-The latest CI-published bridge image contains the runtime source from [`9136a6a`](https://github.com/excho0/ETrader/commit/9136a6a9e3691f76eee3e108d5519aafb38f9db0), including host-side preflight checks for restart loops and active data-mount access. Later `dev` changes affect only the roadmap, Compose defaults, and documentation. The candidate image is [`ghcr.io/excho0/etrader/ib-bridge@sha256:d36c8edce938d7db1cb4699200722b4948bc9156ff74eef5d6b3ac336ff39516`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), with OCI revision `9136a6a9e3691f76eee3e108d5519aafb38f9db0` and numeric UID/GID `10001:10001`. I pulled it locally and verified the digest, revision label, and user. It has **not** replaced the running container.
+The latest CI-published candidate is [`ghcr.io/excho0/etrader/ib-bridge@sha256:ee387ffbc0cac78e82b39c99fb8e2d27a4696ea3b526c7b2533743c315090b4b`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), with OCI revision [`a0f2341`](https://github.com/excho0/ETrader/commit/a0f2341205bd5bcb71363029d584793b78a861ab) and numeric UID/GID `10001:10001`. It includes the merged opt-in Paper `what-if` feature from #585. I pulled it by digest and verified its image metadata. It has **not** replaced the running container.
 
-The read-only preflight of the live containers against this candidate was rerun on 2026-12-10 and found **18 blockers**. The bridge is still restarting; the active data mount is mode `0700` and owned by host UID/GID `1000:100`, so the candidate UID/GID `10001:10001` cannot access it. Other blockers include unbounded journald logging, unsafe or missing auth and risk settings, an unknown running image revision, and the non-production environment. The probe did not write to the data mount or contact the broker. Sanitized findings are tracked in [issue #12](https://github.com/excho0/ETrader/issues/12); the restart and mount checks were added in [#598](https://github.com/excho0/ETrader/pull/598).
+The read-only preflight of the live containers against this candidate was rerun on 2026-12-10 and found **18 blockers**. The bridge is still restarting; the active data mount is mode `0700` and owned by host UID/GID `1000:100`, so the candidate UID/GID `10001:10001` cannot access it. Other blockers include unbounded journald logging, unsafe or missing auth and risk settings, an unknown running image revision, and the non-production environment. This refreshed preflight used an isolated disposable container for the candidate mount-access check; it did not write to the data mount or contact the broker. Sanitized findings are tracked in [issue #12](https://github.com/excho0/ETrader/issues/12); the restart and mount checks were added in [#598](https://github.com/excho0/ETrader/pull/598).
 
 A fresh SQLite online-backup snapshot was staged locally and passed integrity and candidate-UID access checks. It is not an off-host backup. No cloud backup target is configured, and no maintenance window has been approved. Do not migrate or restart the broker service until a protected off-host backup, restore procedure, and maintenance window are in place.
 
@@ -32,6 +32,8 @@ Milestones are dependency-ordered. Their live state is tracked on GitHub: [04 �
 
 **Delivered in source:** the capability matrix covers all 18 contract security types exposed by the locked `ib_async` 2.1.0 `Contract.create` factory, with a CI inventory guard for contract and `ContractDetails` fields. Source paths include generic discovery, quotes, history, portfolio and open-order observations, option-chain discovery, market-rule/venue observations, and explicit combo observations. Unknown security types receive a conditional generic read fallback only.
 
+**Delivered in source:** PR #585 adds an opt-in, production-disabled Paper margin `what-if` path gated by the uniquely qualified contract’s broker-advertised order types and venues. An operator-supervised Paper preview on one AAPL stock contract returned margin and commission fields with both executable-order switches off. This validates the preview transport for that stock only; it does not validate every contract type.
+
 **Exit criteria:** verify advertised operations against each contract, venue, entitlement, and data mode; implement and validate product-aware risk and Paper execution separately. Contract discovery or a quote does not mean a product is safe to value or trade. See [#18](https://github.com/excho0/ETrader/issues/18), [#22](https://github.com/excho0/ETrader/issues/22), [#23](https://github.com/excho0/ETrader/issues/23), and [#24](https://github.com/excho0/ETrader/issues/24).
 
 ### 04 — Live readiness
@@ -40,10 +42,9 @@ Milestones are dependency-ordered. Their live state is tracked on GitHub: [04 �
 
 ## Work currently in review
 
-- [#458](https://github.com/excho0/ETrader/pull/458) — bounded read-only execution observations on a separate connection. Draft; all current CI checks pass. It still needs a nonempty Paper observation and completeness/recovery review.
-- [#585](https://github.com/excho0/ETrader/pull/585) — opt-in Paper margin what-if for uniquely qualified, broker-supported contracts. Draft; all current CI checks pass. It still needs an operator-supervised Paper broker check. It is not product risk or order authorization.
+- [#458](https://github.com/excho0/ETrader/pull/458) — bounded read-only execution observations on a separate connection. Draft; all current CI checks pass. An empty Paper snapshot was received, but it did not establish nonempty-history coverage or completeness/recovery.
 
-Do not create a Paper trade solely to satisfy either review gate. The connected runtime must be migrated and checked separately from these source changes.
+[#585](https://github.com/excho0/ETrader/pull/585) is merged. Its supervised Paper what-if preview did not create an executable order. Do not create a Paper trade solely to satisfy a review gate. The connected runtime must be migrated and checked separately from these source changes.
 
 ## Repository operations
 
