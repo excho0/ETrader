@@ -17,7 +17,7 @@ def make_guard():
     return client, broker, guard
 
 
-@pytest.mark.parametrize("message_id", [1, 21, 99])
+@pytest.mark.parametrize("message_id", [1, 2, 21, 99])
 def test_malformed_market_data_callbacks_fail_closed_without_logging(message_id, caplog):
     client, broker, guard = make_guard()
 
@@ -26,6 +26,33 @@ def test_malformed_market_data_callbacks_fail_closed_without_logging(message_id,
     with pytest.raises(TradingConnectionError, match="market-data observation is invalid"):
         guard.require_healthy(1)
     assert "PRIVATE_TICK_CANARY" not in caplog.text
+    guard.restore()
+
+
+@pytest.mark.parametrize("frame", [
+    ["2", "6", "100", "0", "PRIVATE_SIZE_CANARY"],
+    ["2", "6", "100", "0"],
+])
+def test_malformed_tick_size_is_rejected_without_raw_frame_logging(frame, caplog):
+    client, broker, guard = make_guard()
+
+    broker.client.decoder.interpret(frame)
+
+    with pytest.raises(TradingConnectionError, match="market-data observation is invalid"):
+        guard.require_healthy(1)
+    assert "PRIVATE_SIZE_CANARY" not in caplog.text
+    guard.restore()
+
+
+def test_valid_tick_size_callback_is_preserved():
+    client, broker, guard = make_guard()
+    received = []
+    broker.wrapper.tickSize = lambda req_id, tick_type, size: received.append((req_id, tick_type, size))
+
+    broker.client.decoder.interpret(["2", "6", "100", "0", "5.0"])
+
+    guard.require_healthy(1)
+    assert received == [(100, 0, 5.0)]
     guard.restore()
 
 
