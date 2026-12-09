@@ -25,17 +25,22 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest application source and artifact evidence: [#556](https://github.com/excho0/ETrader/pull/556)
-merged directly to `dev` as `b4771f31d810af2a0411f35842c3b073dc9459b1`.
+Latest application source and artifact evidence: [#560](https://github.com/excho0/ETrader/pull/560)
+merged directly to `dev` as `33777d56d3384e42bf305304f1703c729ae7c45b`.
 Bridge CI, CodeQL, Analyze Python, triage and tested-image publication passed.
 The immutable image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:3ca65593b7eddccb3148a921570bb568f32198d0cfc1610d3ff14d9d01f27d1b`
-was pulled and its OCI revision label matched that source commit; it runs as
-UID:GID `10001:10001`. #556 rejects non-finite price/size and historical
-numeric callbacks before retaining them, and routes account-summary reads
-through a request-scoped observer that preserves all managed accounts and the
-complete upstream tag set. This candidate is pinned in `.env.production.example`
-with the approved revision; it has not been deployed to the running bridge.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:577707199db20497cf3ee6ba4b12404e814ff70320d403a97e7f7f93ba68548a`
+was published from the exact tested CI artifact for that source revision.
+#560 rejects malformed market-rule frames before the SDK can log raw decoder
+errors or return incomplete price bands. The production example pins this
+candidate and revision; it has not been deployed to the running bridge.
+
+Earlier [#556](https://github.com/excho0/ETrader/pull/556), merged as
+`b4771f31d810af2a0411f35842c3b073dc9459b1`, rejects non-finite price/size and
+historical numeric callbacks before retaining them, and routes account-summary
+reads through a request-scoped observer that preserves all managed accounts
+and the complete upstream tag set. That candidate was verified at
+`sha256:3ca65593b7eddccb3148a921570bb568f32198d0cfc1610d3ff14d9d01f27d1b`.
 
 Earlier [#553](https://github.com/excho0/ETrader/pull/553) bounds each
 historical frame to 5,000 bars/4 MiB, validates values before accumulation, and
@@ -181,8 +186,9 @@ that it is running in production.
   enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
   drift checks. The latest application revision is
-  `b4771f31d810af2a0411f35842c3b073dc9459b1`; the production example now pins
-  its verified image digest. PR #556 closes numeric decoder and guarded-account
+  `33777d56d3384e42bf305304f1703c729ae7c45b`; the production example pins its
+  tested image digest. PR #560 guards malformed market-rule decoding; #556
+  closes numeric decoder and guarded-account
   summary gaps; #553 bounds historical frames; #550 guards malformed size
   ticks; #544 bounds contract details, while #547 makes three risk guardrails
   explicit in Compose and preflight. PRs #488 and
@@ -210,13 +216,9 @@ that it is running in production.
   three observation-safety criteria for other products are complete, while
   product-specific risk remains open ([#116](https://github.com/excho0/ETrader/issues/116)).
 - **Execution observation:** [#458](https://github.com/excho0/ETrader/pull/458)
-  directly targets `dev`; its current head is
-  `e675b3d1335b4953d3a319c2c34cd19ee48ed23b`, synchronized through application
-  revision `b4771f31d810af2a0411f35842c3b073dc9459b1` and candidate pin #557,
-  based on current `dev` at `1fe1c32833a6102af99b723beac17f3361010f5a`. The
-  synchronized local bridge suite passes 1,800 tests; Bridge CI, CodeQL,
-  Analyze Python and triage pass on this head. It remains a draft
-  pending nonempty Paper execution evidence and history/recovery review.
+  directly targets `dev`; it remains a draft pending nonempty Paper execution
+  evidence and history/recovery review. Its latest bridge suite passed 1,800
+  tests; the current `dev` update does not provide the missing Paper evidence.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The latest
   read-only preflight against both running containers reports 18 blockers.
