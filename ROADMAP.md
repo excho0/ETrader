@@ -76,25 +76,29 @@ utilities. Earlier #518 and #511–#515 add additional fail-closed decoder guard
 #488 and #490 improve generic BAG and `ContractDetails` discovery. Combo
 execution and product-specific derivative risk remain unsupported.
 
-The latest read-only preflight ran the updated `dev` checker against the actual
-bridge and TWS containers with expected image source revision
-`b4771f31d810af2a0411f35842c3b073dc9459b1`; it reported 18 blockers. Four
+Latest read-only runtime verification on 2026-12-09 ran the current `dev`
+preflight against the actual `etrader-ib-bridge` and `etrader-ib-tws`
+containers, expecting source revision
+`8b60a8a14b6afed131bdc5b9e55f65fc19a3c366`; it reported 18 blockers. Four
 bridge/broker ports are published beyond loopback, the running bridge image has
 no valid source revision label, authentication is disabled and HTTP localhost
 bypass is enabled, stdio bypass/LIVE-order/Paper-margin-preview settings are
 not explicit, broker read-only is disabled, Paper submissions and orders
 without a usable quote are permitted, delayed-market-order blocking is
 disabled, wide-spread policy and live approval are unspecified, bearer
-credentials fail policy, and `ENV` is not `prod`. The running bridge reports a ready Paper connection.
-Read-only observations found zero open orders and one position, while
-local/broker reconciliation reported healthy; these do not prove complete
-history or account-wide readiness. The connected MCP catalog still advertises
-only `stock` and `forex`, not the generic contract tools in `dev`. The
-checked-in Compose ports are loopback-bound and parse successfully, but the
-running containers have not been recreated with that configuration. No
-service, credential or broker state was changed. These checks do not
-establish firewall reachability, account identity, broker-side read-only
-enforcement, complete reconciliation or LIVE readiness.
+credentials fail policy, and `ENV` is not `prod`.
+
+Read-only MCP calls report a connected Paper session, Paper submissions
+currently enabled, one broker position and zero open orders. Broker/local
+reconciliation is healthy at the observed snapshot. The connected MCP catalog
+still advertises only `stock` and `forex`, not the generic contract tools in
+`dev`. The checked-in Compose ports are loopback-bound and parse successfully,
+but the running containers have not been recreated with that configuration.
+The verified candidate image from #564 is now pinned in
+`.env.production.example` by PR #566; it remains undeployed. No service,
+credential or broker state was changed. These checks do not establish firewall
+reachability, account identity, broker-side read-only enforcement, complete
+history or account-wide readiness, or LIVE readiness.
 
 The later [#492](https://github.com/excho0/ETrader/pull/492) adds a field-level
 regression guard for `ib_async.Contract`, `ComboLeg`, `DeltaNeutralContract` and
