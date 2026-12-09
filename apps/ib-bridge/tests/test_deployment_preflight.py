@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.deployment_preflight import _inspect, assess as _assess
+from scripts.deployment_preflight import _candidate_findings, _inspect, _inspect_candidate, assess as _assess
 
 
 AGENT_SECRET = "agent-private-token-0123456789abcdef"
@@ -144,6 +144,100 @@ def test_inspect_reads_only_the_bridge_image_revision_label(monkeypatch):
     result = _inspect("bridge")
     assert result["_ImageRevision"] == EXPECTED_REVISION
     assert len(calls) == 2 and calls[1][2] == "inspect"
+
+
+def test_candidate_image_inspection_reads_only_user_and_revision(monkeypatch):
+    calls = []
+
+    def inspect(args, **kwargs):
+        calls.append(args)
+        value = '"10001:10001"' if "Config.User" in args[4] else f'"{EXPECTED_REVISION}"'
+        return SimpleNamespace(stdout=value)
+
+    monkeypatch.setattr(subprocess, "run", inspect)
+    user, revision = _inspect_candidate("example/bridge@sha256:" + "1" * 64)
+    assert (user, revision) == ("10001:10001", EXPECTED_REVISION)
+    assert len(calls) == 2
+    assert all("Config.Env" not in " ".join(args) for args in calls)
+
+
+@pytest.mark.parametrize(
+    ("image_user", "expected_code"),
+    [(None, "candidate_image_user_unsafe"), ("root", "candidate_image_user_unsafe"),
+     ("0:0", "candidate_image_user_unsafe"), ("10001:10001", None)],
+)
+def test_candidate_user_must_be_explicit_numeric_non_root(image_user, expected_code, monkeypatch):
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate",
+                        lambda _image: (image_user, EXPECTED_REVISION))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    codes = {item["code"] for item in _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, "/srv/etrader/ib-bridge", EXPECTED_REVISION)}
+    if expected_code:
+        assert expected_code in codes
+    else:
+        assert not codes
+
+
+@pytest.mark.parametrize(
+    ("returncode", "expected_code"),
+    [(0, None), (1, "candidate_data_dir_access_unsafe")],
+)
+def test_candidate_data_directory_is_checked_without_writing(returncode, expected_code, monkeypatch):
+    calls = []
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate",
+                        lambda _image: ("10001:10001", EXPECTED_REVISION))
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(returncode=returncode)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    codes = {item["code"] for item in _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, "/srv/etrader/ib-bridge", EXPECTED_REVISION)}
+    if expected_code:
+        assert expected_code in codes
+    else:
+        assert not codes
+    args, kwargs = calls[0]
+    assert args[0:4] == ["docker", "run", "--rm", "--network"]
+    assert args[4] == "none" and "--read-only" in args and "--user" in args
+    assert "--mount" in args and args[-1].startswith("import os, stat, sys")
+    assert "os.scandir(path)" in args[-1] and "os.access(path" in args[-1]
+    assert "open(" not in args[-1]
+    assert kwargs["timeout"] == 30
+
+
+def test_candidate_image_must_be_digest_pinned_and_data_path_absolute(monkeypatch):
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("candidate image should not be inspected")
+
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate", unexpected)
+    codes = {item["code"] for item in _candidate_findings("example/bridge:latest", "/srv/data", EXPECTED_REVISION)}
+    assert codes == {"candidate_image_not_pinned"}
+
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate",
+                        lambda _image: ("10001:10001", EXPECTED_REVISION))
+    codes = {item["code"] for item in _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, "relative/data", EXPECTED_REVISION)}
+    assert "candidate_data_dir_unknown" in codes
+
+
+@pytest.mark.parametrize(
+    ("revision", "expected_code"),
+    [(None, "candidate_image_revision_unknown"),
+     ("b" * 40, "candidate_image_revision_mismatch")],
+)
+def test_unapproved_candidate_is_never_started(revision, expected_code, monkeypatch):
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate",
+                        lambda _image: ("10001:10001", revision))
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("unapproved candidate must not be run")
+
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    codes = {item["code"] for item in _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, "/srv/etrader/ib-bridge", EXPECTED_REVISION)}
+    assert expected_code in codes
 
 
 @pytest.mark.parametrize("target", ["bridge", "broker"])
