@@ -83,10 +83,10 @@ utilities. Earlier #518 and #511–#515 add additional fail-closed decoder guard
 #488 and #490 improve generic BAG and `ContractDetails` discovery. Combo
 execution and product-specific derivative risk remain unsupported.
 
-Latest read-only runtime verification on 2026-12-09 ran the current `dev`
+Latest read-only runtime verification on 2026-12-09 reran the current `dev`
 preflight against the actual `etrader-ib-bridge` and `etrader-ib-tws`
-containers, expecting source revision
-`8b60a8a14b6afed131bdc5b9e55f65fc19a3c366`; it reported 18 blockers. Four
+containers, expecting the approved candidate source revision
+`6c2080541d592f9f0e9a57ee813d7bc23b1fc666`; it reported 18 blockers. Four
 bridge/broker ports are published beyond loopback, the running bridge image has
 no valid source revision label, authentication is disabled and HTTP localhost
 bypass is enabled, stdio bypass/LIVE-order/Paper-margin-preview settings are
