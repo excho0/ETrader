@@ -1,4 +1,7 @@
 import logging
+import stat
+
+import pytest
 
 from app.core.logging import configure_logging
 
@@ -109,3 +112,37 @@ def test_framework_warnings_are_redacted(tmp_path):
         handler.flush()
     assert 'PRIVATE_CANARY_987' not in path.read_text()
     assert 'Sensitive diagnostic details withheld' in path.read_text()
+
+
+def test_log_directory_files_and_rotations_are_private(tmp_path):
+    path = tmp_path / 'private-logs' / 'bridge.log'
+    configure_logging('DEBUG', log_path=str(path), max_bytes=100, backup_count=2)
+    logger = logging.getLogger('uvicorn.app.trading')
+    for index in range(20):
+        logger.info('private log rotation record %s', index)
+    for handler in logging.getLogger('uvicorn').handlers:
+        handler.flush()
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    log_files = [path, *(path.parent / f'{path.name}.{index}' for index in range(1, 3))]
+    existing = [candidate for candidate in log_files if candidate.exists()]
+    assert len(existing) >= 2
+    assert all(stat.S_IMODE(candidate.stat().st_mode) == 0o600 for candidate in existing)
+
+
+def test_log_file_symlink_is_rejected(tmp_path):
+    target = tmp_path / 'target.log'
+    target.write_text('do not follow')
+    path = tmp_path / 'bridge.log'
+    path.symlink_to(target)
+    with pytest.raises(OSError):
+        configure_logging('INFO', log_path=str(path))
+
+
+@pytest.mark.parametrize('name', ['../outside.log', 'nested/bridge.log', '..', ''])
+def test_log_file_name_cannot_escape_log_directory(name):
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, log_file_name=name)

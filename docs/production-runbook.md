@@ -37,6 +37,9 @@ files per container. This applies only when containers are recreated with the
 overlay. It does not change the running journald-backed containers or remove
 existing journal records; configure host access and system journal retention
 separately. See Docker's [local logging driver](https://docs.docker.com/engine/logging/drivers/local/).
+Application file logs use a service-owned directory with mode `0700`; log files
+and rotated files use mode `0600`. The service account must own the writable
+log directory, and `LOG_FILE_NAME` must be a file name rather than a path.
 The application rejects `ENV=prod` startup unless `IB_READ_ONLY=true` and
 Paper/LIVE order submissions and Paper margin what-if are disabled.
 The overlay uses Compose's `!override` and `!reset` tags, which require Docker
