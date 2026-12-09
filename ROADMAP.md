@@ -25,15 +25,17 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest source and artifact evidence: [#526](https://github.com/excho0/ETrader/pull/526)
-merged directly to `dev` as `511905ab736386f3dad59487a606e05890d40355`.
+Latest source and artifact evidence: [#528](https://github.com/excho0/ETrader/pull/528)
+merged directly to `dev` as `03909b8645656b186493ea2d6ff90ee70a03757f`.
 Bridge CI, CodeQL, post-merge checks and tested-image publication passed. The
 immutable image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:41cdd9443e554cc4fe298d28ef88ea02127b8ca6896b40f39abe116e03f6b6af`
-was published from the tested image artifact for that commit. PR #526 adds a
-production invariant and preflight blocker for permitting orders without a
-usable quote. PRs #521–#524 add non-stock symbol-search coverage and encrypted,
-quarantined SQLite backup utilities. Earlier #518 and #514–#515 add fail-closed
+`ghcr.io/excho0/etrader/ib-bridge@sha256:d1b64a323dcc20b68b6d4c03314a54bb72bf8d315eddf266f103ae2c114f242f`
+was published from the tested image artifact for that commit. PR #526 blocks
+production when orders without a usable quote are permitted; #528 adds startup
+invariants requiring broker read-only mode and disabling Paper, LIVE and Paper
+margin what-if order paths in production.
+PRs #521–#524 add non-stock symbol-search coverage and encrypted, quarantined
+SQLite backup utilities. Earlier #518 and #514–#515 add fail-closed
 malformed decoder guards; #488 and #490 improve generic BAG and `ContractDetails`
 discovery. The latest changes do not add combo execution or product-specific
 derivative risk. This candidate image has not been deployed to the running
@@ -130,11 +132,12 @@ that it is running in production.
   dependency and image SBOMs, tested image publication, issue
   enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `511905ab736386f3dad59487a606e05890d40355` passed
+  drift checks. `dev` commit `03909b8645656b186493ea2d6ff90ee70a03757f` passed
   PR and push CI and published the immutable image digest above. PRs #488 and
   #490 improve generic BAG and contract-detail observations; #514, #515 and
-  #518 add malformed-decoder guards; #521–#526 add subsequent updates. This
-  candidate has not been deployed.
+  #518 add malformed-decoder guards; #521–#528 add subsequent updates. PR #528
+  adds production startup invariants for broker read-only mode and disabled
+  order paths. This candidate has not been deployed.
 - **Risk and account readiness remain gated:** account values and account-wide
   FX exposure are not independently verified by the connected runtime; the
   execution safeguard in `dev` blocks submissions when those inputs are
