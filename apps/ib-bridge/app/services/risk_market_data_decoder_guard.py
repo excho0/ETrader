@@ -13,6 +13,8 @@ class RiskMarketDataDecoderGuard:
     """
 
     _MESSAGE_IDS = (1, 2, 17, 21, 99)  # priceSizeTick, tickSize, historicalData, option computation, tickByTick
+    _MAX_HISTORICAL_BARS_PER_FRAME = 5_000
+    _MAX_HISTORICAL_FRAME_CHARS = 4_194_304
 
     def __init__(self, client, broker, generation: int):
         self.client = client
@@ -30,6 +32,9 @@ class RiskMarketDataDecoderGuard:
             def guarded(fields, _original=original, _message_id=message_id):
                 if _message_id == 2:
                     return self._tick_size(fields)
+                if _message_id == 17 and not self._historical_frame_is_bounded(fields):
+                    self.historical_failed = True
+                    return None
                 try:
                     return _original(fields)
                 except Exception:
@@ -44,6 +49,29 @@ class RiskMarketDataDecoderGuard:
             self.guards[message_id] = guarded
         for message_id, guarded in self.guards.items():
             self.handlers[message_id] = guarded
+
+    @classmethod
+    def _historical_frame_is_bounded(cls, fields) -> bool:
+        """Bound historical bars before ib_async appends them to its result list."""
+        try:
+            if not isinstance(fields, (list, tuple)) or len(fields) < 5:
+                return False
+            if any(not isinstance(value, str) for value in fields):
+                return False
+            req_id = int(fields[1])
+            count = int(fields[4])
+            if req_id <= 0 or count < 0 or count > cls._MAX_HISTORICAL_BARS_PER_FRAME:
+                return False
+            expected_fields = 5 + count * 8
+            if len(fields) != expected_fields or sum(map(len, fields)) > cls._MAX_HISTORICAL_FRAME_CHARS:
+                return False
+            for index in range(5, expected_fields, 8):
+                for value in fields[index + 1:index + 7]:
+                    float(value)
+                int(fields[index + 7])
+            return True
+        except (TypeError, ValueError, OverflowError):
+            return False
 
     def _tick_size(self, fields):
         """Decode tickSize explicitly because ib_async.wrap swallows parse errors."""
