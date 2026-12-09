@@ -2,7 +2,7 @@ import pytest
 from ib_async import Contract, IB
 
 from app.core.config import Settings
-from app.core.errors import TradingConnectionError
+from app.core.errors import TradingConnectionError, TradingValidationError
 from app.services.ib_client import IBGatewayClient
 from app.services.risk_market_data_decoder_guard import RiskMarketDataDecoderGuard
 
@@ -53,6 +53,51 @@ def test_valid_tick_size_callback_is_preserved():
 
     guard.require_healthy(1)
     assert received == [(100, 0, 5.0)]
+    guard.restore()
+
+
+def test_malformed_historical_row_rejects_partial_response_without_blocking_quotes(caplog):
+    client, broker, guard = make_guard()
+    decoder = broker.client.decoder
+    valid = ["17", "100", "start", "end", "1", "20261209", "1", "2", "0.5", "1.5", "100", "1.2", "1"]
+    malformed = ["17", "100", "start", "end", "1", "20261209", "PRIVATE_HISTORY_CANARY", "2", "0.5", "1.5", "100", "1.2", "1"]
+
+    decoder.interpret(valid)
+    decoder.interpret(malformed)
+    decoder.interpret(["52", "100", "start", "end"])
+
+    with pytest.raises(TradingValidationError, match="historical-data observation is invalid"):
+        guard.require_historical_healthy(1)
+    guard.require_healthy(1)
+    assert "PRIVATE_HISTORY_CANARY" not in caplog.text
+    guard.restore()
+
+
+def test_valid_historical_row_remains_available():
+    client, broker, guard = make_guard()
+    received = []
+    broker.wrapper.historicalData = lambda req_id, bar: received.append((req_id, bar))
+
+    broker.client.decoder.interpret(
+        ["17", "100", "start", "end", "1", "20261209", "1", "2", "0.5", "1.5", "100", "1.2", "1"]
+    )
+
+    guard.require_historical_healthy(1)
+    assert len(received) == 1
+    assert received[0][0] == 100
+    guard.restore()
+
+
+def test_oversized_historical_bar_frame_fails_before_retaining_rows():
+    client, broker, guard = make_guard()
+    received = []
+    broker.wrapper.historicalData = lambda req_id, bar: received.append((req_id, bar))
+
+    broker.client.decoder.interpret(["17", "100", "start", "end", "5001"])
+
+    assert received == []
+    with pytest.raises(TradingValidationError, match="historical-data observation is invalid"):
+        guard.require_historical_healthy(1)
     guard.restore()
 
 

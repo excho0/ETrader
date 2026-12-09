@@ -1,6 +1,6 @@
 """Fail closed on malformed market-data callbacks for the current IB session."""
 
-from app.core.errors import TradingConnectionError
+from app.core.errors import TradingConnectionError, TradingValidationError
 
 
 class RiskMarketDataDecoderGuard:
@@ -12,7 +12,9 @@ class RiskMarketDataDecoderGuard:
     before trusting another observation after such a failure.
     """
 
-    _MESSAGE_IDS = (1, 2, 21, 99)  # priceSizeTick, tickSize, tickOptionComputation, tickByTick
+    _MESSAGE_IDS = (1, 2, 17, 21, 99)  # priceSizeTick, tickSize, historicalData, option computation, tickByTick
+    _MAX_HISTORICAL_BARS_PER_FRAME = 5_000
+    _MAX_HISTORICAL_FRAME_CHARS = 4_194_304
 
     def __init__(self, client, broker, generation: int):
         self.client = client
@@ -24,22 +26,52 @@ class RiskMarketDataDecoderGuard:
         if any(not callable(handler) for handler in self.originals.values()):
             raise TradingConnectionError("Broker market-data decoder is unavailable")
         self.failed = False
+        self.historical_failed = False
         self.guards = {}
         for message_id, original in self.originals.items():
             def guarded(fields, _original=original, _message_id=message_id):
                 if _message_id == 2:
                     return self._tick_size(fields)
+                if _message_id == 17 and not self._historical_frame_is_bounded(fields):
+                    self.historical_failed = True
+                    return None
                 try:
                     return _original(fields)
                 except Exception:
                     # Decoder.interpret otherwise logs raw quote fields and
                     # suppresses the exception, which can leave a partial tick.
-                    self.failed = True
+                    if _message_id == 17:
+                        self.historical_failed = True
+                    else:
+                        self.failed = True
                     return None
 
             self.guards[message_id] = guarded
         for message_id, guarded in self.guards.items():
             self.handlers[message_id] = guarded
+
+    @classmethod
+    def _historical_frame_is_bounded(cls, fields) -> bool:
+        """Bound historical bars before ib_async appends them to its result list."""
+        try:
+            if not isinstance(fields, (list, tuple)) or len(fields) < 5:
+                return False
+            if any(not isinstance(value, str) for value in fields):
+                return False
+            req_id = int(fields[1])
+            count = int(fields[4])
+            if req_id <= 0 or count < 0 or count > cls._MAX_HISTORICAL_BARS_PER_FRAME:
+                return False
+            expected_fields = 5 + count * 8
+            if len(fields) != expected_fields or sum(map(len, fields)) > cls._MAX_HISTORICAL_FRAME_CHARS:
+                return False
+            for index in range(5, expected_fields, 8):
+                for value in fields[index + 1:index + 7]:
+                    float(value)
+                int(fields[index + 7])
+            return True
+        except (TypeError, ValueError, OverflowError):
+            return False
 
     def _tick_size(self, fields):
         """Decode tickSize explicitly because ib_async.wrap swallows parse errors."""
@@ -70,6 +102,15 @@ class RiskMarketDataDecoderGuard:
         if generation != self.generation or self.failed:
             raise TradingConnectionError(
                 "Broker market-data observation is invalid after a callback or session change; reconnect required"
+            )
+
+    def require_historical_healthy(self, generation: int) -> None:
+        """Reject partial historical responses after a decoder failure."""
+        if not self.intact():
+            self.historical_failed = True
+        if generation != self.generation or self.historical_failed:
+            raise TradingValidationError(
+                "Broker historical-data observation is invalid after a callback or session change; reconnect required"
             )
 
     def restore(self) -> None:

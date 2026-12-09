@@ -1464,6 +1464,8 @@ class IBGatewayClient:
             finally:
                 broker.errorEvent.disconnect(on_error)
             check_session()
+            if self._risk_market_data_decoder_guard is not None:
+                self._risk_market_data_decoder_guard.require_historical_healthy(generation)
             normalized = list(bars or [])
             self._logger.info(
                 "Historical bars response symbol=%s exchange=%s primary_exchange=%s market_data_type=%s bar_count=%s",
