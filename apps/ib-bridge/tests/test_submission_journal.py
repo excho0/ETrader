@@ -144,13 +144,16 @@ async def test_observation_matches_reference_and_account_without_resolving(journ
     async def accounts(): return ["DU123"]
     async def trades(): return [trade("DU123", reference + "-0"), trade("DU999", reference + "-0"),
                                 trade("DU123", reference + "-9")]
-    async def fills(): return [fill("DU123", reference + "-0", "ok"), fill("DU999", reference + "-0", "wrong")]
+    async def fills(*, account):
+        assert account == "DU123"
+        return [fill("DU123", reference + "-0", "ok"), fill("DU999", reference + "-0", "wrong")], False
     service = TradingService(Settings(env="test"))
-    service._client = SimpleNamespace(managed_accounts=accounts, open_trades=trades, fills=fills,
+    service._client = SimpleNamespace(managed_accounts=accounts, risk_open_trades=trades, request_execution_snapshot=fills,
                                        _session_generation=1, is_connected=lambda: True)
     observed = await service.observe_unresolved_submission("req-1")
     assert len(observed.orders) == 1 and observed.orders[0].contract_id == 99
     assert [item.execution_id for item in observed.fills] == ["ok"]
+    assert observed.observed_at.tzinfo is not None
     assert "Missing records do not prove" in observed.notice
     with pytest.raises(TradingValidationError, match="unresolved"):
         journal.replay("order", request(), account="DU123")
@@ -171,8 +174,8 @@ async def test_observation_rejects_reconnect_during_snapshot(journal_db):
     async def trades():
         client._session_generation += 1
         return []
-    async def fills(): return []
-    client = SimpleNamespace(managed_accounts=accounts, open_trades=trades, fills=fills,
+    async def fills(*, account): return [], False
+    client = SimpleNamespace(managed_accounts=accounts, risk_open_trades=trades, request_execution_snapshot=fills,
                              _session_generation=1, is_connected=lambda: True)
     service = TradingService(Settings(env="test"))
     service._client = client
@@ -361,8 +364,10 @@ async def test_unresolved_observation_rejects_account_change_without_reconnect(j
         calls += 1
         return ["DU123"] if calls == 1 else ["DU123", "DU999"]
     async def empty(): return []
+    async def execution_snapshot(*, account): return [], False
     service = TradingService(Settings(env="test"))
-    service._client = SimpleNamespace(managed_accounts=accounts, open_trades=empty, fills=empty,
+    service._client = SimpleNamespace(managed_accounts=accounts, risk_open_trades=empty,
+                                       request_execution_snapshot=execution_snapshot,
                                        _session_generation=1, is_connected=lambda: True)
     with pytest.raises(TradingValidationError, match="managed accounts changed"):
         await service.observe_unresolved_submission("req-1")
