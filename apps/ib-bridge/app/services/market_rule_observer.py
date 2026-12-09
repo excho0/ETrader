@@ -35,9 +35,44 @@ class MarketRuleObserver:
         self.cache = {}
         self.original = self.ib.wrapper.marketRule
         self.ib.wrapper.marketRule = self._on_rule
+        self.decoder = self.ib.client.decoder
+        self.original_decoder = self.decoder.handlers.get(93)
+        if not callable(self.original_decoder):
+            raise TradingConnectionError('Market rule decoder is unavailable')
+        self.decoder.handlers[93] = self._decode_rule
 
     def _hooks_intact(self):
-        return self.client.ib is self.ib and self.ib.wrapper.marketRule == self._on_rule
+        return (self.client.ib is self.ib and self.ib.client.decoder is self.decoder
+                and self.decoder.handlers.get(93) == self._decode_rule
+                and self.ib.wrapper.marketRule == self._on_rule)
+
+    def _decode_rule(self, fields):
+        """Catch malformed market-rule frames before Decoder.interpret logs them."""
+        try:
+            rule_id = int(fields[2])
+            band_count = int(fields[3])
+        except (IndexError, TypeError, ValueError, OverflowError):
+            for state in self.owned.values():
+                if state is not None and not state['ended']:
+                    state['invalid'] = True
+            return None
+
+        state = self.owned.get(rule_id)
+        if rule_id in self.owned and (state is None or state['ended']):
+            return None
+        # Validate the frame shape before the SDK's decoder indexes band values.
+        if band_count < 0 or band_count > MAX_BANDS or len(fields) != 4 + band_count * 2:
+            if state is not None:
+                state['invalid'] = True
+            return None
+        try:
+            return self.original_decoder(fields)
+        except Exception:
+            # Decoder.interpret normally logs the entire frame and suppresses
+            # parsing errors. Never let malformed callback data bless a partial result.
+            if state is not None:
+                state['invalid'] = True
+            return None
 
     def _on_rule(self, rule_id, increments):
         if rule_id not in self.owned:

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 import pytest
 from ib_async import IB, PriceIncrement
@@ -205,6 +206,43 @@ async def test_other_rule_can_be_observed_after_one_rule_times_out():
     assert not result.from_cache and client.sent == [26, 27]
     with pytest.raises(TradingConnectionError, match="new client"):
         await observer.observe(26)
+
+
+async def test_decoder_parse_failure_after_valid_band_invalidates_result_without_logging_frame(caplog):
+    client = Client("timeout")
+    observer = MarketRuleObserver(client)
+    decoder = client.ib.client.decoder
+
+    def request(rule_id):
+        decoder.interpret(["93", "1", str(rule_id), "1", "0", "0.01"])
+        decoder.interpret(["93", "1", str(rule_id), "1", "0", "PRIVATE_MARKET_RULE_CANARY"])
+        decoder.interpret(["93", "1", str(rule_id), "0"])
+
+    client.ib.client.reqMarketRule = request
+    with caplog.at_level(logging.ERROR, logger="ib_async.Decoder"):
+        with pytest.raises(TradingConnectionError):
+            await observer.observe(26)
+
+    assert observer.owned[26] is None
+    assert "marketRule-26" not in client.ib.wrapper._futures
+    assert "PRIVATE_MARKET_RULE_CANARY" not in caplog.text
+
+
+async def test_decoder_rejects_bad_band_count_without_logging_raw_frame(caplog):
+    client = Client("timeout")
+    observer = MarketRuleObserver(client)
+    decoder = client.ib.client.decoder
+
+    def request(rule_id):
+        decoder.interpret(["93", "1", str(rule_id), "513", *(["0", "0.01"] * 513)])
+        decoder.interpret(["93", "1", str(rule_id), "0"])
+
+    client.ib.client.reqMarketRule = request
+    with caplog.at_level(logging.ERROR, logger="ib_async.Decoder"):
+        with pytest.raises(TradingConnectionError):
+            await observer.observe(26)
+    assert "marketRule-26" not in client.ib.wrapper._futures
+    assert "513" not in caplog.text
 
 async def test_queue_timeout_does_not_send_a_request():
     client = Client()
