@@ -186,6 +186,7 @@ class DiscoveredContract(BaseModel):
     security_identifiers: list[SecurityIdentifier] = Field(default_factory=list)
     bond: BondContractDetails | None = None
     metadata_warnings: list[str] = Field(default_factory=list)
+    include_expired: bool = False
 
 
 class ContractDiscoveryResponse(BaseModel):
