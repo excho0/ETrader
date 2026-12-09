@@ -41,6 +41,19 @@ async def test_bond_details_preserve_identifiers_and_mark_defaults_unknown():
     assert result.economic_value_rule == "rate" and result.economic_value_multiplier == 2
 
 
+async def test_discovery_response_preserves_include_expired_contract_identity():
+    service = TradingService(Settings(env="test"))
+    item = ContractDetails(contract=Contract(secType="FUT", conId=123, symbol="ES",
+                                             includeExpired=True))
+    async def discover(query): return [item]
+    service._client.discover_contracts = discover
+
+    result = (await service.discover_contracts(ContractDiscoveryRequest(
+        con_id=123, sec_type="FUT", symbol="ES", include_expired=True))).results[0]
+
+    assert result.include_expired is True
+
+
 async def test_delta_neutral_and_contract_identity_are_forwarded_to_broker():
     client = IBGatewayClient(Settings(env="test"))
     broker = _connected_broker(client)
