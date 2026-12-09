@@ -1,13 +1,12 @@
-import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from eventkit import Event
+from ib_async import DeltaNeutralContract
 
 from app.core.config import Settings
-from app.core.errors import TradingConnectionError, TradingValidationError
-from app.services.ib_client import IBGatewayClient
+from app.core.errors import TradingValidationError
+from app.services.bounded_execution_collector import BoundedExecutions
 from app.services.trading import TradingService
 
 
@@ -66,88 +65,26 @@ async def test_snapshot_limit_is_explicit():
     assert len(result.executions) == 2000 and result.observed_count == 2001 and result.truncated
 
 
-class FakeWrapper:
-    def __init__(self): self.futures = {}
-    def startReq(self, key):
-        self.futures[key] = asyncio.get_running_loop().create_future()
-        return self.futures[key]
+async def test_bounded_snapshot_reports_count_as_lower_bound():
+    rows = tuple(fill(execution_id=f'e.{i}') for i in range(2000))
+    service = fake_service([])
+    async def snapshot(*, account):
+        return BoundedExecutions(rows, 2001, True), True
+    service._client.request_execution_snapshot = snapshot
+    result = await service.get_broker_execution_snapshot()
+    assert len(result.executions) == 2000 and result.observed_count == 2001
+    assert result.truncated and result.observed_count_is_lower_bound
+    assert not result.history_complete and not result.authorizes_trading
 
 
-class FakeWire:
-    def __init__(self, owner, mode):
-        self.owner, self.mode, self.request = owner, mode, None
-        self.decoder = SimpleNamespace(handlers={11: lambda _fields: None})
-    def getReqId(self): return 88
-    def serverVersion(self): return 178
-    def reqExecutions(self, req_id, query):
-        self.request = (req_id, query)
-        if self.mode == 'error':
-            self.owner.wrapper.futures[req_id].set_result([])
-            self.owner.errorEvent.emit(req_id, 200, 'sensitive broker error', None)
-        elif self.mode == 'success':
-            self.owner.errorEvent.emit(999, 200, 'unrelated', None)
-            self.owner.wrapper.futures[req_id].set_result([fill()])
 
 
-def wire_client(mode):
-    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.01))
-    ib = SimpleNamespace(wrapper=FakeWrapper(), errorEvent=Event(), isConnected=lambda: True)
-    ib.client = FakeWire(ib, mode)
-    client._ib, client._session_generation = ib, 1
-    return client
 
 
-async def test_correlates_broker_errors_and_sends_account_filter():
-    client = wire_client('success')
-    rows, revision_supported = await client.request_execution_snapshot(account='DU1')
-    assert revision_supported is True and len(rows) == 1 and client._ib.client.request[1].acctCode == 'DU1'
-    client = wire_client('error')
-    with pytest.raises(TradingConnectionError, match='rejected') as exc:
-        await client.request_execution_snapshot(account='DU1')
-    assert 'sensitive broker error' not in str(exc.value)
-    with pytest.raises(TradingConnectionError, match='reconnect'):
-        await client.request_execution_snapshot(account='DU1')
 
 
-def valid_execution_fields(req_id):
-    return ['11', str(req_id), '10', '123', 'ABC', 'FUT', '202612', '0', '', '100',
-            'GLOBEX', 'USD', 'ABCZ6', 'ABC', 'e.01', '20261208 12:00:00', 'DU1',
-            'GLOBEX', 'BOT', '2', '2.5', '12', '4', '0', '2', '2.5', 'ref', '', '0', '', '1']
 
 
-async def test_malformed_execution_callback_rejects_partial_snapshot_without_logging(caplog):
-    from ib_async import IB
-
-    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.01))
-    ib = IB()
-    ib.client.getReqId = lambda: 88
-    ib.client.serverVersion = lambda: 177
-    ib.isConnected = lambda: True
-    decoder = ib.client.decoder
-    original_handler = decoder.handlers[11]
-
-    def request(req_id, _query):
-        decoder.interpret(valid_execution_fields(req_id))
-        decoder.interpret(['11', str(req_id), '10', 'PRIVATE_MALFORMED_ROW'])
-        decoder.interpret(['55', '1', str(req_id)])
-
-    ib.client.reqExecutions = request
-    client._ib, client._session_generation = ib, 1
-    with pytest.raises(TradingConnectionError, match='malformed execution callback'):
-        await client.request_execution_snapshot(account='DU1')
-    assert decoder.handlers[11] is original_handler
-    assert 'PRIVATE_MALFORMED_ROW' not in caplog.text
-    with pytest.raises(TradingConnectionError, match='reconnect'):
-        await client.request_execution_snapshot(account='DU1')
-
-
-async def test_timeout_keeps_request_registered_and_blocks_retry():
-    client = wire_client('timeout')
-    with pytest.raises(asyncio.TimeoutError):
-        await client.request_execution_snapshot(account='DU1')
-    assert 88 in client._ib.wrapper.futures
-    with pytest.raises(TradingConnectionError, match='reconnect'):
-        await client.request_execution_snapshot(account='DU1')
 
 
 def test_http_snapshot_requires_scoped_token():
@@ -171,11 +108,6 @@ def test_http_snapshot_requires_scoped_token():
         assert response.json()['history_complete'] is False and response.json()['authorizes_trading'] is False
 
 
-async def test_repeated_snapshot_is_rate_limited_on_same_client():
-    client = wire_client('success')
-    await client.request_execution_snapshot(account='DU1')
-    with pytest.raises(TradingValidationError, match='rate limited'):
-        await client.request_execution_snapshot(account='DU1')
 
 
 async def test_snapshot_rejects_reconnect_during_request():
@@ -195,10 +127,6 @@ async def test_old_protocol_does_not_claim_price_revision_is_final():
     async def old_snapshot(*, account): return [row], False
     service._client.request_execution_snapshot = old_snapshot
     assert (await service.get_broker_execution_snapshot()).executions[0].pending_price_revision is None
-    client = wire_client('success')
-    client._ib.client.serverVersion = lambda: 177
-    _, supported = await client.request_execution_snapshot(account='DU1')
-    assert supported is False
 
 
 async def test_option_and_supplied_combo_leg_metadata_are_observations_only():
@@ -220,6 +148,18 @@ async def test_option_and_supplied_combo_leg_metadata_are_observations_only():
     assert second.combo_legs[0].contract_id == 1 and second.combo_legs[0].action == 'BUY'
     assert third.combo_legs_observed_count is None and third.combo_legs == []
     assert 'may be missing or incomplete' in result.notice
+    assert not result.history_complete and not result.authorizes_trading
+
+
+async def test_preserves_delta_neutral_contract_metadata_without_authorizing_trading():
+    row = fill(execution_id='delta-neutral.01')
+    row.contract.deltaNeutralContract = DeltaNeutralContract(conId=456, delta=0.35, price=12.5)
+
+    result = await fake_service([row]).get_broker_execution_snapshot()
+
+    assert result.executions[0].delta_neutral.contract_id == 456
+    assert result.executions[0].delta_neutral.delta == 0.35
+    assert result.executions[0].delta_neutral.price == 12.5
     assert not result.history_complete and not result.authorizes_trading
 
 
@@ -248,36 +188,8 @@ async def test_snapshot_rejects_unknown_or_changing_broker_mode():
         await service.get_broker_execution_snapshot()
 
 
-async def test_request_rejects_replacement_and_disconnects_original_error_listener():
-    client = wire_client('timeout')
-    client._settings.ib_request_timeout_seconds = 1
-    original = client._ib
-    task = asyncio.create_task(client.request_execution_snapshot(account='DU1'))
-    await asyncio.sleep(0)
-    assert len(original.errorEvent) == 1
-    replacement = SimpleNamespace(errorEvent=Event(), isConnected=lambda: True)
-    client._ib = replacement
-    original.wrapper.futures[88].set_result([fill()])
-    with pytest.raises(TradingConnectionError, match='session changed'):
-        await task
-    assert len(original.errorEvent) == 0 and len(replacement.errorEvent) == 0
-    assert client._execution_snapshot_poisoned_generation == 1
 
 
-async def test_cancel_after_replacement_cleans_original_listener_and_poisoned_request():
-    client = wire_client('timeout')
-    client._settings.ib_request_timeout_seconds = 1
-    original = client._ib
-    task = asyncio.create_task(client.request_execution_snapshot(account='DU1'))
-    await asyncio.sleep(0)
-    replacement = SimpleNamespace(errorEvent=Event(), isConnected=lambda: True)
-    client._ib = replacement
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert len(original.errorEvent) == 0 and len(replacement.errorEvent) == 0
-    assert 88 in original.wrapper.futures
-    assert client._execution_snapshot_poisoned_generation == 1
 
 
 @pytest.mark.parametrize('phase', ['request', 'account_recheck'])
@@ -299,26 +211,3 @@ async def test_service_rejects_broker_replacement_even_with_same_generation(phas
         service._client.managed_accounts = managed
     with pytest.raises(TradingValidationError, match='session changed'):
         await service.get_broker_execution_snapshot()
-
-
-async def test_late_old_connection_error_does_not_poison_reconnected_request():
-    client = wire_client('timeout')
-    client._settings.ib_request_timeout_seconds = 1
-    original = client._ib
-    first = asyncio.create_task(client.request_execution_snapshot(account='DU1'))
-    await asyncio.sleep(0)
-    first.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await first
-    replacement = SimpleNamespace(wrapper=FakeWrapper(), errorEvent=Event(), isConnected=lambda: True)
-    replacement.client = FakeWire(replacement, 'timeout')
-    client._ib = replacement
-    client._session_generation = 2
-    client._execution_snapshot_last_request = None  # Model the elapsed rate-limit interval.
-    second = asyncio.create_task(client.request_execution_snapshot(account='DU1'))
-    await asyncio.sleep(0)
-    original.errorEvent.emit(88, 200, 'late old error', None)
-    replacement.wrapper.futures[88].set_result([fill()])
-    result, revision_supported = await second
-    assert len(result) == 1 and revision_supported
-    assert len(original.errorEvent) == len(replacement.errorEvent) == 0

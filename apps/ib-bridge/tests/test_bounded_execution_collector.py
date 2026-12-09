@@ -1,0 +1,279 @@
+import asyncio
+import struct
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from ib_async import ComboLeg, Contract, DeltaNeutralContract, Execution, IB
+from eventkit import Event
+from ib_async.util import globalErrorEvent
+
+from app.core.errors import TradingConnectionError
+from app.services.bounded_execution_collector import BoundedExecutionCollector, _install_wire_limit, observe_isolated_executions
+
+
+def execution(execution_id='one'):
+    return Execution(execId=execution_id, acctNumber='DU1', time=datetime.now(UTC))
+
+
+async def test_collects_matching_callbacks_without_shared_mutation():
+    collector = BoundedExecutionCollector(42, limit=2)
+    contract = Contract(conId=123, symbol='ABC')
+    fill = execution()
+    collector.on_execution(99, contract, fill)
+    collector.on_end(99)
+    assert not collector.future.done()
+    collector.on_execution(42, contract, fill)
+    contract.symbol, fill.execId = 'CHANGED', 'changed'
+    collector.on_end(42)
+    result = await collector.future
+    assert result.observed_at_least == 1 and not result.truncated
+    assert result.fills[0].contract.symbol == 'ABC' and result.fills[0].execution.execId == 'one'
+
+
+async def test_preserves_bounded_combo_and_delta_neutral_contract_metadata():
+    collector = BoundedExecutionCollector(42)
+    contract = Contract(secType='BAG', symbol='SPX', strike=5000, right='C')
+    contract.comboLegs = [ComboLeg(conId=i + 1, ratio=1, action='BUY', exchange='SMART') for i in range(17)]
+    contract.deltaNeutralContract = DeltaNeutralContract(conId=123, delta=0.25, price=1.5)
+    collector.on_execution(42, contract, execution())
+    contract.comboLegs[0].action = 'SELL'
+    contract.deltaNeutralContract.price = 99
+    collector.on_end(42)
+
+    result = await collector.future
+    saved = result.fills[0].contract
+    assert len(saved.comboLegs) == 17 and saved.comboLegs[0].action == 'BUY'
+    assert saved.deltaNeutralContract.conId == 123 and saved.deltaNeutralContract.price == 1.5
+    assert saved.strike == 5000 and saved.right == 'C'
+
+
+async def test_overflow_reports_lower_bound_and_ignores_late_callbacks():
+    collector = BoundedExecutionCollector(42, limit=2)
+    for i in range(100):
+        collector.on_execution(42, Contract(), execution(str(i)))
+    result = await collector.future
+    assert result.truncated and result.observed_at_least == 3 and len(result.fills) == 2
+    collector.on_end(42)
+
+
+@pytest.mark.parametrize('kind', ['text', 'nested', 'integer'])
+async def test_unsafe_metadata_fails_without_broker_data_in_error(kind):
+    collector = BoundedExecutionCollector(42, max_text=8)
+    contract, fill = Contract(), execution()
+    if kind == 'text':
+        fill.execId = 'sensitive broker value'
+    elif kind == 'nested':
+        contract.comboLegs = [object()]
+    else:
+        contract.conId = 1 << 1000
+    collector.on_execution(42, contract, fill)
+    with pytest.raises(TradingConnectionError, match='safe bounds') as exc:
+        await collector.future
+    assert 'sensitive' not in str(exc.value)
+
+
+async def test_rejects_combo_metadata_above_leg_bound():
+    collector = BoundedExecutionCollector(42)
+    contract = Contract(secType='BAG')
+    contract.comboLegs = [ComboLeg() for _ in range(101)]
+    collector.on_execution(42, contract, execution())
+    with pytest.raises(TradingConnectionError, match='safe bounds'):
+        await collector.future
+
+
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')])
+async def test_non_finite_execution_metadata_is_rejected(value):
+    collector = BoundedExecutionCollector(42)
+    fill = execution()
+    fill.avgPrice = value
+    collector.on_execution(42, Contract(), fill)
+    with pytest.raises(TradingConnectionError, match='safe bounds'):
+        await collector.future
+
+
+async def test_error_correlation_and_cancel_ignore_late_callbacks():
+    collector = BoundedExecutionCollector(42)
+    collector.on_error(99, 200, 'other', None)
+    assert not collector.future.done()
+    collector.on_error(42, 200, 'private broker message', None)
+    with pytest.raises(TradingConnectionError) as exc:
+        await collector.future
+    assert 'private' not in str(exc.value)
+    cancelled = BoundedExecutionCollector(43)
+    cancelled.future.cancel()
+    cancelled.on_execution(43, Contract(), execution())
+    cancelled.on_end(43)
+    assert cancelled.future.cancelled()
+
+
+class FakeBroker:
+    def __init__(self, mode='success'):
+        self.mode = mode
+        self.wrapper = SimpleNamespace(reset=lambda: None)
+        self.errorEvent = Event()
+        self.client = self
+        self.conn = SimpleNamespace(hasData=Event())
+        self.conn.hasData.connect(self._onSocketHasData)
+        self.decoder = SimpleNamespace(handlers={11: lambda fields: None})
+        self._data = b''
+        self.disconnected = False
+        self.request = None
+
+    async def connectAsync(self, host, port, client_id, timeout):
+        self.connected = (host, port, client_id)
+
+    def getAccounts(self):
+        return ['DU1']
+
+    def managedAccounts(self):
+        return ['DU1']
+
+    def getReqId(self):
+        return 42
+
+    def serverVersion(self):
+        return 178
+
+    def isReady(self):
+        return True
+
+    def reqExecutions(self, request_id, query):
+        self.request = (request_id, query.acctCode)
+        if self.mode == 'success':
+            self.wrapper.execDetails(request_id, Contract(symbol='ABC'), execution())
+            self.wrapper.execDetailsEnd(request_id)
+        elif self.mode == 'error':
+            self.errorEvent.emit(request_id, 200, 'private detail', None)
+        elif self.mode in ('decoder', 'malformed'):
+            fields = ['11', str(request_id), '10', '123', 'ABC', 'STK', '', '0', '',
+                '', 'SMART', 'USD', 'ABC', 'NMS', 'synthetic.01', '20261208 12:00:00 UTC',
+                'DU1', 'NYSE', 'BOT', '2', '10.5', '100', '1', '0', '2', '10.5', 'reference',
+                '', '0', '', '1', '0']
+            self.decoder.interpret(fields)
+            if self.mode == 'malformed':
+                fields[19] = 'invalid-sensitive-quantity'
+                self.decoder.interpret(fields)
+            self.decoder.handlers[55](['55', '1', str(request_id)])
+
+    def disconnect(self):
+        self.disconnected = True
+
+    def _onSocketHasData(self, data):
+        self._data += data
+
+
+async def test_isolated_observation_uses_account_filter_and_disconnects():
+    broker = FakeBroker()
+    result, revision_supported = await observe_isolated_executions(
+        host='127.0.0.1', port=7497, client_id=50, account='DU1', timeout=1, broker_factory=lambda: broker)
+    assert broker.connected == ('127.0.0.1', 7497, 50) and broker.request == (42, 'DU1')
+    assert broker.disconnected and revision_supported and len(result.fills) == 1
+
+
+async def test_nonempty_execution_uses_real_library_decoder_without_cache_mutation():
+    broker = FakeBroker('decoder')
+    library = IB()
+    broker.wrapper, broker.decoder = library.wrapper, library.client.decoder
+    broker.decoder.serverVersion = 178
+    result, revision_supported = await observe_isolated_executions(
+        host='127.0.0.1', port=7497, client_id=50, account='DU1', timeout=1, broker_factory=lambda: broker)
+    assert broker.disconnected and revision_supported and not result.truncated
+    row = result.fills[0]
+    assert row.contract.conId == 123 and row.contract.symbol == 'ABC'
+    assert row.execution.execId == 'synthetic.01' and row.execution.shares == 2 and row.execution.price == 10.5
+    assert row.execution.pendingPriceRevision is False and not library.wrapper.fills
+
+
+async def test_malformed_execution_fails_even_if_end_follows(caplog):
+    broker = FakeBroker('malformed')
+    library = IB()
+    broker.wrapper, broker.decoder = library.wrapper, library.client.decoder
+    broker.decoder.serverVersion = 178
+    with pytest.raises(TradingConnectionError, match='could not be decoded') as exc:
+        await observe_isolated_executions(host='127.0.0.1', port=7497, client_id=50,
+                                         account='DU1', timeout=1, broker_factory=lambda: broker)
+    assert broker.disconnected and 'invalid-sensitive-quantity' not in str(exc.value)
+    assert 'invalid-sensitive-quantity' not in caplog.text
+
+
+@pytest.mark.parametrize('mode', ['timeout', 'error', 'account'])
+async def test_isolated_observation_disconnects_on_failure(mode):
+    broker = FakeBroker(mode)
+    expected = asyncio.TimeoutError if mode == 'timeout' else TradingConnectionError
+    with pytest.raises(expected):
+        await observe_isolated_executions(host='127.0.0.1', port=7497, client_id=50,
+            account='OTHER' if mode == 'account' else 'DU1', timeout=0.01, broker_factory=lambda: broker)
+    assert broker.disconnected
+
+
+async def test_isolated_observation_disconnects_on_cancellation():
+    broker = FakeBroker('timeout')
+    task = asyncio.create_task(observe_isolated_executions(
+        host='127.0.0.1', port=7497, client_id=50, account='DU1', timeout=1, broker_factory=lambda: broker))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert broker.disconnected
+
+
+async def test_changed_secondary_managed_accounts_are_rejected():
+    broker = FakeBroker()
+    calls = 0
+    def managed():
+        nonlocal calls
+        calls += 1
+        return ['DU1'] if calls == 1 else ['DU2']
+    broker.managedAccounts = managed
+    with pytest.raises(TradingConnectionError, match='session changed'):
+        await observe_isolated_executions(host='127.0.0.1', port=7497, client_id=50,
+                                         account='DU1', timeout=1, broker_factory=lambda: broker)
+    assert broker.disconnected
+
+
+def test_wire_limit_rejects_fragmented_oversize_header_before_payload():
+    broker = FakeBroker()
+    violations = []
+    _install_wire_limit(broker, lambda: violations.append(True))
+    header = struct.pack('>I', 65537)
+    broker.conn.hasData.emit(header[:2])
+    assert not broker.disconnected
+    broker.conn.hasData.emit(header[2:])
+    assert violations == [True] and broker.disconnected and len(broker._data) == 2
+
+
+def test_wire_limit_rejects_oversized_batch_and_accepts_small_data():
+    broker = FakeBroker()
+    violations = []
+    _install_wire_limit(broker, lambda: violations.append(True))
+    broker.conn.hasData.emit(struct.pack('>I', 3) + b'abc')
+    assert not broker.disconnected
+    broker.conn.hasData.emit(b'x' * 65541)
+    assert broker.disconnected and violations == [True]
+
+
+async def test_dedicated_wrapper_disconnect_does_not_emit_global_error():
+    broker = FakeBroker('timeout')
+    broker.wrapper = IB().wrapper
+    other = IB()
+    other.wrapper.fills['existing'] = object()
+    global_errors = []
+    def on_global_error(error):
+        global_errors.append(error)
+    globalErrorEvent.connect(on_global_error)
+    try:
+        task = asyncio.create_task(observe_isolated_executions(host='127.0.0.1', port=1,
+            client_id=50, account='DU1', timeout=1, broker_factory=lambda: broker))
+        for _ in range(20):
+            if broker.request is not None:
+                break
+            await asyncio.sleep(0)
+        assert broker.request is not None
+        broker.wrapper.connectionClosed()
+        with pytest.raises(TradingConnectionError, match='connection closed'):
+            await task
+        assert global_errors == [] and 'existing' in other.wrapper.fills and broker.disconnected
+    finally:
+        globalErrorEvent.disconnect(on_global_error)

@@ -11,18 +11,31 @@ strings; no currency conversion, multiplier valuation or daily total is implied.
 IBKR's response depends on the active account, permissions, API connection and
 TWS/Gateway execution-history configuration. The broker documents a default
 midnight boundary and different historical availability between TWS and Gateway;
-it does not make this endpoint a complete ledger. Rows are limited to 2,000,
-with the original count and an explicit truncation flag. An empty result does
+it does not make this endpoint a complete ledger. Rows are limited to 2,000.
+When `truncated` is true, `observed_count` is a lower bound and
+`observed_count_is_lower_bound` is true. An empty result does
 not prove there were no executions. Even an untruncated result is marked
 `history_complete=false` and `authorizes_trading=false`.
 
 The query uses a request-specific broker error ID, verifies that the session and
 managed-account list remain stable, and imposes a per-client cooldown. This is
-not a fleet-wide IBKR pacing guarantee. IBKR provides no cancellation for the
-execution request; after timeout, cancellation or a broker error, the client
-blocks another execution snapshot until reconnect. The request can update the
-underlying library's in-memory fill cache; it does not submit orders or resolve
-unsettled intents.
+not a fleet-wide IBKR pacing guarantee. Set `IB_EXECUTION_OBSERVER_CLIENT_ID` to
+a unique, nonzero ID reserved exclusively for this observer and distinct from
+`IB_CLIENT_ID`; otherwise the endpoint is unavailable. The short-lived
+connection targets the same broker endpoint and is closed on completion,
+failure or cancellation. It does not modify the main connection's fill cache,
+submit orders or resolve unsettled intents. Visibility may differ by client ID;
+configure and verify permissions before relying on observations. The 65,540-byte
+input limit can reject large batches of otherwise valid broker messages, and
+does not prevent allocation of a received transport chunk before the check.
+
+The previous shared-connection request and automatic startup synchronization
+could add historical fills to that cache. Startup no longer requests execution
+history, and isolated snapshots do not populate the cache. Recent executions,
+order status, execution-quality and unresolved-submission views still use the
+primary session cache and can show fewer observations; an empty cache is not
+proof that an order was never placed or that no fills occurred. The unresolved
+journal remains blocked until an independently verified recovery procedure.
 
 Broker API reference: https://interactivebrokers.github.io/tws-api/executions_commissions.html
 Daily exposure accounting and safe broker reconciliation remain open in #8.

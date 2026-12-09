@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from ib_async import DeltaNeutralContract
 from peewee import ModelSelect
 from pydantic import BaseModel
 
@@ -24,6 +25,7 @@ from app.core.config import Settings
 from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
 from app.services.products.quote_values import generic_quote_values
+from app.services.bounded_execution_collector import BoundedExecutions
 from app.db import (
     ApprovalMandateStore,
     AuditEventRecord,
@@ -97,6 +99,7 @@ from app.models.trading import (
     ExecutionGuardrailsResponse,
     ExecutionReportResponse,
     BrokerExecutionObservation,
+    BrokerExecutionDeltaNeutralObservation,
     BrokerExecutionLegObservation,
     BrokerExecutionSnapshot,
     PaperMarginPreviewRequest,
@@ -1425,7 +1428,7 @@ class TradingService:
             if broker_mode not in ("paper", "live"):
                 raise TradingValidationError("Broker mode is unavailable for execution snapshot")
             try:
-                fills, revision_supported = await self._client.request_execution_snapshot(account=account)
+                observed, revision_supported = await self._client.request_execution_snapshot(account=account)
             except asyncio.TimeoutError as exc:
                 raise TradingConnectionError("Broker execution snapshot timed out; reconnect before retrying") from exc
             if self._client.ib is not broker:
@@ -1435,6 +1438,16 @@ class TradingService:
                 raise TradingValidationError("Broker session changed while reading execution snapshot")
             if getattr(self._client, "connected_mode", None) != broker_mode:
                 raise TradingValidationError("Broker mode changed while reading execution snapshot")
+        if isinstance(observed, BoundedExecutions):
+            fills = observed.fills
+            observed_count = observed.observed_at_least
+            truncated = observed.truncated
+        else:
+            # Test doubles and older integrations can return a list; its
+            # length is exact but output is still capped at 2,000 below.
+            fills = observed
+            observed_count = len(fills)
+            truncated = len(fills) > 2000
         rows = []
         execution_ids: set[str] = set()
         for fill in fills:
@@ -1477,11 +1490,29 @@ class TradingService:
                     def leg_integer(name):
                         value = getattr(leg, name, None)
                         return value if isinstance(value, int) and not isinstance(value, bool) else None
+                    leg_con_id = leg_integer("conId")
+                    if leg_con_id is not None and not 0 < leg_con_id < 2147483647:
+                        leg_con_id = None
                     legs.append(BrokerExecutionLegObservation(
-                        contract_id=leg_integer("conId"), ratio=leg_integer("ratio"),
+                        contract_id=leg_con_id, ratio=leg_integer("ratio"),
                         action=str(getattr(leg, "action", "") or ""), exchange=str(getattr(leg, "exchange", "") or ""),
                         open_close=leg_integer("openClose"), short_sale_slot=leg_integer("shortSaleSlot"),
                         designated_location=str(getattr(leg, "designatedLocation", "") or ""), exempt_code=leg_integer("exemptCode")))
+                neutral_contract = getattr(contract, "deltaNeutralContract", None)
+                delta_neutral = None
+                if neutral_contract is not None:
+                    if type(neutral_contract) is not DeltaNeutralContract:
+                        raise TradingValidationError("Execution snapshot contains invalid delta-neutral metadata")
+                    try:
+                        delta_neutral = BrokerExecutionDeltaNeutralObservation(
+                            contract_id=neutral_contract.conId,
+                            delta=neutral_contract.delta,
+                            price=neutral_contract.price,
+                        )
+                    except Exception:
+                        raise TradingValidationError(
+                            "Execution snapshot contains invalid delta-neutral metadata"
+                        ) from None
                 rows.append(BrokerExecutionObservation(
                     execution_id=execution_id, account=account, client_id=identifier("clientId"),
                     order_id=identifier("orderId"), permanent_id=identifier("permId"),
@@ -1493,13 +1524,15 @@ class TradingService:
                     expiry=str(getattr(contract, "lastTradeDateOrContractMonth", "") or ""), strike=strike,
                     right=str(getattr(contract, "right", "") or ""), combo_legs=legs, combo_legs_observed_count=leg_count,
                     combo_legs_truncated=leg_count is not None and leg_count > len(legs),
+                    delta_neutral=delta_neutral,
                     model_code=str(getattr(execution, "modelCode", "") or ""),
                     pending_price_revision=getattr(execution, "pendingPriceRevision", None) if revision_supported and isinstance(getattr(execution, "pendingPriceRevision", None), bool) else None,
                     currency=str(getattr(contract, "currency", "") or ""), multiplier=str(getattr(contract, "multiplier", "") or ""),
                     side=str(getattr(execution, "side", "") or ""), quantity=str(quantity), price=str(price),
                     executed_at=str(timestamp) if timestamp is not None else None))
-        return BrokerExecutionSnapshot(account=account, broker_mode=broker_mode, observed_at=datetime.now(UTC), observed_count=len(fills),
-                                       truncated=len(fills) > len(rows), executions=rows)
+        return BrokerExecutionSnapshot(account=account, broker_mode=broker_mode, observed_at=datetime.now(UTC), observed_count=observed_count,
+                                       observed_count_is_lower_bound=truncated and isinstance(observed, BoundedExecutions),
+                                       truncated=truncated, executions=rows)
 
     async def get_recent_executions(self, requested_account: str | None = None) -> list[ExecutionReportResponse]:
         async with self._request_lock:
@@ -4527,7 +4560,8 @@ class TradingService:
                 raise TradingValidationError("Recorded account is not visible in this broker session")
             generation = self._client._session_generation
             trades = await self._client.risk_open_trades()
-            fills, _revision_supported = await self._client.request_execution_snapshot(account=intent.account)
+            observed, _revision_supported = await self._client.request_execution_snapshot(account=intent.account)
+            fills = observed.fills if isinstance(observed, BoundedExecutions) else observed
             await self._verify_risk_session(generation, accounts,
                                             "Broker session changed or managed accounts changed while reading observations")
         # Replacements retain the original reference and need separate recovery.

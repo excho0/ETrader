@@ -30,7 +30,7 @@ def _prepare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExe
         raise LedgerError("Execution snapshot account does not match ledger account")
     if snapshot.observed_at.tzinfo is None or snapshot.observed_at.utcoffset() is None:
         raise LedgerError("Execution snapshot timestamp must include a timezone")
-    if snapshot.truncated or snapshot.observed_count != len(snapshot.executions):
+    if snapshot.truncated or snapshot.observed_count_is_lower_bound or snapshot.observed_count != len(snapshot.executions):
         raise LedgerError("A truncated or inconsistent snapshot cannot be ingested")
     ledger_state = ledger.snapshot(account, datetime.now(UTC))
     base_currency = ledger_state['currency']
