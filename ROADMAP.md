@@ -25,36 +25,43 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest source and artifact evidence: [#535](https://github.com/excho0/ETrader/pull/535)
-merged directly to `dev` as `32839ff531ff11b71e5d20156216824921ab5325`.
-Bridge CI, CodeQL, post-merge checks and tested-image publication passed. The
-immutable image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:991b52052d19ead3940762590d1626ebdf16f493bb93afc8d7a774bd1efda396`
-was pulled and verified to carry that OCI revision and run as UID:GID
-`10001:10001`. PR #535 fails quote observations closed after malformed
-price/size, option-computation or tick-by-tick callbacks. PR #534 covers Paper
-what-if account binding; #531 adds bounded open-order and account-scoped
-execution snapshots for unresolved submission diagnostics without resolving
-the durable intent. PR #532 preserves IBKR's `includeExpired` value in contract
-discovery responses. PR #526 blocks production when orders without a usable
-quote are permitted; #528 adds startup invariants requiring broker read-only
-mode and disabling Paper, LIVE and Paper margin what-if order paths in
-production. PRs #521–#524 add non-stock symbol-search coverage and encrypted,
-quarantined SQLite backup utilities. Earlier #518 and #511–#515 add additional
-fail-closed decoder guards; #488 and #490 improve generic BAG and
-`ContractDetails` discovery. The current changes do not add combo execution or
-product-specific derivative risk. This candidate image has not been deployed to
-the running bridge.
+Latest source and artifact evidence: [#544](https://github.com/excho0/ETrader/pull/544)
+merged directly to `dev` as `110dec9b47b47cc4945fab8992dd8bec75d6a419`.
+Bridge CI, CodeQL and tested-image publication passed. The immutable image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:aba522eec7d8d2a1987a23e00ce759b8a91213bf433a3052b6d2a2e9c5532a11`
+was pulled and its OCI revision label matched that source commit. #544 bounds
+contract and bond detail callbacks before `ib_async` accumulates results, and
+fails closed on overflow or oversized/malformed rows. [#545](https://github.com/excho0/ETrader/pull/545)
+pins this candidate in `.env.production.example`. [#547](https://github.com/excho0/ETrader/pull/547)
+then made delayed-market blocking, wide-spread limit requirements and live
+approval explicit in both production overlays and added them to the preflight.
+The current `dev` head is `54dad95a73d8f9702b18c2d53abddcd75159ccc0`; #547 changes
+deployment policy and does not change the runtime image. The candidate has not
+been deployed to the running bridge.
 
-The latest read-only preflight ran the current `dev` checker against the actual
+Earlier #535 fails quote observations closed after malformed price/size,
+option-computation or tick-by-tick callbacks. #534 covers Paper what-if account
+binding; #531 adds bounded open-order and account-scoped execution snapshots
+for unresolved submission diagnostics without resolving the durable intent.
+#532 preserves IBKR's `includeExpired` value in contract discovery responses.
+#526 blocks production when orders without a usable quote are permitted; #528
+adds startup invariants requiring broker read-only mode and disabling Paper,
+LIVE and Paper margin what-if order paths in production. PRs #521–#524 add
+non-stock symbol-search coverage and encrypted, quarantined SQLite backup
+utilities. Earlier #518 and #511–#515 add additional fail-closed decoder guards;
+#488 and #490 improve generic BAG and `ContractDetails` discovery. Combo
+execution and product-specific derivative risk remain unsupported.
+
+The latest read-only preflight ran the updated `dev` checker against the actual
 bridge and TWS containers with expected image source revision
-`32839ff531ff11b71e5d20156216824921ab5325`; it reported 15 blockers. Four
+`54dad95a73d8f9702b18c2d53abddcd75159ccc0`; it reported 18 blockers. Four
 bridge/broker ports are published beyond loopback, the running bridge image has
 no valid source revision label, authentication is disabled and HTTP localhost
 bypass is enabled, stdio bypass/LIVE-order/Paper-margin-preview settings are
 not explicit, broker read-only is disabled, Paper submissions and orders
-without a usable quote are permitted, bearer credentials fail policy, and
-`ENV` is not `prod`. The running bridge reports a ready Paper connection.
+without a usable quote are permitted, delayed-market-order blocking is
+disabled, wide-spread policy and live approval are unspecified, bearer
+credentials fail policy, and `ENV` is not `prod`. The running bridge reports a ready Paper connection.
 Read-only observations found zero open orders and one position, while
 local/broker reconciliation reported healthy; these do not prove complete
 history or account-wide readiness. The connected MCP catalog still advertises
@@ -155,9 +162,10 @@ that it is running in production.
   dependency and image SBOMs, tested image publication, issue
   enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `08ff0e21dd66723b62436b117f545e670155b2d6` is
-  current; #538 updates the production example to the already published and
-  verified immutable image digest above. PRs #488 and
+  drift checks. `dev` commit `54dad95a73d8f9702b18c2d53abddcd75159ccc0` is
+  current; #545 pins the production example to the published image digest
+  above, and #547 makes three risk guardrails explicit in Compose and
+  preflight. PRs #488 and
   #490 improve generic BAG and contract-detail observations; #514, #515 and
   #518 add malformed-decoder guards; #521–#528 add subsequent updates. PR #528
   adds production startup invariants for broker read-only mode and disabled
@@ -183,12 +191,13 @@ that it is running in production.
   product-specific risk remains open ([#116](https://github.com/excho0/ETrader/issues/116)).
 - **Execution observation:** [#458](https://github.com/excho0/ETrader/pull/458)
   is the only open PR directly targeting `dev`; its current head is
-  `8951a01bf713331c8879e322aa9f4269a3c0d46c`, it is 0 commits behind, and its
-  Bridge tests, Analyze Python, CodeQL and triage checks pass. It remains a
-  draft pending nonempty Paper execution evidence and history/recovery review.
+  `2467aa1c5bc22f2c3305696431095eda1ad25ef2`, based on current `dev`
+  `54dad95a73d8f9702b18c2d53abddcd75159ccc0`. The synchronized local bridge
+  suite passes 1,779 tests; refreshed CI checks are running. It remains a draft
+  pending nonempty Paper execution evidence and history/recovery review.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The latest
-  read-only preflight against both running containers reports 15 blockers.
+  read-only preflight against both running containers reports 18 blockers.
   The
   active bridge remains separate from this newer candidate; a coordinated
   deployment, credential migration, protected off-host backup, account
