@@ -74,6 +74,8 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
     """Guard one connection attempt and restore only hooks owned by it."""
     state = {'failed': False, 'emitted': False}
     installed = []
+    installed_handlers = []
+    decoder_logger = None
     callback_counts = {}
     total_callbacks = 0
     event = broker.connectedEvent
@@ -125,6 +127,39 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
             setattr(wrapper, name, bounded_callback)
             installed.append((wrapper, name, old, bounded_callback))
 
+        # ib_async.Decoder caches bound wrapper methods in its handler table
+        # when the client is constructed. Patching wrapper.<name> alone does
+        # not guard callbacks received from the socket.
+        handlers = broker.client.decoder.handlers
+        decoder = broker.client.decoder
+        original_logger = decoder.logger
+
+        class StartupDecoderLogger:
+            def __getattr__(self, name):
+                return getattr(original_logger, name)
+
+            def exception(self, *args, **kwargs):
+                # Decoder methods catch parse/callback failures internally and
+                # log the entire raw frame. Record the failure without logging
+                # potentially sensitive account/order fields.
+                state['failed'] = True
+
+        decoder_logger = StartupDecoderLogger()
+        decoder.logger = decoder_logger
+        installed.append((decoder, 'logger', original_logger, decoder_logger))
+        for message_id, original_handler in tuple(handlers.items()):
+            def guarded_handler(fields, _original=original_handler):
+                try:
+                    return _original(fields)
+                except BaseException:
+                    # Decoder.interpret normally logs and swallows callback
+                    # errors, including the full wire frame. Fail startup
+                    # closed without leaking the broker payload.
+                    state['failed'] = True
+                    return None
+            handlers[message_id] = guarded_handler
+            installed_handlers.append((handlers, message_id, original_handler, guarded_handler))
+
         for name in _REQUESTS:
             original = getattr(broker, name)
             old = broker.__dict__.get(name, _MISSING)
@@ -143,7 +178,9 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
         if (state['failed'] or not state['emitted'] or not is_current()
                 or broker.connectedEvent is not event or event.emit is not checked_emit
                 or any(getattr(owner, name) is not hook
-                       for owner, name, _, hook in installed)):
+                       for owner, name, _, hook in installed)
+                or any(mapping.get(key) is not hook
+                       for mapping, key, _, hook in installed_handlers)):
             raise ConnectionError('Broker startup synchronization failed')
     finally:
         if event.emit is checked_emit:
@@ -157,3 +194,6 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
                     delattr(owner, name)
                 else:
                     setattr(owner, name, old)
+        for mapping, key, old, hook in installed_handlers:
+            if mapping.get(key) is hook:
+                mapping[key] = old
