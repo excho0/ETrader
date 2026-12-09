@@ -69,6 +69,7 @@ class IBGatewayClient:
         self._paper_whatif_lock = asyncio.Lock()
         self._paper_whatif_poisoned_generation: int | None = None
         self._paper_whatif_last_request: float | None = None
+        self._contract_details_lock = asyncio.Lock()
         self._execution_snapshot_lock = asyncio.Lock()
         self._execution_snapshot_poisoned_generation: int | None = None
         self._execution_snapshot_last_request: float | None = None
@@ -766,9 +767,70 @@ class IBGatewayClient:
             use_rth=use_rth,
         )
 
+    async def _request_contract_details(self, contract: Contract) -> list[ContractDetails]:
+        timeout = self._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not math.isfinite(timeout) or not 0 < timeout <= 300):
+            raise TradingValidationError("Contract details request requires a finite timeout")
+
+        async with self._contract_details_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            broker = self._ib
+            if not self.is_connected() or type(generation) is not int or generation <= 0:
+                raise TradingConnectionError("Contract details session is unavailable")
+
+            decoder = broker.client.decoder
+            handlers = decoder.handlers
+            message_ids = (10, 18)  # contractDetails and bondContractDetails
+            originals = {message_id: handlers.get(message_id) for message_id in message_ids}
+            if any(not callable(handler) for handler in originals.values()):
+                raise TradingConnectionError("Contract details decoder is unavailable")
+
+            decoder_errors: list[bool] = []
+            guards = {}
+            for message_id, original in originals.items():
+                def guarded(fields, _original=original):
+                    try:
+                        return _original(fields)
+                    except Exception:
+                        # Decoder.interpret normally logs and swallows callback
+                        # errors, including the raw broker fields. Preserve the
+                        # failure without exposing the payload or accepting a
+                        # partial contract-details result.
+                        decoder_errors.append(True)
+                        return None
+
+                guards[message_id] = guarded
+
+            try:
+                for message_id, guarded in guards.items():
+                    handlers[message_id] = guarded
+                result = await asyncio.wait_for(
+                    broker.reqContractDetailsAsync(contract), timeout=timeout
+                )
+                if decoder_errors:
+                    raise TradingConnectionError("Broker returned malformed contract-details data")
+                if any(handlers.get(message_id) is not guarded
+                       for message_id, guarded in guards.items()):
+                    raise TradingConnectionError("Contract details decoder changed during request")
+                if (not self.is_connected() or self._session_generation != generation
+                        or self._ib is not broker):
+                    raise TradingConnectionError("Broker session changed during contract details request")
+                return list(result or [])
+            except asyncio.CancelledError:
+                raise
+            except TradingConnectionError:
+                raise
+            except Exception:
+                raise TradingConnectionError("Broker contract details request failed or timed out") from None
+            finally:
+                for message_id, guarded in guards.items():
+                    if handlers.get(message_id) is guarded:
+                        handlers[message_id] = originals[message_id]
+
     async def contract_details(self, contract: Contract) -> ContractDetails | None:
-        await self.ensure_connected()
-        details = await self._ib.reqContractDetailsAsync(contract)
+        details = await self._request_contract_details(contract)
         if not details:
             return None
         return details[0]
@@ -908,9 +970,6 @@ class IBGatewayClient:
         timeout = self._settings.ib_request_timeout_seconds
         if not math.isfinite(timeout) or not 0 < timeout <= 300:
             raise TradingValidationError("Contract discovery requires a finite timeout between 0 and 300 seconds")
-        await self.ensure_connected()
-        generation = self._session_generation
-        broker = self._ib
         contract = Contract(
             secType=query.sec_type.upper(), conId=query.con_id, symbol=query.symbol.upper(),
             exchange=query.exchange.upper(), currency=query.currency.upper(),
@@ -927,14 +986,7 @@ class IBGatewayClient:
                                 shortSaleSlot=leg.short_sale_slot, designatedLocation=leg.designated_location,
                                 exemptCode=leg.exempt_code) for leg in query.combo_legs],
         )
-        try:
-            details = list(await asyncio.wait_for(
-                self._ib.reqContractDetailsAsync(contract), timeout=self._settings.ib_request_timeout_seconds
-            ))
-        except Exception:
-            raise TradingConnectionError("Broker contract discovery failed or timed out") from None
-        if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
-            raise TradingValidationError("Broker session changed during contract discovery")
+        details = await self._request_contract_details(contract)
         return details
 
     def _paper_whatif_binding(self, account: str) -> tuple[int, str]:
