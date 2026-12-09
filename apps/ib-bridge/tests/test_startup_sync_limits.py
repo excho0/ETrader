@@ -112,6 +112,20 @@ def test_malformed_decoder_frame_fails_startup_without_logging_payload(caplog):
     assert 'PRIVATE_ACCOUNT_FRAME' not in caplog.text
 
 
+def test_malformed_completed_order_frame_fails_startup_without_logging_payload(caplog):
+    broker = IB()
+    decoder = broker.client.decoder
+    frame = ['101', '1', 'PRIVATE_ORDER_FRAME']
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            decoder.interpret(frame)
+            broker.connectedEvent.emit()
+
+    assert 'PRIVATE_ORDER_FRAME' not in caplog.text
+    assert not broker.wrapper.trades
+
+
 def test_oversized_wire_record_is_rejected_before_decoder_parsing(monkeypatch):
     broker = IB()
     monkeypatch.setattr(startup_sync_guard, '_MAX_STARTUP_RECORD_CHARS', 32)
