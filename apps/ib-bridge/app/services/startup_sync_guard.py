@@ -17,9 +17,32 @@ _STARTUP_CALLBACK_LIMITS = {
     'updateAccountValue': 2_000,
     'accountUpdateMulti': 2_000,
 }
+_STARTUP_DECODER_CALLBACKS = {
+    5: 'openOrder',
+    6: 'updateAccountValue',
+    7: 'updatePortfolio',
+    61: 'position',
+    73: 'accountUpdateMulti',
+    101: 'completedOrder',
+}
 _MAX_STARTUP_CALLBACKS = 5_000
 _MAX_STARTUP_RECORD_CHARS = 8_192
 _MAX_STARTUP_RECORD_ITEMS = 100
+_MAX_STARTUP_FRAME_FIELDS = 512
+
+
+def _wire_frame_is_bounded(fields):
+    """Reject oversized startup rows before the decoder builds broker objects."""
+    if not isinstance(fields, (list, tuple)) or len(fields) > _MAX_STARTUP_FRAME_FIELDS:
+        return False
+    chars = 0
+    for value in fields:
+        if type(value) is not str:
+            return False
+        chars += len(value)
+        if chars > _MAX_STARTUP_RECORD_CHARS:
+            return False
+    return True
 
 
 def _record_is_bounded(values):
@@ -75,7 +98,6 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
     state = {'failed': False, 'emitted': False}
     installed = []
     installed_handlers = []
-    decoder_logger = None
     callback_counts = {}
     total_callbacks = 0
     event = broker.connectedEvent
@@ -148,7 +170,15 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
         decoder.logger = decoder_logger
         installed.append((decoder, 'logger', original_logger, decoder_logger))
         for message_id, original_handler in tuple(handlers.items()):
-            def guarded_handler(fields, _original=original_handler):
+            def guarded_handler(fields, _original=original_handler, _message_id=message_id):
+                callback_name = _STARTUP_DECODER_CALLBACKS.get(_message_id)
+                if callback_name is not None:
+                    if (state['failed']
+                            or callback_counts.get(callback_name, 0) >= _STARTUP_CALLBACK_LIMITS[callback_name]
+                            or total_callbacks >= _MAX_STARTUP_CALLBACKS
+                            or not _wire_frame_is_bounded(fields)):
+                        state['failed'] = True
+                        return None
                 try:
                     return _original(fields)
                 except BaseException:

@@ -1,6 +1,6 @@
 import asyncio
 import pytest
-from ib_async import IB
+from ib_async import IB, StartupFetch
 
 from app.core.config import Settings
 from app.services.ib_client import IBGatewayClient
@@ -20,6 +20,7 @@ async def test_primary_connection_requests_strict_startup_sync():
     client._ib.connectAsync = connect
     await client._connect_once()
     assert captured['raiseSyncErrors'] is True and client.connected_mode == 'paper'
+    assert not captured['fetchFields'] & StartupFetch.EXECUTIONS
 
 
 async def test_failed_startup_does_not_record_connected_target():
