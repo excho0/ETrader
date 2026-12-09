@@ -13,8 +13,13 @@ read-only and verify the account in TWS/Gateway.
 IBKR implements what-if through its `placeOrder` API with `whatIf=true` rather
 than through a separate transport. This implementation creates its own order,
 checks that flag immediately before the broker call, sends a limit-order
-simulation only, and rejects ambiguous contracts, unsupported types, unverified
-venues and session/account changes. It does not call the ordinary order
+simulation only, and rejects ambiguous contracts, discovery-only/combination
+types, contracts whose broker details do not advertise LMT support, unverified
+venues and session/account changes. The security-type list is open-ended: a
+new or unlisted type can be previewed only after unique `conId` qualification
+and broker confirmation of the requested venue and LMT support. This is an
+IBKR what-if estimate, not product-aware exposure/risk modeling, and it does
+not implement any executable order adapter. It does not call the ordinary order
 submission path. Never reuse this path to submit executable orders. The current
 implementation has only mock-based wire tests; it must receive dedicated
 operator-supervised Paper broker verification before use. No LIVE preview or
@@ -26,8 +31,9 @@ or commission. Empty fields are unavailable, not zero. Broker warnings are
 limited in length and may contain sensitive information. Snapshot values and
 positions can change before a real order. Supported product and venue combinations
 vary by broker and account; a capability entry denotes an experimental software
-path, not an entitlement or production-tested product. The 15-second per-client
-cooldown is not a fleet-wide pacing guarantee. After a timeout or uncertain
+path, not an entitlement or production-tested product. Products that are not
+orderable or require leg-aware combination handling are rejected before the
+what-if request. The 15-second per-client cooldown is not a fleet-wide pacing guarantee. After a timeout or uncertain
 broker response, reconnect before retrying.
 
 Reference: https://interactivebrokers.github.io/tws-api/margin.html
