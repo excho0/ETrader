@@ -1,7 +1,61 @@
 import logging
+import os
 import re
+import stat
 from logging.config import dictConfig
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+
+class PrivateRotatingFileHandler(RotatingFileHandler):
+    """Write logs through no-follow, owner-only file descriptors."""
+
+    def _open(self):
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
+        fd = os.open(self.baseFilename, flags, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1):
+                raise PermissionError("Log file ownership or identity is unsafe")
+            os.fchmod(fd, 0o600)
+            return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def doRollover(self):
+        super().doRollover()
+        for index in range(1, self.backupCount + 1):
+            path = Path(f"{self.baseFilename}.{index}")
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+                raise PermissionError("Rotated log ownership or identity is unsafe")
+            os.chmod(path, 0o600, follow_symlinks=False)
+
+
+def _prepare_private_log_path(log_path: str, backup_count: int) -> str:
+    path = Path(log_path).absolute()
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        raise PermissionError("Log directory ownership or type is unsafe")
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        os.chmod(parent, 0o700, follow_symlinks=False)
+    for index in range(backup_count + 1):
+        candidate = path if index == 0 else Path(f"{path}.{index}")
+        try:
+            file_info = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(file_info.st_mode) or file_info.st_uid != os.geteuid()
+                or file_info.st_nlink != 1):
+            raise PermissionError("Log file ownership or identity is unsafe")
+        os.chmod(candidate, 0o600, follow_symlinks=False)
+    return str(path)
 
 
 class SuppressHealthAccessFilter(logging.Filter):
@@ -75,6 +129,21 @@ class AccessPrivacyFilter(logging.Filter):
         return True
 
 
+class FilePrivacyFilter(logging.Filter):
+    """Apply the right redaction policy to one shared rotating file handler."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.access_suppression = SuppressHealthAccessFilter()
+        self.access_privacy = AccessPrivacyFilter()
+        self.broker_privacy = BrokerPrivacyFilter()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name == "uvicorn.access":
+            return self.access_suppression.filter(record) and self.access_privacy.filter(record)
+        return self.broker_privacy.filter(record)
+
+
 def configure_logging(
     level: str,
     *,
@@ -100,27 +169,18 @@ def configure_logging(
     uvicorn_access_handlers = ["access"]
 
     if log_path is not None:
-        Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+        log_path = _prepare_private_log_path(log_path, backup_count)
         handlers["file"] = {
-            "class": "logging.handlers.RotatingFileHandler",
+            "class": "app.core.logging.PrivateRotatingFileHandler",
             "formatter": "plain",
             "filename": log_path,
             "maxBytes": max_bytes,
             "backupCount": backup_count,
             "encoding": "utf-8",
-            "filters": ["broker_privacy"],
-        }
-        handlers["access_file"] = {
-            "class": "logging.handlers.RotatingFileHandler",
-            "formatter": "access_plain",
-            "filename": log_path,
-            "maxBytes": max_bytes,
-            "backupCount": backup_count,
-            "encoding": "utf-8",
-            "filters": ["suppress_health_access", "access_privacy"],
+            "filters": ["file_privacy"],
         }
         root_handlers.append("file")
-        uvicorn_access_handlers.append("access_file")
+        uvicorn_access_handlers.append("file")
 
     dictConfig(
         {
@@ -138,9 +198,6 @@ def configure_logging(
                 "uvicorn_access": {
                     "format": "%(levelname)s | %(name)s | %(message)s",
                 },
-                "access_plain": {
-                    "format": "%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-                },
             },
             "handlers": handlers,
             "filters": {
@@ -149,6 +206,7 @@ def configure_logging(
                 },
                 "broker_privacy": {"()": BrokerPrivacyFilter},
                 "access_privacy": {"()": AccessPrivacyFilter},
+                "file_privacy": {"()": FilePrivacyFilter},
             },
             "root": {
                 "level": normalized_level,

@@ -150,6 +150,14 @@ class Settings(BaseSettings):
     database_path_paper: str | None = None
     database_path_live: str | None = None
 
+    @field_validator("log_file_name")
+    @classmethod
+    def validate_log_file_name(cls, value: str) -> str:
+        if (not value or value in {".", ".."} or len(value) > 128 or "/" in value
+                or "\\" in value or "\x00" in value):
+            raise ValueError("Log file name must be a bounded file name, not a path")
+        return value
+
     def __init__(self, **values: object) -> None:
         # Model-level Pydantic errors otherwise retain the entire input mapping,
         # including both authentication tokens, in errors() and JSON output.
