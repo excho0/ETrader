@@ -9,6 +9,25 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_checked_in_broker_examples_default_to_read_only():
+    gateway = dict(
+        (key, value.split("#", 1)[0].strip())
+        for line in (ROOT / "ib-gateway.env.example").read_text().splitlines()
+        if line and not line.startswith("#") and "=" in line
+        for key, value in [line.split("=", 1)]
+    )
+    tws = dict(
+        (key, value.split("#", 1)[0].strip())
+        for line in (ROOT / "ib-tws.env.example").read_text().splitlines()
+        if line and not line.startswith("#") and "=" in line
+        for key, value in [line.split("=", 1)]
+    )
+
+    assert gateway["TRADING_MODE"] == "paper"
+    assert gateway["TWS_READ_ONLY_API"] == "yes"
+    assert tws["READ_ONLY_API"] == "yes"
+
+
 def _resolved_config(broker_profile: str) -> dict:
     with tempfile.TemporaryDirectory() as temp_dir:
         runtime_env = Path(temp_dir) / "bridge.env"
