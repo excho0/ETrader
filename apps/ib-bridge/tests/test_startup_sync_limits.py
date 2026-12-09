@@ -23,6 +23,35 @@ def test_position_callback_limit_fails_before_retaining_overflow(monkeypatch):
     assert [item.contract.conId for item in broker.wrapper.positions['DU1'].values()] == [101]
 
 
+def test_decoder_dispatch_uses_startup_callback_limit(monkeypatch):
+    broker = IB()
+    monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'position', 1)
+    decoder = broker.client.decoder
+    first = ['61', '1', 'DU1', '101', 'AAA', 'STK', '', '0', '', '0', '', 'USD', '', '', '1', '10']
+    second = ['61', '1', 'DU1', '102', 'BBB', 'STK', '', '0', '', '0', '', 'USD', '', '', '1', '10']
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            decoder.interpret(first)
+            decoder.interpret(second)
+            broker.connectedEvent.emit()
+
+    assert [item.contract.conId for item in broker.wrapper.positions['DU1'].values()] == [101]
+
+
+def test_malformed_decoder_frame_fails_startup_without_logging_payload(caplog):
+    broker = IB()
+    decoder = broker.client.decoder
+    frame = ['61', 'PRIVATE_ACCOUNT_FRAME']
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            decoder.interpret(frame)
+            broker.connectedEvent.emit()
+
+    assert 'PRIVATE_ACCOUNT_FRAME' not in caplog.text
+
+
 def test_order_callback_limit_fails_before_adding_overflow_trade(monkeypatch):
     broker = IB()
     monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'openOrder', 1)
