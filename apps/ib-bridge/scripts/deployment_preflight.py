@@ -35,6 +35,8 @@ _RELEVANT_ENV = frozenset({
     "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
     "ALLOW_LIVE_ORDERS", "ENABLE_PAPER_MARGIN_PREVIEW", "AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN",
     "ENV", "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
+    "RISK_BLOCK_DELAYED_MARKET_ORDERS", "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD",
+    "RISK_LIVE_REQUIRE_APPROVAL",
 })
 _REVISION = re.compile(r"^[0-9a-f]{40}$")
 _REVISION_LABEL = "org.opencontainers.image.revision"
@@ -131,6 +133,9 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
         ("IB_READ_ONLY", "broker_read_only", True),
         ("ALLOW_PAPER_ORDERS", "paper_orders", False),
         ("RISK_ALLOW_ORDERS_WITHOUT_QUOTE", "orders_without_quote", False),
+        ("RISK_BLOCK_DELAYED_MARKET_ORDERS", "delayed_market_orders", True),
+        ("RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD", "wide_spread_limit", True),
+        ("RISK_LIVE_REQUIRE_APPROVAL", "live_approval", True),
     ):
         observed = _bool(values.get(key))
         if observed is None:

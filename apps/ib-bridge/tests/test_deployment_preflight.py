@@ -22,6 +22,9 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
         "ALLOW_LIVE_ORDERS": "false", "ALLOW_PAPER_ORDERS": "false", "ENABLE_PAPER_MARGIN_PREVIEW": "false", "IB_READ_ONLY": "true", "ENV": "prod",
         "IB_TARGET_MODE": "paper", "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
         "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
+        "RISK_BLOCK_DELAYED_MARKET_ORDERS": "true",
+        "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD": "true",
+        "RISK_LIVE_REQUIRE_APPROVAL": "true",
     }
     env.update(environment or {})
     return {"Config": {"Env": [f"{key}={value}" for key, value in env.items()]},
@@ -246,6 +249,33 @@ def test_preflight_requires_explicit_safe_paper_settings(key, value, expected):
     ('ALLOW_PAPER_ORDERS', 'paper_orders_unknown'),
 ])
 def test_missing_paper_safety_setting_is_a_blocker(key, expected):
+    bridge = container()
+    bridge['Config']['Env'] = [item for item in bridge['Config']['Env'] if not item.startswith(key + '=')]
+    result = assess(bridge, container())
+    assert expected in {finding['code'] for finding in result['findings'] if finding['severity'] == 'blocker'}
+    assert result['blocker_count'] > 0
+
+
+@pytest.mark.parametrize(('key', 'value', 'expected'), [
+    ('RISK_BLOCK_DELAYED_MARKET_ORDERS', 'false', 'delayed_market_orders_unsafe'),
+    ('RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD', 'false', 'wide_spread_limit_unsafe'),
+    ('RISK_LIVE_REQUIRE_APPROVAL', 'false', 'live_approval_unsafe'),
+    ('RISK_BLOCK_DELAYED_MARKET_ORDERS', 'invalid', 'delayed_market_orders_unknown'),
+    ('RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD', 'invalid', 'wide_spread_limit_unknown'),
+    ('RISK_LIVE_REQUIRE_APPROVAL', 'invalid', 'live_approval_unknown'),
+])
+def test_preflight_requires_explicit_market_and_live_risk_controls(key, value, expected):
+    result = assess(container({key: value}), container())
+    assert expected in {finding['code'] for finding in result['findings'] if finding['severity'] == 'blocker'}
+    assert result['blocker_count'] > 0
+
+
+@pytest.mark.parametrize(('key', 'expected'), [
+    ('RISK_BLOCK_DELAYED_MARKET_ORDERS', 'delayed_market_orders_unknown'),
+    ('RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD', 'wide_spread_limit_unknown'),
+    ('RISK_LIVE_REQUIRE_APPROVAL', 'live_approval_unknown'),
+])
+def test_preflight_blocks_missing_market_and_live_risk_controls(key, expected):
     bridge = container()
     bridge['Config']['Env'] = [item for item in bridge['Config']['Env'] if not item.startswith(key + '=')]
     result = assess(bridge, container())
