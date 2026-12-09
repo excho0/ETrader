@@ -1508,6 +1508,12 @@ class BrokerExecutionLegObservation(BaseModel):
     exempt_code: int | None = None
 
 
+class BrokerExecutionDeltaNeutralObservation(BaseModel):
+    contract_id: int = Field(strict=True, ge=0, lt=2147483647)
+    delta: float = Field(allow_inf_nan=False)
+    price: float = Field(allow_inf_nan=False)
+
+
 class BrokerExecutionObservation(BaseModel):
     execution_id: str
     account: str
@@ -1528,6 +1534,7 @@ class BrokerExecutionObservation(BaseModel):
     combo_legs: list[BrokerExecutionLegObservation] = Field(default_factory=list)
     combo_legs_observed_count: int | None = None
     combo_legs_truncated: bool = False
+    delta_neutral: BrokerExecutionDeltaNeutralObservation | None = None
     currency: str
     multiplier: str
     model_code: str = ""
@@ -1542,14 +1549,17 @@ class BrokerExecutionSnapshot(BaseModel):
     account: str
     broker_mode: Literal["paper", "live"] | None = None
     observed_at: datetime
+    requested_since: datetime | None = None
     observed_count: int
+    observed_count_is_lower_bound: bool = False
     truncated: bool
     executions: list[BrokerExecutionObservation]
     history_complete: bool = False
     authorizes_trading: bool = False
-    notice: str = ("Broker-requested executions are limited by account permissions, API session and TWS/Gateway history settings; "
-                   "an empty result is not proof of complete history. Mode reflects the connection target, not independent account verification. Corrections are separate records. "
-                   "Contract metadata and combination legs may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
+    notice: str = ("The request uses a bounded seven-day UTC lookback; returned history is limited by account permissions, API session and TWS/Gateway history settings; "
+                   "an empty result is not proof of complete history. A separate client ID is used and may have different visibility. "
+                   "When truncated, observed_count is a lower bound. Mode reflects the connection target, not independent account verification. Corrections are separate records. "
+                   "Contract metadata, combination legs and delta-neutral terms may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
 class OrderPreviewRequest(InstrumentTypeAwareModel):

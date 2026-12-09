@@ -8,7 +8,9 @@ from app.services.risk_execution_cache_guard import RiskExecutionCacheDecoderGua
 
 
 def make_client():
-    client = IBGatewayClient(Settings(env="test", ib_request_timeout_seconds=0.1))
+    client = IBGatewayClient(Settings(
+        env="test", ib_request_timeout_seconds=0.1, ib_execution_observer_client_id=12
+    ))
     broker = IB()
     broker.isConnected = lambda: True
     client._ib = broker
@@ -22,12 +24,6 @@ def make_client():
     guard = RiskExecutionCacheDecoderGuard(client, broker, generation=1)
     client._risk_execution_cache_guard = guard
     return client, broker, guard
-
-
-def execution_fields(req_id):
-    return ["11", str(req_id), "10", "123", "ABC", "FUT", "202612", "0", "", "100",
-            "GLOBEX", "USD", "ABCZ6", "ABC", "e.01", "20261208 12:00:00", "DU1",
-            "GLOBEX", "BOT", "2", "2.5", "12", "4", "0", "2", "2.5", "ref", "", "0", "", "1"]
 
 
 @pytest.mark.parametrize(
@@ -48,23 +44,32 @@ async def test_malformed_persistent_execution_callback_invalidates_fill_reads(me
     guard.restore()
 
 
-async def test_malformed_live_execution_invalidates_snapshot_even_when_end_follows(caplog):
+async def test_malformed_primary_execution_invalidates_isolated_snapshot(caplog):
     client, broker, guard = make_client()
     decoder = broker.client.decoder
-    broker.client.getReqId = lambda: 88
-    broker.client.serverVersion = lambda: 177
-
-    def request(req_id, _query):
-        decoder.interpret(execution_fields(req_id))
-        decoder.interpret(["11", str(req_id), "10", "PRIVATE_MALFORMED_EXECUTION_ROW"])
-        decoder.interpret(["55", "1", str(req_id)])
-
-    broker.client.reqExecutions = request
+    decoder.interpret(["11", "1", "PRIVATE_MALFORMED_EXECUTION_ROW"])
 
     with pytest.raises(TradingConnectionError, match="execution cache is invalid"):
         await client.request_execution_snapshot(account="DU1")
     assert "PRIVATE_MALFORMED" not in caplog.text
     assert decoder.handlers[11] is guard.guards[11]
+    guard.restore()
+
+
+async def test_primary_execution_cache_is_rechecked_after_isolated_observation(monkeypatch, caplog):
+    client, broker, guard = make_client()
+    client._connected_host = "localhost"
+    client._connected_port = 7497
+    client._connected_mode = "paper"
+
+    async def observe(**_kwargs):
+        broker.client.decoder.interpret(["11", "1", "PRIVATE_MALFORMED_EXECUTION_ROW"])
+        return object(), False
+
+    monkeypatch.setattr("app.services.ib_client.observe_isolated_executions", observe)
+    with pytest.raises(TradingConnectionError, match="execution cache is invalid"):
+        await client.request_execution_snapshot(account="DU1")
+    assert "PRIVATE_MALFORMED" not in caplog.text
     guard.restore()
 
 
@@ -82,5 +87,3 @@ def test_restore_preserves_callbacks_replaced_by_another_owner():
 
     assert broker.client.decoder.handlers[11] is replacement
     assert broker.client.decoder.handlers[59] is guard.originals[59]
-
-
