@@ -86,6 +86,28 @@ async def test_portfolio_uses_broker_value_and_converts_to_base():
 
 
 @pytest.mark.asyncio
+async def test_portfolio_risk_does_not_require_average_cost_for_broker_market_value():
+    contract = SimpleNamespace(conId=42, symbol="INTC", currency="USD", secType="STK")
+    position = SimpleNamespace(account="DU1", contract=contract, position=4, avgCost=None)
+    portfolio = SimpleNamespace(account="DU1", contract=contract, position=4, marketPrice=55.295, marketValue=221.18)
+    summary = [value("NetLiquidation", 1000, "USD")]
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return summary
+
+    service = TradingService(Settings(env="test"))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+
+    assert result.valuation_complete
+    assert result.total_gross_notional == pytest.approx(221.18)
+    assert result.items[0].average_cost is None
+    assert result.items[0].broker_market_value == pytest.approx(221.18)
+
+
+@pytest.mark.asyncio
 async def test_portfolio_discrepancies_do_not_report_complete_valuation():
     contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
     position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
