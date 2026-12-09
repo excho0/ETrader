@@ -25,27 +25,30 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest source and artifact evidence: [#524](https://github.com/excho0/ETrader/pull/524)
-merged directly to `dev` as `d503202fd41e7e689d30414eb7dfaf65fe75cda8`.
+Latest source and artifact evidence: [#526](https://github.com/excho0/ETrader/pull/526)
+merged directly to `dev` as `511905ab736386f3dad59487a606e05890d40355`.
 Bridge CI, CodeQL, post-merge checks and tested-image publication passed. The
 immutable image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:7bd038ff6ee94b88fe8c9a6b14755c5f348033a9076f2a6390a5095e9f252b9f`
-was published from the tested image artifact for that commit. PRs #521–#524 add
-non-stock symbol-search coverage and encrypted, quarantined SQLite backup
-utilities. Earlier #518 and #514–#515 add fail-closed malformed decoder guards;
-#488 and #490 improve generic BAG and `ContractDetails` discovery. The latest
-changes do not add combo execution or product-specific derivative risk. This
-candidate image has not been deployed to the running bridge.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:41cdd9443e554cc4fe298d28ef88ea02127b8ca6896b40f39abe116e03f6b6af`
+was published from the tested image artifact for that commit. PR #526 adds a
+production invariant and preflight blocker for permitting orders without a
+usable quote. PRs #521–#524 add non-stock symbol-search coverage and encrypted,
+quarantined SQLite backup utilities. Earlier #518 and #514–#515 add fail-closed
+malformed decoder guards; #488 and #490 improve generic BAG and `ContractDetails`
+discovery. The latest changes do not add combo execution or product-specific
+derivative risk. This candidate image has not been deployed to the running
+bridge.
 
-The latest recorded read-only preflight with the current `dev` checker inspected
-both running bridge and broker containers and reported 14 blockers: bridge,
+The latest read-only preflight with the current `dev` checker inspected both
+running bridge and broker containers and reported 15 blockers: bridge,
 TWS desktop and API ports are published beyond loopback; the running bridge
 image lacks valid source revision metadata; authentication and bypass settings
-are unsafe or unavailable; broker read-only is off; order settings are unsafe
-or unavailable; credentials fail conservative validation; and `ENV` is not
-explicitly `prod`. This preflight was not rerun for this snapshot. The connected
-MCP bridge currently reports a ready Paper connection; that confirms connection
-health only. No service was changed or restarted. These checks do not
+are unsafe or unavailable; broker read-only is off; Paper orders are enabled;
+orders without a usable quote are permitted; other settings are unsafe or
+unavailable; credentials fail conservative validation; and `ENV` is not
+explicitly `prod`. The connected MCP bridge reports a ready Paper connection;
+that confirms connection health only. No service was changed or restarted.
+These checks do not
 establish firewall reachability, account identity, broker-side read-only
 enforcement, complete reconciliation or LIVE readiness.
 
@@ -127,10 +130,10 @@ that it is running in production.
   dependency and image SBOMs, tested image publication, issue
   enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `d503202fd41e7e689d30414eb7dfaf65fe75cda8` passed
+  drift checks. `dev` commit `511905ab736386f3dad59487a606e05890d40355` passed
   PR and push CI and published the immutable image digest above. PRs #488 and
   #490 improve generic BAG and contract-detail observations; #514, #515 and
-  #518 add malformed-decoder guards; #521–#524 add subsequent updates. This
+  #518 add malformed-decoder guards; #521–#526 add subsequent updates. This
   candidate has not been deployed.
 - **Risk and account readiness remain gated:** account values and account-wide
   FX exposure are not independently verified by the connected runtime; the
@@ -153,7 +156,7 @@ that it is running in production.
   review of its isolated-client behavior and nonempty Paper execution evidence.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The latest
-  recorded read-only preflight against both running containers reports 14 blockers.
+  read-only preflight against both running containers reports 15 blockers.
   The
   active bridge remains separate from this newer candidate; a coordinated
   deployment, credential migration, protected off-host backup, account
