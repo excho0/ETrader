@@ -30,7 +30,9 @@ example pins the latest verified CI candidate by digest and pairs it with the
 source revision; it is not deployment approval. Its bearer values remain
 deliberately invalid and must never be deployed. The bridge env file should
 contain only non-token runtime settings; the Compose interpolation file supplies
-the two required bearer tokens.
+the two required bearer tokens. The bootstrap command creates a root-owned
+mode-`0600` interpolation file; run Compose commands that read it with `sudo`,
+as shown below.
 The production overlay configures Docker's `local` logging driver for the bridge
 and selected broker containers, with compressed rotation capped at five 10 MB
 files per container. This applies only when containers are recreated with the
@@ -48,7 +50,7 @@ Compose v2.24.4 or newer ([Compose merge reference](https://docs.docker.com/refe
 Validate the resolved model without changing running containers:
 
 ```sh
-docker compose --project-directory . \
+sudo docker compose --project-directory . \
   --env-file /etc/etrader/production.env \
   -f docker-compose.yml -f docker-compose.production.yml \
   --profile mcp --profile tws config --quiet
@@ -61,7 +63,7 @@ recreate the bridge and broker service together so the loopback mappings take
 effect:
 
 ```sh
-compose=(docker compose --project-directory . \
+compose=(sudo docker compose --project-directory . \
   --env-file /etc/etrader/production.env \
   -f docker-compose.yml -f docker-compose.production.yml \
   --profile mcp --profile tws)
@@ -76,9 +78,9 @@ file. The preflight compares the running image label to that revision; deploy th
 digest as well, because the label is self-reported metadata.
 
 ```sh
-approved_revision="$(sed -n 's/^APPROVED_BRIDGE_REVISION=//p' /etc/etrader/production.env)"
-candidate_image="$(sed -n 's/^IB_BRIDGE_IMAGE=//p' /etc/etrader/production.env)"
-candidate_data_dir="$(docker compose --project-directory . \
+approved_revision="$(sudo sed -n 's/^APPROVED_BRIDGE_REVISION=//p' /etc/etrader/production.env)"
+candidate_image="$(sudo sed -n 's/^IB_BRIDGE_IMAGE=//p' /etc/etrader/production.env)"
+candidate_data_dir="$(sudo docker compose --project-directory . \
   --env-file /etc/etrader/production.env \
   -f docker-compose.yml -f docker-compose.production.yml \
   --profile mcp --profile tws config --format json | \
@@ -237,7 +239,7 @@ The following is for observing the account, not enabling real orders:
    recreate only the bridge:
 
    ```sh
-   compose=(docker compose --project-directory . \
+     compose=(sudo docker compose --project-directory . \
      --env-file /etc/etrader/production.env \
      -f docker-compose.yml -f docker-compose.production.yml \
      -f docker-compose.live-readonly.yml \
