@@ -1200,10 +1200,7 @@ class IBGatewayClient:
                 if error_code not in {162, 200, 354, 10089, 10167}:
                     return
                 self._logger.warning(
-                    "Historical bars event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s",
-                    symbol,
-                    exchange,
-                    primary_exchange,
+                    "Historical bars event error req_id=%s code=%s",
                     event_req_id,
                     error_code,
                 )
@@ -1211,15 +1208,9 @@ class IBGatewayClient:
                                         self._HISTORICAL_IP_CONFLICT_FRAGMENT in error_string))
 
             self._logger.info(
-                "Requesting historical bars symbol=%s exchange=%s primary_exchange=%s market_data_type=%s timeframe=%s duration=%s what_to_show=%s use_rth=%s",
-                symbol,
-                exchange,
-                primary_exchange,
+                "Requesting historical bars con_id=%s market_data_type=%s",
+                getattr(contract, "conId", 0),
                 market_data_type,
-                timeframe,
-                duration,
-                what_to_show,
-                use_rth,
             )
             broker.reqMarketDataType(market_data_type)
             broker.errorEvent.connect(on_error)
@@ -1463,14 +1454,10 @@ class IBGatewayClient:
     async def _request_market_data(self, contract: Contract, *, market_data_type: int, signed_quotes: bool = False,
                                    require_sized_sides: bool = False) -> Ticker:
         await self.ensure_connected()
-        symbol = getattr(contract, "symbol", None) or "?"
-        exchange = getattr(contract, "exchange", None) or "?"
-        primary_exchange = getattr(contract, "primaryExchange", None)
+        contract_id = getattr(contract, "conId", 0)
         self._logger.info(
-            "Requesting market data symbol=%s exchange=%s primary_exchange=%s market_data_type=%s",
-            symbol,
-            exchange,
-            primary_exchange,
+            "Requesting market data con_id=%s market_data_type=%s",
+            contract_id,
             market_data_type,
         )
         # ib_async caches tickers by contract even after cancellation. Detach the
@@ -1487,10 +1474,8 @@ class IBGatewayClient:
             ticker = self._ib.reqMktData(contract, "", False, False)
         except Exception:
             self._logger.warning(
-                "reqMktData failed symbol=%s exchange=%s primary_exchange=%s market_data_type=%s",
-                symbol,
-                exchange,
-                primary_exchange,
+                "reqMktData failed con_id=%s market_data_type=%s",
+                contract_id,
                 market_data_type,
             )
             raise TradingConnectionError("Broker market data request failed") from None
@@ -1528,10 +1513,8 @@ class IBGatewayClient:
             if event_req_id != req_id:
                 return
             self._logger.warning(
-                "Market data event error symbol=%s exchange=%s primary_exchange=%s req_id=%s code=%s",
-                symbol,
-                exchange,
-                primary_exchange,
+                "Market data event error con_id=%s req_id=%s code=%s",
+                contract_id,
                 req_id,
                 error_code,
             )
@@ -1546,10 +1529,8 @@ class IBGatewayClient:
                     (market_data_type != 1 or (ticker._etrader_bid_received_at is not None
                                                and ticker._etrader_ask_received_at is not None))):
                     self._logger.info(
-                        "Market data resolved symbol=%s exchange=%s primary_exchange=%s req_id=%s market_data_type=%s data_mode=%s bid=%s ask=%s last=%s close=%s",
-                        symbol,
-                        exchange,
-                        primary_exchange,
+                        "Market data resolved con_id=%s req_id=%s market_data_type=%s data_mode=%s bid=%s ask=%s last=%s close=%s",
+                        contract_id,
                         req_id,
                         market_data_type,
                         self.ticker_data_mode(ticker),
@@ -1564,10 +1545,8 @@ class IBGatewayClient:
                     setattr(ticker, "_etrader_market_data_errors", list(captured_errors))
                     if any(code in self._NONFATAL_MARKET_DATA_ERROR_CODES for code, _ in captured_errors):
                         self._logger.info(
-                            "Market data returning after nonfatal error symbol=%s exchange=%s primary_exchange=%s req_id=%s market_data_type=%s errors=%s",
-                            symbol,
-                            exchange,
-                            primary_exchange,
+                            "Market data returning after nonfatal error con_id=%s req_id=%s market_data_type=%s errors=%s",
+                            contract_id,
                             req_id,
                             market_data_type,
                             captured_errors,
@@ -1578,10 +1557,8 @@ class IBGatewayClient:
                     if captured_errors:
                         setattr(ticker, "_etrader_market_data_errors", list(captured_errors))
                     self._logger.warning(
-                        "Market data timed out symbol=%s exchange=%s primary_exchange=%s req_id=%s market_data_type=%s errors=%s bid=%s ask=%s last=%s close=%s",
-                        symbol,
-                        exchange,
-                        primary_exchange,
+                        "Market data timed out con_id=%s req_id=%s market_data_type=%s errors=%s bid=%s ask=%s last=%s close=%s",
+                        contract_id,
                         req_id,
                         market_data_type,
                         captured_errors,
@@ -1600,10 +1577,8 @@ class IBGatewayClient:
                 self._ib.cancelMktData(contract)
             except Exception:
                 self._logger.warning(
-                    "cancelMktData failed symbol=%s exchange=%s primary_exchange=%s req_id=%s",
-                    symbol,
-                    exchange,
-                    primary_exchange,
+                    "cancelMktData failed con_id=%s req_id=%s",
+                    contract_id,
                     req_id,
                 )
 
