@@ -11,6 +11,12 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
+The production overlay deliberately forces Paper mode. Once the operational and
+risk prerequisites below are complete, use the additional
+[`docker-compose.live-readonly.yml`](../docker-compose.live-readonly.yml) overlay
+to observe a live account. It keeps the bridge read-only and both order
+submission switches off; it does not make ETrader ready for live trading.
+
 ## Secure the deployment
 
 Use [`docker-compose.production.yml`](../docker-compose.production.yml) as an
@@ -162,12 +168,35 @@ The following is for observing the account, not enabling real orders:
    `IB_READ_ONLY=true`, `ALLOW_LIVE_ORDERS=false`, `ALLOW_PAPER_ORDERS=false`,
    and `ENABLE_PAPER_MARGIN_PREVIEW=false`. Use an explicit live target, not
    `auto`. Configure
-   the correct host and live port for the chosen backend. For a host TWS session,
-   the usual configured live port is 7496; verify the actual TWS API setting and
-   Docker port mapping. Do not run the paper and live broker backends together
+   the correct host and live port for the chosen backend. With Compose-managed
+   TWS, the bridge connects to `ib-tws:7498`; the host loopback port `7496` maps
+   to that container port. For a host TWS session, the usual live API port is
+   `7496`. Verify the actual TWS API setting and Docker port mapping. Do not run
+   the paper and live broker backends together
    unless their routing is deliberately isolated and verified.
-3. Restart only after coordinating the connection change. Check readiness reports
-   the authenticated diagnostics endpoint `/api/v1/health/details` reports
+   The production overlay forces Paper mode, so include the dedicated
+   `docker-compose.live-readonly.yml` overlay instead of editing order switches.
+   First resolve the current production blockers and complete the Paper
+   hardening migration. After an operator has selected the authenticated live
+   IBKR session and confirmed the broker API itself is read-only, validate and
+   recreate only the bridge:
+
+   ```sh
+   compose=(docker compose --project-directory . \
+     --env-file /etc/etrader/production.env \
+     -f docker-compose.yml -f docker-compose.production.yml \
+     -f docker-compose.live-readonly.yml \
+     --profile mcp --profile tws)
+   "${compose[@]}" config --quiet
+   "${compose[@]}" up -d --no-build --force-recreate ib-bridge
+   ```
+
+   Use `--profile gw` when the configured broker is IB Gateway. Do not recreate
+   TWS/Gateway in this step; it can interrupt the login session and require
+   interactive authentication. The overlay must resolve to live mode,
+   `IB_READ_ONLY=true`, and both order switches `false` before it is applied.
+3. After bridge recreation, check that the authenticated diagnostics endpoint
+   `/api/v1/health/details` reports
    `connected=true` and `connected_mode=live`, then independently verify the
    account identifier in the IBKR UI. Check account currency, balances, positions
    and open orders against the broker. Do not treat a configured port alone as
