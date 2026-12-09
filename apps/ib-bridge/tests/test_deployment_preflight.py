@@ -28,7 +28,14 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
     }
     env.update(environment or {})
     return {"Config": {"Env": [f"{key}={value}" for key, value in env.items()]},
-            "State": {"Running": True}, "HostConfig": {"NetworkMode": mode},
+            "State": {"Running": True},
+            "HostConfig": {
+                "NetworkMode": mode,
+                "LogConfig": {
+                    "Type": "local",
+                    "Config": {"max-size": "10m", "max-file": "5", "compress": "true"},
+                },
+            },
             "NetworkSettings": {"Ports": {"8040/tcp": [{"HostIp": host, "HostPort": "8040"}]}},
             "_ImageRevision": EXPECTED_REVISION}
 
@@ -40,6 +47,35 @@ def test_safe_explicit_configuration_and_no_credential_leak():
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
     assert "does not verify" in result["notice"]
     assert "broker-side read-only enforcement" in result["notice"]
+
+
+def test_missing_docker_log_policy_fails_closed_for_both_containers():
+    bridge, broker = container(), container()
+    del bridge["HostConfig"]["LogConfig"]
+    del broker["HostConfig"]["LogConfig"]
+    codes = {finding["code"] for finding in assess(bridge, broker)["findings"]}
+    assert {"bridge_logging_unknown", "broker_logging_unknown"} <= codes
+
+
+@pytest.mark.parametrize(
+    ("log_config", "expected"),
+    [
+        ({"Type": "journald", "Config": {}}, "bridge_logging_driver_unsafe"),
+        ({"Type": "local", "Config": {"max-file": "5", "compress": "true"}},
+         "bridge_logging_bounds_unsafe"),
+        ({"Type": "local", "Config": {"max-size": "10m", "max-file": "0", "compress": "true"}},
+         "bridge_logging_bounds_unsafe"),
+        ({"Type": "local", "Config": {"max-size": "10m", "max-file": "5", "compress": "false"}},
+         "bridge_logging_bounds_unsafe"),
+        ({"Type": "local", "Config": None}, "bridge_logging_bounds_unknown"),
+    ],
+)
+def test_unbounded_or_unapproved_docker_logging_is_a_blocker(log_config, expected):
+    bridge = container()
+    bridge["HostConfig"]["LogConfig"] = log_config
+    result = assess(bridge, container())
+    assert expected in {finding["code"] for finding in result["findings"]}
+    assert result["blocker_count"] > 0
 
 
 @pytest.mark.parametrize(
