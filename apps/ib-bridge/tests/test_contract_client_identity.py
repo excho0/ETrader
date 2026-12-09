@@ -2,7 +2,7 @@ import pytest
 from ib_async import IB, Contract, ContractDetails
 
 from app.core.config import Settings
-from app.core.errors import TradingValidationError
+from app.core.errors import TradingConnectionError, TradingValidationError
 from app.models.trading import ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest
 from app.services.ib_client import IBGatewayClient
 
@@ -22,7 +22,7 @@ async def test_discovery_rejects_broker_object_replacement():
         c._ib = IB()
         return [ContractDetails(contract=Contract(conId=123, secType='STK', symbol='ABC'))]
     c.ib.reqContractDetailsAsync = request
-    with pytest.raises(TradingValidationError, match='session changed'):
+    with pytest.raises(TradingConnectionError, match='session changed'):
         await c.discover_contracts(ContractDiscoveryRequest(con_id=123))
 
 
