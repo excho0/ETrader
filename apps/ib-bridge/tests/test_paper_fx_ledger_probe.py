@@ -53,8 +53,11 @@ class FakeGateway:
 
 
 def settings(**kwargs):
-    return Settings(env='test', ib_client_id=47944, ib_read_only=True,
-                    ib_request_timeout_seconds=.02, **kwargs)
+    values = dict(env='test', ib_client_id=47944, ib_read_only=True,
+                  allow_paper_orders=False, allow_live_orders=False,
+                  enable_paper_margin_preview=False, ib_request_timeout_seconds=.02)
+    values.update(kwargs)
+    return Settings(**values)
 
 
 async def test_aggregate_rows_are_redacted_and_not_attributed():

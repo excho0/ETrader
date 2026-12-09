@@ -102,7 +102,9 @@ class Gateway:
 
 def settings(**overrides):
     values = dict(
-        env="test", ib_client_id=47994, ib_read_only=True, ib_request_timeout_seconds=0.03
+        env="test", ib_client_id=47994, ib_read_only=True,
+        allow_paper_orders=False, allow_live_orders=False,
+        enable_paper_margin_preview=False, ib_request_timeout_seconds=0.03
     )
     values.update(overrides)
     return Settings(**values)
