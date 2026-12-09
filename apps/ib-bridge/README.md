@@ -632,14 +632,20 @@ Consumers must handle nullable session and permission fields.
 
 ### SQLite backups
 
-For databases already migrated through `011_guard_recovery`, create an isolated,
-consistent backup with `python scripts/quarantined_backup.py SOURCE NEW_BACKUP`.
+For recognized bridge databases, create an isolated, consistent backup with
+`python scripts/quarantined_backup.py SOURCE NEW_BACKUP`.
 The destination must not exist; the tool uses SQLite's online backup API,
 checks integrity, creates a mode-0600 file and publishes it atomically. It
 deliberately sets the backup's durable execution guard to `unknown`, even if the
 source had no active guard. Existing guard identity and submission intents are
 retained in the backup. The running source is not changed. Protect and encrypt
 backups separately: they contain account and trading records.
+
+For an older source schema, the tool adds only the guard schema to the copy; it
+does not run other migrations or change their recorded status. On a later test
+restore, guard-aware code must perform its normal migrations before use. Older
+bridge versions do not honor this guard: never restore a copy into old code.
+Unrecognized or future migration schemas are rejected.
 
 Test restores only to a separate location with the bridge stopped or isolated;
 never replace a database used by a running process. A restored copy cannot use
