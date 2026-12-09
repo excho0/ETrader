@@ -1,4 +1,5 @@
 from decimal import Decimal
+import threading
 
 import pytest
 from ib_async import Contract, IB, Order, OrderState
@@ -37,6 +38,42 @@ def test_configured_position_budget_bounds_a_startup_burst_before_retaining_over
     assert len(retained) == limit
     assert limit in retained
     assert limit + 1 not in retained
+
+
+def test_concurrent_position_callbacks_cannot_overrun_the_startup_budget(monkeypatch):
+    broker = IB()
+    monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'position', 1)
+    barrier = threading.Barrier(2)
+    original_is_bounded = startup_sync_guard._record_is_bounded
+
+    def synchronize_preflight(values):
+        barrier.wait(timeout=2)
+        return original_is_bounded(values)
+
+    monkeypatch.setattr(startup_sync_guard, '_record_is_bounded', synchronize_preflight)
+    errors = []
+
+    def send_position(con_id):
+        try:
+            broker.wrapper.position('DU1', Contract(conId=con_id), 1, 10)
+        except BaseException as exc:
+            errors.append(exc)
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            callbacks = [threading.Thread(target=send_position, args=(con_id,))
+                         for con_id in (101, 102)]
+            for callback in callbacks:
+                callback.start()
+            for callback in callbacks:
+                callback.join(timeout=3)
+                assert not callback.is_alive()
+            broker.connectedEvent.emit()
+
+    retained = broker.wrapper.positions['DU1']
+    assert len(retained) == 1
+    assert sum(con_id in retained for con_id in (101, 102)) == 1
+    assert not errors
 
 
 def test_decoder_dispatch_uses_startup_callback_limit(monkeypatch):
