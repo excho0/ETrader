@@ -27,6 +27,32 @@ async def test_venue_catalog_preserves_fields_and_bounds_response():
         await service.get_market_depth_venues(501)
 
 
+async def test_market_depth_decoder_accepts_a_valid_bounded_frame(monkeypatch):
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.2))
+    client.ensure_connected = AsyncMock()
+    client.is_connected = lambda: True
+    decoder = client.ib.client.decoder
+    monkeypatch.setattr(client.ib.client, 'reqMktDepthExchanges',
+                        lambda: decoder.interpret(['80', '1', 'NYSE', 'STK', '', 'Deep2', '1']))
+    rows = await client.market_depth_venues()
+    assert len(rows) == 1
+    assert rows[0].exchange == 'NYSE' and rows[0].secType == 'STK'
+
+
+async def test_malformed_market_depth_frame_fails_closed_without_raw_log(monkeypatch, caplog):
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.02))
+    client.ensure_connected = AsyncMock()
+    client.is_connected = lambda: True
+    decoder = client.ib.client.decoder
+    monkeypatch.setattr(client.ib.client, 'reqMktDepthExchanges',
+                        lambda: decoder.interpret(['80', '1', 'NYSE', 'STK', '', 'Deep2', 'SECRET_CANARY']))
+    with pytest.raises(TradingValidationError, match='reconnect'):
+        await client.market_depth_venues()
+    assert 'SECRET_CANARY' not in caplog.text
+    with pytest.raises(TradingValidationError, match='until reconnect'):
+        await client.market_depth_venues()
+
+
 @pytest.mark.parametrize('cancel', [False, True])
 async def test_uncorrelated_request_poisoned_after_timeout_or_cancellation(cancel):
     client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.05))
