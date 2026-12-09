@@ -25,6 +25,7 @@ _SUPPORTED_MIGRATIONS = {
     '001_initial', '002_audit_event_columns', '003_order_lifecycle', '004_position_snapshots',
     '005_audit_execution_context', '006_approval_mandates', '007_drop_legacy_approval_record',
     '008_submission_intent', '009_submission_correlation', '010_execution_guard', '011_guard_recovery',
+    '012_oca_leg_journal',
 }
 
 
