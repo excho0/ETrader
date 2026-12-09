@@ -20,9 +20,9 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
     result = []
     for product_sec_type, description in products:
         item = ContractCapability(sec_type=product_sec_type, description=description)
-        if product_sec_type in {"STK", "CASH", "OPT", "FUT", "FOP", "CFD", "BOND", "CMDTY", "FUND", "WAR", "IOPT", "CRYPTO"}:
+        if product_sec_type not in {"BAG", "CONTFUT", "NEWS"}:
             item.paper_margin_preview = "experimental_paper_opt_in"
-            item.notes.append("Paper-only what-if requires explicit opt-in and broker support; real execution remains separately controlled.")
+            item.notes.append("Paper-only what-if requires explicit opt-in, a unique contract, a broker-confirmed venue and LMT support; this is not product-aware risk or execution approval.")
         if product_sec_type in {'STK', 'CASH'}:
             item.risk_preview = 'estimate_only'
             item.paper_order_adapter = 'conditional'
@@ -73,16 +73,17 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         return ContractCapabilitiesResponse(products=[selector])
 
     # The broker API accepts a string SecType and may add or expose types that
-    # are not in this curated list. Report only generic, contract-ID observation
-    # paths for an unknown type; never infer product-aware risk or execution.
+    # are not in this curated list. Its generic Paper what-if path is conditional
+    # on a unique contract and broker-confirmed LMT support; it is not product-
+    # aware risk or execution approval.
     fallback = ContractCapability(
         sec_type=normalized,
         description="Unlisted broker security type",
         generic_position_pnl="unsupported",
-        paper_margin_preview="unsupported",
+        paper_margin_preview="experimental_paper_opt_in",
         notes=[
             "Discovery and generic conId quote, history, portfolio and open-order reads may be attempted when the broker returns a uniquely qualified contract; availability and entitlement are unverified.",
-            "Product-specific risk, position-PnL subscription, margin preview and order adapters are unsupported for unlisted types.",
+            "Paper broker what-if is conditional on a unique contract, broker-confirmed venue and LMT order type; availability is not guaranteed. Product-specific risk, position-PnL subscription and order adapters are unsupported for unlisted types.",
             "Paper and live execution remain blocked.",
         ],
     )

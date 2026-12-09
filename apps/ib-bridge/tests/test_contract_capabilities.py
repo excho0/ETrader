@@ -18,6 +18,7 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert all(row.paper_order_adapter == 'unsupported' for key, row in rows.items() if key not in {'STK', 'CASH'})
     assert rows['STK'].paper_margin_preview == 'experimental_paper_opt_in'
     assert rows['BAG'].paper_margin_preview == 'unsupported'
+    assert rows['IND'].paper_margin_preview == rows['EVENT'].paper_margin_preview == rows['EC'].paper_margin_preview == 'experimental_paper_opt_in'
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'unsupported'
     assert rows['OPT'].option_greeks == 'conditional'
     assert rows['BAG'].explicit_combo_quote == 'conditional'
@@ -72,7 +73,8 @@ def test_unlisted_security_types_get_only_guarded_generic_fallbacks():
     assert row.discovery == row.generic_quote == row.generic_history == 'conditional'
     assert row.portfolio_read == row.open_orders_read == 'conditional'
     assert row.generic_position_pnl == 'unsupported'
-    assert row.risk_preview == row.paper_margin_preview == 'unsupported'
+    assert row.risk_preview == 'unsupported'
+    assert row.paper_margin_preview == 'experimental_paper_opt_in'
     assert row.paper_order_adapter == row.guarded_paper_execution == 'unsupported'
     assert row.paper_execution == row.live_execution == 'blocked'
 
