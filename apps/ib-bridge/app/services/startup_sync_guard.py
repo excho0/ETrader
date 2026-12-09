@@ -11,6 +11,9 @@ _REQUESTS = ('reqPositionsAsync', 'reqOpenOrdersAsync', 'reqCompletedOrdersAsync
              'reqAccountUpdatesAsync', 'reqAccountUpdatesMultiAsync', 'reqExecutionsAsync')
 _MISSING = object()
 _STARTUP_CALLBACK_LIMITS = {
+    # The managed-account list is the identity boundary used by downstream
+    # account selection. A connection handshake should deliver it once.
+    'managedAccounts': 1,
     'position': 2_000,
     'updatePortfolio': 2_000,
     'openOrder': 2_000,
@@ -19,6 +22,7 @@ _STARTUP_CALLBACK_LIMITS = {
     'accountUpdateMulti': 2_000,
 }
 _STARTUP_DECODER_CALLBACKS = {
+    15: 'managedAccounts',
     5: 'openOrder',
     6: 'updateAccountValue',
     7: 'updatePortfolio',
