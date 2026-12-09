@@ -25,25 +25,29 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest release evidence: [#490](https://github.com/excho0/ETrader/pull/490) merged
-as `9eb378c09560408e8e97ab84e32d2a6e2aa2693e`; CI published the bridge image
-digest `sha256:81a90506e714e5b041fa5f9e94fd42dfc5f220ba652592a19086f5e08978be53`.
-The image was pulled by digest and its OCI source-revision label matched the
-merge SHA. This release exposes additional `ContractDetails` metadata in generic
-discovery; the preceding [#488](https://github.com/excho0/ETrader/pull/488)
-preserves `Contract.comboLegsDescrip` for BAG discovery. Neither release adds
-combo execution or product-specific risk support. The label is self-reported
-metadata; the digest identifies the immutable artifact. The fresh read-only
-preflight using the current `dev` checker and inspecting both bridge and broker
-containers still reports 14 blockers: bridge, TWS desktop and API ports are
-published beyond loopback; the running bridge image lacks valid source revision
-metadata; authentication, bypass, broker read-only and order settings are
-unsafe or unavailable; credentials fail conservative validation; and `ENV` is
-not explicitly `prod`. The earlier 12-blocker run did not inspect the broker
-container, so its result had a narrower scope. No service was changed or
-restarted. These checks do not establish firewall reachability, account
-identity, broker-side read-only enforcement, complete reconciliation or LIVE
-readiness.
+Latest release evidence: [#515](https://github.com/excho0/ETrader/pull/515)
+merged directly to `dev` as `d630a28c9f3928020963550a3c15f3ac4fb5afb9`.
+Bridge CI, CodeQL and the tested-image publication workflow passed. The
+immutable image `ghcr.io/excho0/etrader/ib-bridge@sha256:80487fa6fb5b91c49f60d581ff44427d39ce84ad34be566f5682ed00bbcb5821`
+was pulled and inspected; its OCI source-revision label matches that commit and
+its runtime user is `10001:10001`. The CI release smoke ran in an isolated
+container without network access. PRs [#514](https://github.com/excho0/ETrader/pull/514)
+and #515 add fail-closed handling for malformed option-chain and P&L decoder
+callbacks. Earlier [#490](https://github.com/excho0/ETrader/pull/490) and
+[#488](https://github.com/excho0/ETrader/pull/488) improved generic
+`ContractDetails` and BAG discovery. These releases do not add combo execution
+or product-specific risk support. The revision label is self-reported metadata;
+the digest identifies the immutable artifact.
+
+A fresh read-only preflight with the current `dev` checker inspected both
+running bridge and broker containers and still reports 14 blockers: bridge,
+TWS desktop and API ports are published beyond loopback; the running bridge
+image lacks valid source revision metadata; authentication and bypass settings
+are unsafe or unavailable; broker read-only is off; order settings are unsafe
+or unavailable; credentials fail conservative validation; and `ENV` is not
+explicitly `prod`. No service was changed or restarted. These checks do not
+establish firewall reachability, account identity, broker-side read-only
+enforcement, complete reconciliation or LIVE readiness.
 
 The later [#492](https://github.com/excho0/ETrader/pull/492) adds a field-level
 regression guard for `ib_async.Contract`, `ComboLeg`, `DeltaNeutralContract` and
@@ -51,12 +55,14 @@ regression guard for `ib_async.Contract`, `ComboLeg`, `DeltaNeutralContract` and
 drift that requires review but does not add contract operations or change the
 published image. The running MCP catalog and deployment remain unchanged.
 
-Automatic deletion of merged source branches is **disabled**: an observed GitHub
-retargeting behavior and the race between a dependency check and deletion can
-break stacked pull requests. Safe cleanup remains tracked in
+GitHub's native delete-on-merge setting remains **disabled** because many open
+PRs are stacked on one another. The custom `Delete merged dev branches`
+workflow removes the source branch only after a PR targeting `dev` is merged;
+PR #515's branch was deleted successfully. Non-default-base stacked PRs are
+retained. The cleanup race and dependency checks remain tracked in
 [#377](https://github.com/excho0/ETrader/issues/377). The combined integration
 review [#281](https://github.com/excho0/ETrader/pull/281) has been merged. The
-PR template and triage workflow now direct normal work to `dev` and flag
+PR template and triage workflow direct normal work to `dev` and flag
 non-default targets so stacked PRs include their parent and merge order.
 
 ## 01 — Secure foundation
@@ -119,9 +125,11 @@ that it is running in production.
 - **Repository foundation is in `dev`:** protected `dev`, required CI, dependency
   and image SBOMs, tested image publication, issue enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `9eb378c09560408e8e97ab84e32d2a6e2aa2693e` passed
+  drift checks. `dev` commit `d630a28c9f3928020963550a3c15f3ac4fb5afb9` passed
   PR and push CI and published the immutable image digest above. PRs #488 and
-  #490 improve the completeness of generic BAG and contract-detail observations.
+  #490 improve generic BAG and contract-detail observations; #514 and #515 add
+  fail-closed guards for malformed decoder callbacks. This candidate has not
+  been deployed.
 - **Risk and account readiness remain gated:** account values and account-wide
   FX exposure are not independently verified by the connected runtime; the
   execution safeguard in `dev` blocks submissions when those inputs are
@@ -142,11 +150,9 @@ that it is running in production.
   is the only open PR directly targeting `dev`; it remains a draft pending
   review of its isolated-client behavior and nonempty Paper execution evidence.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
-  and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The running
-  bridge is still on Paper with runtime/schema drift from `dev`; the latest
-  preflight against the current `dev` checker reports 14 blockers after
-  inspecting the broker container as well. Runtime health and broker/local
-  reconciliation were healthy at the latest observation, but the separate
-  execution-observer client ID is not configured. A coordinated deployment,
-  credential migration, protected off-host backup, account verification, and
-  operational rehearsal remain before any LIVE order path.
+  and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The fresh
+  read-only preflight against both running containers reports 14 blockers. The
+  active bridge remains separate from this newer candidate; a coordinated
+  deployment, credential migration, protected off-host backup, account
+  verification, broker-side read-only check and operational rehearsal remain
+  before any LIVE order path.
