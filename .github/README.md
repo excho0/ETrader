@@ -17,9 +17,15 @@
   The handoff must be verified against a real dev push; if verification fails,
   disable publication and investigate #305. It does not prove image provenance
   or production readiness, deploy the image, or connect a broker.
-- Automatic branch cleanup is currently disabled. Its SHA-lease improvement
-  does not resolve a concurrent newly opened PR; see #157 and #377 before
-  re-enabling it. Do not assume merged branches are deleted automatically.
+- The custom `Delete merged dev branches` workflow is enabled for merged PRs
+  targeting `dev`; GitHub's repository-wide `delete_branch_on_merge` setting
+  remains off. It preserves protected or changed branches and any source branch
+  referenced as the head or base of an open PR, then deletes with an exact SHA
+  lease. The workflow has passed for merged PRs #566 and #567. It cannot make
+  the open-PR check atomic with Git ref deletion, so a narrow race remains if a
+  new PR starts using the branch after the final check; #377 tracks that
+  limitation. Do not infer that a stacked branch is safe to delete solely
+  because its lower PR merged.
 
 Workflows take effect after they land on the relevant default branch. This
 repository's existing deployments and credentials require separate migration.
