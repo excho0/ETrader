@@ -4524,8 +4524,8 @@ class TradingService:
             if intent.account not in accounts:
                 raise TradingValidationError("Recorded account is not visible in this broker session")
             generation = self._client._session_generation
-            trades = await self._client.open_trades()
-            fills = await self._client.fills()
+            trades = await self._client.risk_open_trades()
+            fills, _revision_supported = await self._client.request_execution_snapshot(account=intent.account)
             await self._verify_risk_session(generation, accounts,
                                             "Broker session changed or managed accounts changed while reading observations")
         # Replacements retain the original reference and need separate recovery.
@@ -4540,7 +4540,8 @@ class TradingService:
                           for fill in fills if fill.execution.acctNumber == intent.account
                           and fill.execution.orderRef in allowed]
         observation = SubmissionBrokerObservation(request_id=request_id, account=intent.account,
-                                                   broker_reference=intent.broker_reference, orders=orders, fills=observed_fills)
+                                                   broker_reference=intent.broker_reference, orders=orders, fills=observed_fills,
+                                                   observed_at=datetime.now(UTC))
         if not intent.broker_reference:
             observation.notice += " Replacements retain the original order reference and are not matched by this tool."
         return observation
