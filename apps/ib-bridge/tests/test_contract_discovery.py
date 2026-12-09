@@ -1,9 +1,11 @@
+from dataclasses import fields
+
 import pytest
 from ib_async import Contract, ContractDetails, IB
 from pydantic import ValidationError
 
 from app.core.config import Settings
-from app.models.trading import ContractComboLeg, ContractDiscoveryRequest
+from app.models.trading import ContractComboLeg, ContractDiscoveryRequest, DiscoveredContract
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
@@ -16,6 +18,39 @@ def _connected_client(client):
     async def connected(): pass
     client.ensure_connected = connected
     return broker
+
+
+def test_contract_discovery_request_and_response_cover_ib_async_contract_fields():
+    # Keep the generic discovery surface aligned with the pinned ib_async
+    # Contract shape. A library upgrade that adds a field must make an
+    # explicit schema decision here instead of silently dropping it.
+    field_mapping = {
+        "secType": ("sec_type", "sec_type"),
+        "conId": ("con_id", "con_id"),
+        "symbol": ("symbol", "symbol"),
+        "lastTradeDateOrContractMonth": ("expiry", "expiry"),
+        "strike": ("strike", "strike"),
+        "right": ("right", "right"),
+        "multiplier": ("multiplier", "multiplier"),
+        "exchange": ("exchange", "exchange"),
+        "primaryExchange": ("primary_exchange", "primary_exchange"),
+        "currency": ("currency", "currency"),
+        "localSymbol": ("local_symbol", "local_symbol"),
+        "tradingClass": ("trading_class", "trading_class"),
+        "includeExpired": ("include_expired", "include_expired"),
+        "secIdType": ("sec_id_type", "sec_id_type"),
+        "secId": ("sec_id", "sec_id"),
+        "description": ("description", "description"),
+        "issuerId": ("issuer_id", "issuer_id"),
+        "comboLegsDescrip": ("combo_legs_description", "combo_legs_description"),
+        "comboLegs": ("combo_legs", "combo_legs"),
+        "deltaNeutralContract": ("delta_neutral", "delta_neutral"),
+    }
+    library_fields = {field.name for field in fields(Contract)}
+    assert set(field_mapping) == library_fields
+    for request_field, response_field in field_mapping.values():
+        assert request_field in ContractDiscoveryRequest.model_fields
+        assert response_field in DiscoveredContract.model_fields
 
 
 @pytest.mark.parametrize("sec_type", [
