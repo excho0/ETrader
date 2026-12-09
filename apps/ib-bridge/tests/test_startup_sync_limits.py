@@ -126,6 +126,46 @@ def test_malformed_completed_order_frame_fails_startup_without_logging_payload(c
     assert not broker.wrapper.trades
 
 
+def test_malformed_managed_accounts_frame_fails_startup_without_logging_payload(caplog):
+    broker = IB()
+    decoder = broker.client.decoder
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            decoder.interpret(['15', '1'])
+            broker.connectedEvent.emit()
+
+    assert 'Error for managedAccounts' not in caplog.text
+    assert not broker.managedAccounts()
+
+
+def test_single_managed_accounts_callback_is_preserved():
+    broker = IB()
+    decoder = broker.client.decoder
+    events = []
+    broker.connectedEvent.connect(lambda: events.append(True), keep_ref=True)
+
+    with guard_startup_sync(broker):
+        decoder.interpret(['15', '1', 'DU123,DU456'])
+        broker.connectedEvent.emit()
+
+    assert broker.managedAccounts() == ['DU123', 'DU456']
+    assert events == [True]
+
+
+def test_repeated_managed_accounts_callback_fails_startup():
+    broker = IB()
+    decoder = broker.client.decoder
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            decoder.interpret(['15', '1', 'DU123'])
+            decoder.interpret(['15', '1', 'DU456'])
+            broker.connectedEvent.emit()
+
+    assert broker.managedAccounts() == ['DU123']
+
+
 def test_oversized_wire_record_is_rejected_before_decoder_parsing(monkeypatch):
     broker = IB()
     monkeypatch.setattr(startup_sync_guard, '_MAX_STARTUP_RECORD_CHARS', 32)
