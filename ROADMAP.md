@@ -124,8 +124,8 @@ for current assignments and review state. A change merged to `dev` is not proof
 that it is running in production.
 
 - **Repository foundation is in `dev`:** protected `dev`, required CI,
-  dependency
-  and image SBOMs, tested image publication, issue enrichment/assignment,
+  dependency and image SBOMs, tested image publication, issue
+  enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
   drift checks. `dev` commit `d503202fd41e7e689d30414eb7dfaf65fe75cda8` passed
   PR and push CI and published the immutable image digest above. PRs #488 and
@@ -152,8 +152,9 @@ that it is running in production.
   is the only open PR directly targeting `dev`; it remains a draft pending
   review of its isolated-client behavior and nonempty Paper execution evidence.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
-  and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The fresh
-  read-only preflight against both running containers reports 14 blockers. The
+  and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The latest
+  recorded read-only preflight against both running containers reports 14 blockers.
+  The
   active bridge remains separate from this newer candidate; a coordinated
   deployment, credential migration, protected off-host backup, account
   verification, broker-side read-only check and operational rehearsal remain
