@@ -1,0 +1,98 @@
+from decimal import Decimal
+
+import pytest
+from ib_async import Contract, IB, Order, OrderState
+from ib_async.order import PriceCondition
+
+from app.services import startup_sync_guard
+from app.services.startup_sync_guard import guard_startup_sync
+
+
+def test_position_callback_limit_fails_before_retaining_overflow(monkeypatch):
+    broker = IB()
+    monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'position', 1)
+    first = Contract(conId=101, symbol='AAA')
+    overflow = Contract(conId=102, symbol='BBB')
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            broker.wrapper.position('DU1', first, 1, 10)
+            broker.wrapper.position('DU1', overflow, 1, 20)
+            broker.connectedEvent.emit()
+
+    assert [item.contract.conId for item in broker.wrapper.positions['DU1'].values()] == [101]
+
+
+def test_order_callback_limit_fails_before_adding_overflow_trade(monkeypatch):
+    broker = IB()
+    monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'openOrder', 1)
+    first_order = Order(orderId=1, clientId=11, permId=101)
+    overflow_order = Order(orderId=2, clientId=11, permId=102)
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            broker.wrapper.openOrder(1, Contract(conId=101), first_order, OrderState(status='Submitted'))
+            broker.wrapper.openOrder(2, Contract(conId=102), overflow_order, OrderState(status='Submitted'))
+            broker.connectedEvent.emit()
+
+    assert len(broker.wrapper.trades) == 1
+    assert 101 in broker.wrapper.permId2Trade
+    assert 102 not in broker.wrapper.permId2Trade
+
+
+def test_completed_order_callback_limit_fails_before_appending_overflow(monkeypatch):
+    broker = IB()
+    monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'completedOrder', 1)
+    broker.wrapper._results['completedOrders'] = []
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            broker.wrapper.completedOrder(Contract(conId=101), Order(orderId=1, permId=101), OrderState())
+            broker.wrapper.completedOrder(Contract(conId=102), Order(orderId=2, permId=102), OrderState())
+            broker.connectedEvent.emit()
+
+    assert len(broker.wrapper._results['completedOrders']) == 1
+    assert 101 in broker.wrapper.permId2Trade
+    assert 102 not in broker.wrapper.permId2Trade
+
+
+def test_oversized_record_fails_before_callback_mutates_cache(monkeypatch):
+    broker = IB()
+    monkeypatch.setattr(startup_sync_guard, '_MAX_STARTUP_RECORD_CHARS', 32)
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            broker.wrapper.position('DU1', Contract(conId=101, symbol='A' * 33), 1, 10)
+            broker.connectedEvent.emit()
+
+    assert not broker.wrapper.positions
+
+
+def test_startup_callback_budget_limits_total_rows(monkeypatch):
+    broker = IB()
+    monkeypatch.setattr(startup_sync_guard, '_MAX_STARTUP_CALLBACKS', 1)
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            broker.wrapper.position('DU1', Contract(conId=101), 1, 10)
+            broker.wrapper.updateAccountValue('NetLiquidation', '1000', 'USD', 'DU1')
+            broker.connectedEvent.emit()
+
+    assert len(broker.wrapper.positions['DU1']) == 1
+    assert not broker.wrapper.accountValues
+
+
+def test_bounded_conditional_decimal_order_is_preserved():
+    broker = IB()
+    events = []
+    broker.connectedEvent.connect(lambda: events.append(True), keep_ref=True)
+    order = Order(orderId=1, clientId=11, permId=101, lmtPrice=Decimal('12.345'))
+    order.conditions.append(PriceCondition(price=12.0, conId=101))
+
+    with guard_startup_sync(broker):
+        broker.wrapper.openOrder(1, Contract(conId=101), order, OrderState(status='Submitted'))
+        broker.connectedEvent.emit()
+
+    assert events == [True]
+    assert broker.wrapper.permId2Trade[101].order.lmtPrice == Decimal('12.345')
+
