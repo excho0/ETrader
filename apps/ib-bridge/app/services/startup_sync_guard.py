@@ -1,5 +1,6 @@
 """Detect startup-request failures swallowed by the pinned ib_async client."""
 import asyncio
+import threading
 from contextlib import contextmanager
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time
@@ -100,6 +101,7 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
     installed_handlers = []
     callback_counts = {}
     total_callbacks = 0
+    callback_budget_lock = threading.Lock()
     event = broker.connectedEvent
     original_emit = event.emit
     old_emit = event.__dict__.get('emit', _MISSING)
@@ -127,24 +129,29 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
 
             def bounded_callback(*args, _name=name, _limit=limit, _original=original, **kwargs):
                 nonlocal total_callbacks
-                if state['failed']:
-                    return None
-                count = callback_counts.get(_name, 0)
                 try:
                     bounded = _record_is_bounded((*args, *kwargs.values()))
                 except Exception:
                     state['failed'] = True
                     return None
-                if count >= _limit or total_callbacks >= _MAX_STARTUP_CALLBACKS or not bounded:
-                    state['failed'] = True
-                    return None
-                callback_counts[_name] = count + 1
-                total_callbacks += 1
-                try:
-                    return _original(*args, **kwargs)
-                except BaseException:
-                    state['failed'] = True
-                    raise
+                # Broker callbacks usually arrive on the asyncio loop, but
+                # the wrapper can also be called by another dispatch thread.
+                # Reserve budget and mutate ib_async's shared caches under one
+                # lock so concurrent arrivals cannot exceed either limit.
+                with callback_budget_lock:
+                    if state['failed']:
+                        return None
+                    count = callback_counts.get(_name, 0)
+                    if count >= _limit or total_callbacks >= _MAX_STARTUP_CALLBACKS or not bounded:
+                        state['failed'] = True
+                        return None
+                    callback_counts[_name] = count + 1
+                    total_callbacks += 1
+                    try:
+                        return _original(*args, **kwargs)
+                    except BaseException:
+                        state['failed'] = True
+                        raise
 
             setattr(wrapper, name, bounded_callback)
             installed.append((wrapper, name, old, bounded_callback))
