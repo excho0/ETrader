@@ -6,11 +6,16 @@ on:
 permissions:
   contents: write
   pull-requests: read
+concurrency:
+  group: delete-merged-dev-branch-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
 jobs:
   delete:
     if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
+      - name: Let post-merge pull request events settle
+        run: sleep 30
       - name: Delete unchanged, unprotected source branch when no open PR uses it
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
@@ -21,8 +26,12 @@ jobs:
             const pr = context.payload.pull_request;
             const branch = pr.head.ref;
             if (branch === 'dev' || branch === 'main') return;
-            const open = await github.paginate(github.rest.pulls.list, {owner, repo, state: 'open', per_page: 100});
-            if (open.some(p => p.base.ref === branch || (p.head.repo?.full_name === `${owner}/${repo}` && p.head.ref === branch))) {
+            const branchIsInUse = async () => {
+              const open = await github.paginate(github.rest.pulls.list, {owner, repo, state: 'open', per_page: 100});
+              return open.some(p => p.base.ref === branch ||
+                (p.head.repo?.full_name === `${owner}/${repo}` && p.head.ref === branch));
+            };
+            if (await branchIsInUse()) {
               core.info('Branch is still used by an open PR; keeping it.');
               return;
             }
@@ -30,6 +39,12 @@ jobs:
               const current = await github.rest.repos.getBranch({owner, repo, branch});
               if (current.data.protected || current.data.commit.sha !== pr.head.sha) {
                 core.info('Branch is protected or has changed since merge; keeping it.');
+                return;
+              }
+              // Recheck immediately before deletion so PRs opened during the
+              // settle window or API inspection retain their base/head branch.
+              if (await branchIsInUse()) {
+                core.info('A pull request began using the branch before deletion; keeping it.');
                 return;
               }
               // REST deleteRef has no expected-SHA condition. Git's explicit
