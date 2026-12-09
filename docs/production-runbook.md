@@ -20,15 +20,17 @@ submission switches off; it does not make ETrader ready for live trading.
 ## Secure the deployment
 
 Use [`docker-compose.production.yml`](../docker-compose.production.yml) as an
-explicit production overlay. It requires a CI-published, commit-specific bridge
+explicit production overlay. It requires a CI-published, digest-pinned bridge
 image and a protected bridge env file, removes the local build path, replaces
 host port bindings with loopback-only bindings, sets `ENV=prod`, forces auth on
 and both bypasses off, and keeps the broker read-only with Paper and LIVE order
 submission disabled. Supply its interpolation values from a separate owner-only
-file based on [`.env.production.example`](../.env.production.example); the
-example values are deliberately invalid and must never be deployed. The bridge
-env file should contain only non-token runtime settings; the Compose
-interpolation file supplies the two required bearer tokens.
+file based on [`.env.production.example`](../.env.production.example). That
+example pins the latest verified CI candidate by digest and pairs it with the
+source revision; it is not deployment approval. Its bearer values remain
+deliberately invalid and must never be deployed. The bridge env file should
+contain only non-token runtime settings; the Compose interpolation file supplies
+the two required bearer tokens.
 The overlay uses Compose's `!override` and `!reset` tags, which require Docker
 Compose v2.24.4 or newer ([Compose merge reference](https://docs.docker.com/reference/compose-file/merge/)).
 
@@ -58,9 +60,20 @@ compose=(docker compose --project-directory . \
 ```
 
 Immediately run the deployment preflight against the recreated containers using
-the approved source commit. This overlay prepares a conservative Paper
-deployment; it does not resolve account-value freshness or FX exposure, and it
-cannot authorize LIVE orders.
+the source revision paired with the image digest in the protected interpolation
+file. The preflight compares the running image label to that revision; deploy the
+digest as well, because the label is self-reported metadata.
+
+```sh
+approved_revision="$(sed -n 's/^APPROVED_BRIDGE_REVISION=//p' /etc/etrader/production.env)"
+uv run python scripts/deployment_preflight.py \
+  --expected-revision "$approved_revision" \
+  --bridge etrader-ib-bridge --broker etrader-ib-tws
+```
+
+The example candidate itself currently fails the live-runtime preflight and is
+not ready to deploy. A conservative Paper deployment also does not resolve
+account-value freshness or FX exposure and cannot authorize LIVE orders.
 
 - Bind the bridge, broker API and remote desktop ports to loopback or an explicitly
   trusted private network. Restrict host access and never expose the broker API or
