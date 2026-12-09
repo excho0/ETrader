@@ -106,11 +106,21 @@ account-value freshness or FX exposure and cannot authorize LIVE orders.
   trusted private network. Restrict host access and never expose the broker API or
   desktop directly to the public internet.
 - Set `AUTH_ENABLED=true`; use different, long random values for
-  `AUTH_AGENT_TOKEN` and `AUTH_EXECUTE_TOKEN`, generated independently with a
-  cryptographically secure generator such as Python `secrets.token_urlsafe(32)`.
-  Production rejects invalid bearer syntax, short credentials and obvious repetition;
-  this sanity check cannot prove randomness. Rotate nonconforming tokens before
-  deploying. Disable
+  `AUTH_AGENT_TOKEN` and `AUTH_EXECUTE_TOKEN`. From a trusted checkout, create
+  the protected Compose interpolation file:
+  ```sh
+  sudo install -d -o root -g root -m 0700 /etc/etrader
+  sudo python3 apps/ib-bridge/scripts/bootstrap_production_env.py \
+    --output /etc/etrader/production.env
+  ```
+  The command uses the checked-in
+  production template, generates both credentials independently, creates a
+  new file with mode `0600`, refuses to overwrite an existing file, and never
+  prints the generated values. Retrieve the credentials only through the host's
+  approved secret-handling method when coordinating clients. Production rejects
+  invalid bearer syntax, short credentials and obvious repetition; this sanity
+  check cannot prove randomness. Rotate nonconforming tokens before deploying.
+  Disable
   `MCP_HTTP_LOCALHOST_AUTH_BYPASS` and `MCP_STDIO_AUTH_BYPASS` on shared or
   network-accessible hosts. Store secrets in protected runtime files, not Git,
   logs, screenshots, shell history, issues or PRs.
