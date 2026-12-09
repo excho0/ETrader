@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.deployment_preflight import _candidate_findings, _inspect, _inspect_candidate, assess as _assess
+from scripts.deployment_preflight import (_active_data_mount, _candidate_findings, _inspect,
+                                          _inspect_candidate, assess as _assess)
 
 
 AGENT_SECRET = "agent-private-token-0123456789abcdef"
@@ -120,6 +121,51 @@ def test_host_network_and_stopped_or_unhealthy_containers_are_blocked():
     bridge["State"] = {"Running": False, "Health": {"Status": "unhealthy"}}
     codes = {item["code"] for item in assess(bridge, container())["findings"]}
     assert {"bridge_host_network", "bridge_not_running", "bridge_unhealthy"} <= codes
+
+
+def test_restart_loop_is_reported_even_when_running_flag_is_false():
+    bridge = container()
+    bridge["State"].update({"Status": "restarting", "Running": False})
+    codes = {item["code"] for item in assess(bridge, container())["findings"]}
+    assert "bridge_restarting" in codes
+    assert "bridge_not_running" not in codes
+
+
+@pytest.mark.parametrize("mounts", [None, [],
+    [{"Type": "volume", "Source": "bridge-data", "Destination": "/data/ib-bridge"}],
+    [{"Type": "bind", "Source": "/srv/a", "Destination": "/data/ib-bridge"},
+     {"Type": "bind", "Source": "/srv/b", "Destination": "/data/ib-bridge"}],
+])
+def test_active_data_mount_must_be_a_unique_bind(mounts):
+    assert _active_data_mount({"Mounts": mounts}) is None
+
+
+def test_active_data_mount_resolves_without_exposing_it_in_findings():
+    mount = "/srv/private-bridge-data"
+    assert _active_data_mount({"Mounts": [
+        {"Type": "bind", "Source": mount, "Destination": "/data/ib-bridge"}
+    ]}) == mount
+
+
+def test_candidate_identity_is_checked_against_active_mount_too(monkeypatch):
+    calls = []
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate",
+                        lambda _image: ("10001:10001", EXPECTED_REVISION))
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=0 if len(calls) == 1 else 1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    findings = _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, "/srv/staged-data", EXPECTED_REVISION,
+        active_data_dir="/srv/active-data")
+    codes = {item["code"] for item in findings}
+    assert "active_data_mount_access_unsafe" in codes
+    assert len(calls) == 2
+    assert "type=bind,source=/srv/staged-data,target=/candidate" in calls[0]
+    assert "type=bind,source=/srv/active-data,target=/candidate" in calls[1]
+    assert "/srv/active-data" not in json.dumps(findings)
 
 
 def test_docker_errors_never_include_raw_output(monkeypatch):
