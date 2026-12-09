@@ -110,6 +110,7 @@ def test_delete_workflow_preserves_active_or_changed_branches() -> None:
       const run = new AsyncFunction('github', 'context', 'core', 'require', script);
       (async () => {
         const deleted = []; let prs = []; let sha = 'abc'; let protectedBranch = false; let race = false;
+        let appearingPr = false; let listCalls = 0;
         process.env.GH_TOKEN = 'test-token';
         const fakeRequire = name => {
           if (name === 'fs') return {mkdtempSync: () => '/tmp/fake', rmSync: () => {}};
@@ -126,7 +127,11 @@ def test_delete_workflow_preserves_active_or_changed_branches() -> None:
           }};
           throw Error('unexpected module');
         };
-        const github = {paginate: async () => prs, rest: {
+        const github = {paginate: async () => {
+          listCalls++;
+          if (appearingPr && listCalls === 2) return [{base: {ref: 'other'}, head: {ref: 'codex/test', repo: {full_name: 'owner/repo'}}}];
+          return prs;
+        }, rest: {
           pulls: {list: () => {}},
           repos: {getBranch: async () => ({data: {protected: protectedBranch, commit: {sha}}})},
             git: {deleteRef: async () => {throw Error('unconditional deletion used')}}
@@ -135,6 +140,9 @@ def test_delete_workflow_preserves_active_or_changed_branches() -> None:
         const core = {info: () => {}};
         await run(github, context, core, fakeRequire);
         if (deleted.length !== 1) throw Error('eligible branch not deleted');
+        appearingPr = true; listCalls = 0; await run(github, context, core, fakeRequire);
+        if (deleted.length !== 1) throw Error('branch deleted after a PR began using it during inspection');
+        appearingPr = false; listCalls = 0;
         prs = [{base: {ref: 'codex/test'}, head: {ref: 'other'}}];
         await run(github, context, core, fakeRequire);
         prs = []; sha = 'changed'; await run(github, context, core, fakeRequire);
