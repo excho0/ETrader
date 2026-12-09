@@ -1,0 +1,34 @@
+services:
+  ib-gateway:
+    ports: !override
+      - "127.0.0.1:4002:4002"
+      - "127.0.0.1:5900:5900"
+
+  ib-tws:
+    ports: !override
+      - "127.0.0.1:7496:7498"
+      - "127.0.0.1:7497:7499"
+      - "127.0.0.1:3370:3389"
+
+  ib-bridge:
+    image: ${IB_BRIDGE_IMAGE:?Set IB_BRIDGE_IMAGE to the approved CI-published image}
+    build: !reset null
+    pull_policy: always
+    ports: !override
+      - "127.0.0.1:8040:8040"
+    env_file: !override
+      - path: ${IB_BRIDGE_ENV_FILE:?Set IB_BRIDGE_ENV_FILE to the protected bridge environment file}
+        required: true
+    environment:
+      ENV: "prod"
+      AUTH_ENABLED: "true"
+      AUTH_AGENT_TOKEN: ${AUTH_AGENT_TOKEN:?Set a unique read token in the protected Compose environment file}
+      AUTH_EXECUTE_TOKEN: ${AUTH_EXECUTE_TOKEN:?Set a distinct execution token in the protected Compose environment file}
+      MCP_HTTP_LOCALHOST_AUTH_BYPASS: "false"
+      MCP_STDIO_AUTH_BYPASS: "false"
+      IB_TARGET_MODE: "paper"
+      IB_READ_ONLY: "true"
+      ALLOW_PAPER_ORDERS: "false"
+      ALLOW_LIVE_ORDERS: "false"
+      ENABLE_PAPER_MARGIN_PREVIEW: "false"
+      RISK_ALLOW_ORDERS_WITHOUT_QUOTE: "false"
