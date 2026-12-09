@@ -1,8 +1,9 @@
 """Request-scoped IB account-summary observations, not an execution gate.
 
-ib_async's summary cache drops request IDs. This observer intercepts only IDs it
-owns, preserving every other callback and discarding late rows for owned IDs.
-The hook relies on the pinned ib_async callback interface.
+ib_async's summary cache drops request IDs. This observer intercepts IDs it
+owns, preserves valid foreign callbacks and discards late rows for owned IDs.
+Malformed rows are rejected before Decoder.wrap can log their values. The hook
+relies on the pinned ib_async callback interface.
 """
 import asyncio
 import math
@@ -51,12 +52,17 @@ class AccountSummaryObserver:
                 if state is not None and not state['ended']:
                     state['invalid'] = True
             return
+        if len(fields) < 7 or any(not isinstance(field, str) for field in fields[2:7]):
+            state = self.owned.get(req_id)
+            if state is not None and not state['ended']:
+                state['invalid'] = True
+            # Decoder.wrap catches missing callback arguments and logs its
+            # complete argument list, which can include foreign account values.
+            # Drop malformed rows for both owned and foreign request IDs.
+            return
         if req_id in self.owned:
             state = self.owned[req_id]
             if state is None or state['ended']:
-                return
-            if len(fields) < 7 or any(not isinstance(field, str) for field in fields[2:7]):
-                state['invalid'] = True
                 return
         self.original_decoder(fields)
 
