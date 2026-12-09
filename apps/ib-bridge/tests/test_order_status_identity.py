@@ -82,6 +82,25 @@ async def test_fill_only_and_nonstock_are_not_misclassified():
 
 
 @pytest.mark.asyncio
+async def test_isolated_snapshot_does_not_imply_cached_order_status():
+    from app.services.bounded_execution_collector import BoundedExecutions
+
+    observed = fill()
+    observed.execution.execId = 'test.01'
+    service = TradingService(Settings(env='test'))
+    service._client = client(['DU1'], [], [])
+    service._client.ib = object()
+    service._client.connected_mode = 'paper'
+    async def snapshot(*, account):
+        return BoundedExecutions((observed,), 1, False), True
+    service._client.request_execution_snapshot = snapshot
+    assert len((await service.get_broker_execution_snapshot()).executions) == 1
+    status = await service.get_order_status('10')
+    assert status.status == 'UNKNOWN' and status.source == 'broker_lookup_miss'
+    assert 'incomplete' in status.message
+
+
+@pytest.mark.asyncio
 async def test_changed_session_and_shared_combo_ids_are_rejected():
     service = TradingService(Settings(env='test'))
     service._client = client(['DU1'], [trade(security='BAG')], [fill(security='BAG')])

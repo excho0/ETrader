@@ -374,6 +374,31 @@ async def test_unresolved_observation_rejects_account_change_without_reconnect(j
     assert len(journal.unresolved().intents) == 1
 
 
+async def test_isolated_history_does_not_resolve_missing_cached_submission(journal_db):
+    from app.services.bounded_execution_collector import BoundedExecutions
+
+    journal.begin('order', request(), account='DU123')
+    reference = journal.broker_reference('order', request())
+    execution = SimpleNamespace(acctNumber='DU123', execId='test.01', orderId=10, clientId=1, permId=100,
+                                orderRef=reference, shares=1, price=10, side='BOT', time=datetime.now(UTC))
+    contract = SimpleNamespace(secType='STK', conId=123, symbol='AAPL', currency='USD', multiplier='1')
+    async def accounts(): return ['DU123']
+    async def empty(): return []
+    async def snapshot(*, account):
+        return BoundedExecutions((SimpleNamespace(execution=execution, contract=contract),), 1, False), True
+    service = TradingService(Settings(env='test'))
+    service._client = SimpleNamespace(managed_accounts=accounts, risk_open_trades=empty, open_trades=empty, fills=empty,
+        request_execution_snapshot=snapshot, _session_generation=1, is_connected=lambda: True,
+        connected_mode='paper', ib=object())
+    observed = await service.get_broker_execution_snapshot()
+    assert len(observed.executions) == 1 and not observed.authorizes_trading
+    cached = await service.observe_unresolved_submission('req-1')
+    assert not cached.orders and not cached.fills and 'does not resolve' in cached.notice
+    assert len(journal.unresolved().intents) == 1
+    with pytest.raises(TradingValidationError, match='unresolved'):
+        journal.begin('order', request('new-id'), account='DU123')
+
+
 @pytest.mark.parametrize('bracket', [False, True])
 async def test_expired_account_observation_at_first_broker_call_records_not_sent(journal_db, monkeypatch, bracket):
     from eventkit import Event

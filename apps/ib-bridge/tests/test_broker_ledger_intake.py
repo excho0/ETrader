@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import pytest
 
 from app.models.trading import BrokerExecutionObservation, BrokerExecutionSnapshot
-from app.services.risk.broker_intake import ingest_stock_observations
+from app.services.risk.broker_intake import compare_stock_observations, ingest_stock_observations
 from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
 
 
@@ -56,10 +56,13 @@ def test_unsupported_or_uncertain_execution_rejects_entire_snapshot(ledger, upda
 
 def test_truncation_and_account_mismatch_fail_without_writing(ledger):
     for data, account in [(snapshot(execution(), truncated=True), 'DU1'),
+                          (snapshot(execution(), observed_count_is_lower_bound=True), 'DU1'),
                           (snapshot(execution(), observed_count=2), 'DU1'),
                           (snapshot(execution()), 'DU2')]:
         with pytest.raises(LedgerError):
             ingest_stock_observations(ledger, data, account=account)
+        with pytest.raises(LedgerError):
+            compare_stock_observations(ledger, data, account=account)
     assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
 
 

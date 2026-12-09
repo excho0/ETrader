@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     ib_tws_paper_port: int = 7497
     ib_tws_live_port: int = 7496
     ib_client_id: int = 11
+    # Reserve a separate nonzero TWS client ID for bounded execution reads.
+    # Unset disables this optional observation rather than using shared caches.
+    ib_execution_observer_client_id: int | None = Field(default=None, ge=1, lt=2147483647)
     ib_paper_account: str | None = None
     ib_read_only: bool = True
     ib_connect_timeout_seconds: float = 10.0

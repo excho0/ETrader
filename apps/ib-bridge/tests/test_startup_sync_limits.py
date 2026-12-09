@@ -221,4 +221,3 @@ def test_bounded_conditional_decimal_order_is_preserved():
 
     assert events == [True]
     assert broker.wrapper.permId2Trade[101].order.lmtPrice == Decimal('12.345')
-

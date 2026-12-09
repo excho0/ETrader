@@ -5,7 +5,7 @@ import math
 import threading
 from datetime import UTC, datetime
 from typing import Literal, TypedDict
-from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, StartupFetch, StartupFetchALL, Ticker, Trade, util
+from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, StartupFetch, StartupFetchALL, Ticker, Trade, util
 
 from app.core.config import Settings
 from app.core.error_privacy import connection_failure_category
@@ -16,6 +16,7 @@ from app.services.products.quote_values import generic_quote_values
 from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
 from app.services.startup_sync_guard import guard_startup_sync
+from app.services.bounded_execution_collector import BoundedExecutions, observe_isolated_executions
 
 
 _MAX_CONTRACT_DETAILS_CALLBACKS = 512
@@ -279,7 +280,6 @@ class IBGatewayClient:
         self._contract_details_lock = asyncio.Lock()
         self._contract_details_pending_generations: set[int] = set()
         self._execution_snapshot_lock = asyncio.Lock()
-        self._execution_snapshot_poisoned_generation: int | None = None
         self._execution_snapshot_last_request: float | None = None
         self._historical_news_lock = asyncio.Lock()
         self._historical_news_poisoned_generation: int | None = None
@@ -435,9 +435,9 @@ class IBGatewayClient:
                         timeout=self._settings.ib_connect_timeout_seconds,
                         readonly=self._settings.ib_read_only,
                         raiseSyncErrors=True,
-                        # The default startup fetch stores unbounded execution
-                        # history in shared broker caches. Historical reads use
-                        # the separate bounded observer.
+                        # The default startup fetch requests unbounded execution
+                        # history into shared caches; historical reads use the
+                        # separate bounded observer instead.
                         fetchFields=StartupFetchALL & ~StartupFetch.EXECUTIONS,
                     )
                     if self._ib is not broker:
@@ -776,88 +776,33 @@ class IBGatewayClient:
         except Exception:
             return False
 
-    async def request_execution_snapshot(self, *, account: str) -> tuple[list[Fill], bool]:
-        """Request executions, correlating errors and isolating late replies after timeout."""
+    async def request_execution_snapshot(self, *, account: str) -> tuple[BoundedExecutions, bool]:
+        """Read bounded observations on a reserved connection to the same target."""
         async with self._execution_snapshot_lock:
             await self.ensure_connected()
-            generation = self._session_generation
             broker = self._ib
-            if self._execution_snapshot_poisoned_generation == generation:
-                raise TradingConnectionError("Execution snapshot is unavailable until broker reconnect")
+            generation = self._session_generation
             if self._risk_execution_cache_guard is not None:
                 self._risk_execution_cache_guard.require_healthy(generation)
+            host, port, mode = self._connected_host, self._connected_port, self._connected_mode
+            observer_id = self._settings.ib_execution_observer_client_id
+            if observer_id is None or observer_id == self._settings.ib_client_id:
+                raise TradingValidationError("A distinct reserved execution observer client ID is required")
+            if not self.is_connected() or not host or port is None or mode not in ("paper", "live"):
+                raise TradingConnectionError("Broker target is unavailable for execution observation")
             now = asyncio.get_running_loop().time()
             if self._execution_snapshot_last_request is not None and now - self._execution_snapshot_last_request < 15:
                 raise TradingValidationError("Execution snapshots are rate limited; retry later")
-            decoder = broker.client.decoder
-            execution_handler = decoder.handlers.get(11)
-            if not callable(execution_handler):
-                self._execution_snapshot_poisoned_generation = generation
-                raise TradingConnectionError("Execution snapshot decoder is unavailable")
-            decoder_errors: list[bool] = []
-            req_id = broker.client.getReqId()
-            future = broker.wrapper.startReq(req_id)
-            errors: list[int] = []
-
-            def guarded_execution_handler(fields):
-                try:
-                    execution_handler(fields)
-                except Exception:
-                    # ib_async.Decoder.interpret logs and suppresses handler
-                    # errors. Swallow here without payload logging, but make
-                    # the whole request fail even if execDetailsEnd follows.
-                    decoder_errors.append(True)
-
-            def on_error(event_req_id, code, _message, _contract):
-                if event_req_id == req_id:
-                    errors.append(code)
-            broker.errorEvent.connect(on_error)
             self._execution_snapshot_last_request = now
-            try:
-                if self._risk_execution_cache_guard is None:
-                    decoder.handlers[11] = guarded_execution_handler
-                broker.client.reqExecutions(req_id, ExecutionFilter(acctCode=account))
-                result = await asyncio.wait_for(future, timeout=self._settings.ib_request_timeout_seconds)
-                expected_handler = (guarded_execution_handler if self._risk_execution_cache_guard is None
-                                    else execution_handler)
-                handler_is_owned = decoder.handlers.get(11) is expected_handler
-                if self._risk_execution_cache_guard is None and handler_is_owned:
-                    decoder.handlers[11] = execution_handler
-                if errors:
-                    raise TradingConnectionError("Broker rejected the execution snapshot request")
-                if decoder_errors:
-                    raise TradingConnectionError("Broker returned a malformed execution callback")
-                if not handler_is_owned:
-                    raise TradingConnectionError("Execution snapshot decoder changed during request")
-                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
-                    raise TradingConnectionError("Broker session changed during execution snapshot")
-                if self._risk_execution_cache_guard is not None:
-                    self._risk_execution_cache_guard.require_healthy(generation)
-                # ib_async defaults this field to False even when older broker
-                # protocols do not send it; only trust it from version 178.
-                try:
-                    version = broker.client.serverVersion()
-                    revision_supported = type(version) is int and version >= 178
-                except Exception:
-                    revision_supported = False
-                observed = copy.deepcopy(list(result))
-                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
-                    raise TradingConnectionError("Broker session changed during execution snapshot")
-                return observed, revision_supported
-            except (asyncio.CancelledError, asyncio.TimeoutError, TradingConnectionError):
-                # IB has no cancellation for this request. Keep the wrapper
-                # request registered until execDetailsEnd or disconnect so late
-                # replies are not misclassified as live executions.
-                self._execution_snapshot_poisoned_generation = generation
-                raise
-            except Exception:
-                self._execution_snapshot_poisoned_generation = generation
-                raise TradingConnectionError("Broker execution snapshot failed; reconnect before retrying") from None
-            finally:
-                broker.errorEvent.disconnect(on_error)
-                if (self._risk_execution_cache_guard is None
-                        and decoder.handlers.get(11) is guarded_execution_handler):
-                    decoder.handlers[11] = execution_handler
+            result, revision_supported = await observe_isolated_executions(
+                host=host, port=port, client_id=observer_id, account=account,
+                timeout=self._settings.ib_request_timeout_seconds)
+            if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
+                    or (self._connected_host, self._connected_port, self._connected_mode) != (host, port, mode)):
+                raise TradingConnectionError("Broker session changed during execution snapshot")
+            if self._risk_execution_cache_guard is not None:
+                self._risk_execution_cache_guard.require_healthy(generation)
+            return result, revision_supported
 
     async def _observe_fresh_pnl(self, *, account: str, model_code: str, con_id: int | None):
         """Wait for a new callback and retire only a subscription created here."""
