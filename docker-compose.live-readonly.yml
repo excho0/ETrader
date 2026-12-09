@@ -9,3 +9,6 @@ services:
       ALLOW_PAPER_ORDERS: "false"
       ALLOW_LIVE_ORDERS: "false"
       ENABLE_PAPER_MARGIN_PREVIEW: "false"
+      RISK_BLOCK_DELAYED_MARKET_ORDERS: "true"
+      RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD: "true"
+      RISK_LIVE_REQUIRE_APPROVAL: "true"
