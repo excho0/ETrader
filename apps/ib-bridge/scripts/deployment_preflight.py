@@ -34,7 +34,7 @@ def _bool(value: str | None) -> bool | None:
 _RELEVANT_ENV = frozenset({
     "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
     "ALLOW_LIVE_ORDERS", "ENABLE_PAPER_MARGIN_PREVIEW", "AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN",
-    "ENV", "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS",
+    "ENV", "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
 })
 _REVISION = re.compile(r"^[0-9a-f]{40}$")
 _REVISION_LABEL = "org.opencontainers.image.revision"
@@ -130,6 +130,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
         ("ENABLE_PAPER_MARGIN_PREVIEW", "paper_margin_preview", False),
         ("IB_READ_ONLY", "broker_read_only", True),
         ("ALLOW_PAPER_ORDERS", "paper_orders", False),
+        ("RISK_ALLOW_ORDERS_WITHOUT_QUOTE", "orders_without_quote", False),
     ):
         observed = _bool(values.get(key))
         if observed is None:
