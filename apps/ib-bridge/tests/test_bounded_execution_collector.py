@@ -9,7 +9,12 @@ from eventkit import Event
 from ib_async.util import globalErrorEvent
 
 from app.core.errors import TradingConnectionError
-from app.services.bounded_execution_collector import BoundedExecutionCollector, _install_wire_limit, observe_isolated_executions
+from app.services.bounded_execution_collector import (
+    BoundedExecutionCollector,
+    _execution_history_start_utc,
+    _install_wire_limit,
+    observe_isolated_executions,
+)
 
 
 def execution(execution_id='one'):
@@ -139,7 +144,7 @@ class FakeBroker:
         return True
 
     def reqExecutions(self, request_id, query):
-        self.request = (request_id, query.acctCode)
+        self.request = (request_id, query.acctCode, query.time)
         if self.mode == 'success':
             self.wrapper.execDetails(request_id, Contract(symbol='ABC'), execution())
             self.wrapper.execDetailsEnd(request_id)
@@ -167,8 +172,17 @@ async def test_isolated_observation_uses_account_filter_and_disconnects():
     broker = FakeBroker()
     result, revision_supported = await observe_isolated_executions(
         host='127.0.0.1', port=7497, client_id=50, account='DU1', timeout=1, broker_factory=lambda: broker)
-    assert broker.connected == ('127.0.0.1', 7497, 50) and broker.request == (42, 'DU1')
+    assert broker.connected == ('127.0.0.1', 7497, 50)
+    assert broker.request[:2] == (42, 'DU1')
+    assert len(broker.request[2]) == 17 and broker.request[2][8] == '-'
     assert broker.disconnected and revision_supported and len(result.fills) == 1
+
+
+def test_execution_history_filter_is_seven_days_and_utc():
+    now = datetime(2026, 12, 10, 12, 30, tzinfo=UTC)
+    assert _execution_history_start_utc(now) == '20261203-12:30:00'
+    with pytest.raises(ValueError, match='aware timestamp'):
+        _execution_history_start_utc(datetime(2026, 12, 10, 12, 30))
 
 
 async def test_nonempty_execution_uses_real_library_decoder_without_cache_mutation():

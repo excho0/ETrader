@@ -9,9 +9,11 @@ rather than treating the library default as broker evidence. Prices and quantiti
 strings; no currency conversion, multiplier valuation or daily total is implied.
 
 IBKR's response depends on the active account, permissions, API connection and
-TWS/Gateway execution-history configuration. The broker documents a default
-midnight boundary and different historical availability between TWS and Gateway;
-it does not make this endpoint a complete ledger. Rows are limited to 2,000.
+TWS/Gateway execution-history configuration. The observer explicitly requests
+executions from the preceding seven days using a UTC time filter. TWS must be
+configured to show the desired period in its Trade Log; Gateway may return only
+current-day executions. This bounded request still does not make the endpoint a
+complete ledger. Rows are limited to 2,000.
 When `truncated` is true, `observed_count` is a lower bound and
 `observed_count_is_lower_bound` is true. An empty result does
 not prove there were no executions. Even an untruncated result is marked

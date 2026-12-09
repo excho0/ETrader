@@ -9,7 +9,7 @@ import copy
 import math
 import struct
 from dataclasses import dataclass, fields
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from ib_async import ComboLeg, CommissionReport, Contract, DeltaNeutralContract, Execution, ExecutionFilter, Fill, IB
 
@@ -21,6 +21,17 @@ _MAX_COMBO_LEGS = 100
 _MAX_METADATA_ITEMS = 2048
 _MAX_RECORD_TEXT = 8192
 _BOUNDED_DATACLASSES = (Contract, ComboLeg, DeltaNeutralContract, Execution)
+_EXECUTION_LOOKBACK_DAYS = 7
+
+
+def _execution_history_start_utc(now: datetime | None = None) -> str:
+    """Return an IBKR UTC time filter bounded to the supported seven-day window."""
+    now = datetime.now(UTC) if now is None else now
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("Execution history filter requires an aware timestamp")
+    start = now.astimezone(UTC) - timedelta(days=_EXECUTION_LOOKBACK_DAYS)
+    # IBKR's UTC filter form is YYYYMMDD-HH:mm:ss.
+    return start.strftime("%Y%m%d-%H:%M:%S")
 
 
 def _install_wire_limit(client, on_violation) -> None:
@@ -194,7 +205,10 @@ async def observe_isolated_executions(*, host: str, port: int, client_id: int, a
                     collector.future.set_exception(TradingConnectionError("Broker execution message could not be decoded"))
         broker.client.decoder.handlers[11] = decode_execution
         broker.errorEvent.connect(collector.on_error)
-        broker.client.reqExecutions(request_id, ExecutionFilter(acctCode=account))
+        broker.client.reqExecutions(
+            request_id,
+            ExecutionFilter(acctCode=account, time=_execution_history_start_utc()),
+        )
         result = await asyncio.wait_for(collector.future, timeout=timeout)
         if (not broker.client.isReady() or tuple(broker.client.getAccounts()) != accounts
                 or tuple(broker.managedAccounts()) != accounts):
