@@ -24,14 +24,13 @@ _BOUNDED_DATACLASSES = (Contract, ComboLeg, DeltaNeutralContract, Execution)
 _EXECUTION_LOOKBACK_DAYS = 7
 
 
-def _execution_history_start_utc(now: datetime | None = None) -> str:
-    """Return an IBKR UTC time filter bounded to the supported seven-day window."""
+def _execution_history_start_utc(now: datetime | None = None) -> datetime:
+    """Return the UTC lower bound for an IBKR filter bounded to seven days."""
     now = datetime.now(UTC) if now is None else now
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Execution history filter requires an aware timestamp")
     start = now.astimezone(UTC) - timedelta(days=_EXECUTION_LOOKBACK_DAYS)
-    # IBKR's UTC filter form is YYYYMMDD-HH:mm:ss.
-    return start.strftime("%Y%m%d-%H:%M:%S")
+    return start
 
 
 def _install_wire_limit(client, on_violation) -> None:
@@ -61,6 +60,7 @@ class BoundedExecutions:
     fills: tuple[Fill, ...]
     observed_at_least: int
     truncated: bool
+    requested_since: datetime | None = None
 
 
 class BoundedExecutionCollector:
@@ -71,14 +71,18 @@ class BoundedExecutionCollector:
     connection because unrelated live execution callbacks are ignored.
     """
 
-    def __init__(self, request_id: int, *, limit: int = 2000, max_text: int = 1024):
+    def __init__(self, request_id: int, *, limit: int = 2000, max_text: int = 1024,
+                 requested_since: datetime | None = None):
         if type(request_id) is not int or request_id < 0 or type(limit) is not int or not 1 <= limit <= 2000:
             raise ValueError("Invalid execution collector request or limit")
         if type(max_text) is not int or not 1 <= max_text <= 1024:
             raise ValueError("Invalid execution collector text limit")
+        if requested_since is not None and (requested_since.tzinfo is None or requested_since.utcoffset() is None):
+            raise ValueError("Execution history filter requires an aware timestamp")
         self.request_id = request_id
         self.limit = limit
         self.max_text = max_text
+        self.requested_since = requested_since
         self._rows: list[Fill] = []
         self.future: asyncio.Future[BoundedExecutions] = asyncio.get_running_loop().create_future()
 
@@ -122,7 +126,7 @@ class BoundedExecutionCollector:
         if request_id != self.request_id or self.future.done():
             return
         if len(self._rows) == self.limit:
-            self.future.set_result(BoundedExecutions(tuple(self._rows), self.limit + 1, True))
+            self.future.set_result(BoundedExecutions(tuple(self._rows), self.limit + 1, True, self.requested_since))
             return
         try:
             # Accept only the IB dataclasses used by execution contracts. Their
@@ -144,7 +148,7 @@ class BoundedExecutionCollector:
 
     def on_end(self, request_id: int) -> None:
         if request_id == self.request_id and not self.future.done():
-            self.future.set_result(BoundedExecutions(tuple(self._rows), len(self._rows), False))
+            self.future.set_result(BoundedExecutions(tuple(self._rows), len(self._rows), False, self.requested_since))
 
     def on_error(self, request_id: int, _code: int, _message: str, _contract: object) -> None:
         if request_id == self.request_id and not self.future.done():
@@ -190,7 +194,8 @@ async def observe_isolated_executions(*, host: str, port: int, client_id: int, a
                 or tuple(broker.managedAccounts()) != accounts):
             raise TradingConnectionError("Observation account is not available on the isolated connection")
         request_id = broker.client.getReqId()
-        collector = BoundedExecutionCollector(request_id)
+        requested_since = _execution_history_start_utc()
+        collector = BoundedExecutionCollector(request_id, requested_since=requested_since)
         broker.wrapper.execDetails = collector.on_execution
         broker.wrapper.execDetailsEnd = collector.on_end
         # Decoder.interpret normally logs and swallows malformed execution
@@ -207,7 +212,7 @@ async def observe_isolated_executions(*, host: str, port: int, client_id: int, a
         broker.errorEvent.connect(collector.on_error)
         broker.client.reqExecutions(
             request_id,
-            ExecutionFilter(acctCode=account, time=_execution_history_start_utc()),
+            ExecutionFilter(acctCode=account, time=requested_since.strftime("%Y%m%d-%H:%M:%S")),
         )
         result = await asyncio.wait_for(collector.future, timeout=timeout)
         if (not broker.client.isReady() or tuple(broker.client.getAccounts()) != accounts

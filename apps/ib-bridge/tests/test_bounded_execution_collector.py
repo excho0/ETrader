@@ -180,7 +180,7 @@ async def test_isolated_observation_uses_account_filter_and_disconnects():
 
 def test_execution_history_filter_is_seven_days_and_utc():
     now = datetime(2026, 12, 10, 12, 30, tzinfo=UTC)
-    assert _execution_history_start_utc(now) == '20261203-12:30:00'
+    assert _execution_history_start_utc(now) == datetime(2026, 12, 3, 12, 30, tzinfo=UTC)
     with pytest.raises(ValueError, match='aware timestamp'):
         _execution_history_start_utc(datetime(2026, 12, 10, 12, 30))
 

@@ -1442,12 +1442,14 @@ class TradingService:
             fills = observed.fills
             observed_count = observed.observed_at_least
             truncated = observed.truncated
+            requested_since = observed.requested_since
         else:
             # Test doubles and older integrations can return a list; its
             # length is exact but output is still capped at 2,000 below.
             fills = observed
             observed_count = len(fills)
             truncated = len(fills) > 2000
+            requested_since = None
         rows = []
         execution_ids: set[str] = set()
         for fill in fills:
@@ -1530,7 +1532,8 @@ class TradingService:
                     currency=str(getattr(contract, "currency", "") or ""), multiplier=str(getattr(contract, "multiplier", "") or ""),
                     side=str(getattr(execution, "side", "") or ""), quantity=str(quantity), price=str(price),
                     executed_at=str(timestamp) if timestamp is not None else None))
-        return BrokerExecutionSnapshot(account=account, broker_mode=broker_mode, observed_at=datetime.now(UTC), observed_count=observed_count,
+        return BrokerExecutionSnapshot(account=account, broker_mode=broker_mode, observed_at=datetime.now(UTC),
+                                       requested_since=requested_since, observed_count=observed_count,
                                        observed_count_is_lower_bound=truncated and isinstance(observed, BoundedExecutions),
                                        truncated=truncated, executions=rows)
 

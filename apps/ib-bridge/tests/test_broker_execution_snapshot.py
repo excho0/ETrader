@@ -77,6 +77,17 @@ async def test_bounded_snapshot_reports_count_as_lower_bound():
     assert not result.history_complete and not result.authorizes_trading
 
 
+async def test_bounded_snapshot_exposes_requested_history_window():
+    requested_since = datetime(2026, 12, 3, 12, 30, tzinfo=UTC)
+    service = fake_service([])
+    async def snapshot(*, account):
+        return BoundedExecutions((), 0, False, requested_since), True
+    service._client.request_execution_snapshot = snapshot
+    result = await service.get_broker_execution_snapshot()
+    assert result.requested_since == requested_since
+    assert not result.history_complete and not result.authorizes_trading
+
+
 
 
 

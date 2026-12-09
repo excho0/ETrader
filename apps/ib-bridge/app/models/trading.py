@@ -1549,13 +1549,14 @@ class BrokerExecutionSnapshot(BaseModel):
     account: str
     broker_mode: Literal["paper", "live"] | None = None
     observed_at: datetime
+    requested_since: datetime | None = None
     observed_count: int
     observed_count_is_lower_bound: bool = False
     truncated: bool
     executions: list[BrokerExecutionObservation]
     history_complete: bool = False
     authorizes_trading: bool = False
-    notice: str = ("Broker-requested executions are limited by account permissions, API session and TWS/Gateway history settings; "
+    notice: str = ("The request uses a bounded seven-day UTC lookback; returned history is limited by account permissions, API session and TWS/Gateway history settings; "
                    "an empty result is not proof of complete history. A separate client ID is used and may have different visibility. "
                    "When truncated, observed_count is a lower bound. Mode reflects the connection target, not independent account verification. Corrections are separate records. "
                    "Contract metadata, combination legs and delta-neutral terms may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")

@@ -14,6 +14,9 @@ executions from the preceding seven days using a UTC time filter. TWS must be
 configured to show the desired period in its Trade Log; Gateway may return only
 current-day executions. This bounded request still does not make the endpoint a
 complete ledger. Rows are limited to 2,000.
+The response includes `requested_since` to expose the exact UTC lower bound;
+it remains `history_complete=false` regardless of whether the result is empty or
+untruncated.
 When `truncated` is true, `observed_count` is a lower bound and
 `observed_count_is_lower_bound` is true. An empty result does
 not prove there were no executions. Even an untruncated result is marked
