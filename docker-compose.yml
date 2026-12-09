@@ -6,6 +6,12 @@ services:
     image: ghcr.io/gnzsnz/ib-gateway:latest
     container_name: etrader-ib-gateway
     restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
     ports:
       - "127.0.0.1:4002:4002"
       - "127.0.0.1:5900:5900"
@@ -35,6 +41,12 @@ services:
     image: ghcr.io/gnzsnz/tws-rdesktop:stable
     container_name: etrader-ib-tws
     restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
     ports:
       - "127.0.0.1:7496:7498"
       - "127.0.0.1:7497:7499"
@@ -61,6 +73,12 @@ services:
       dockerfile: Dockerfile
     container_name: etrader-ib-bridge
     restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
     ports:
       - "127.0.0.1:8040:8040"
     env_file:
