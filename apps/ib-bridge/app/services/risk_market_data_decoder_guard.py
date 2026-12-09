@@ -12,7 +12,7 @@ class RiskMarketDataDecoderGuard:
     before trusting another observation after such a failure.
     """
 
-    _MESSAGE_IDS = (1, 21, 99)  # priceSizeTick, tickOptionComputation, tickByTick
+    _MESSAGE_IDS = (1, 2, 21, 99)  # priceSizeTick, tickSize, tickOptionComputation, tickByTick
 
     def __init__(self, client, broker, generation: int):
         self.client = client
@@ -26,7 +26,9 @@ class RiskMarketDataDecoderGuard:
         self.failed = False
         self.guards = {}
         for message_id, original in self.originals.items():
-            def guarded(fields, _original=original):
+            def guarded(fields, _original=original, _message_id=message_id):
+                if _message_id == 2:
+                    return self._tick_size(fields)
                 try:
                     return _original(fields)
                 except Exception:
@@ -38,6 +40,23 @@ class RiskMarketDataDecoderGuard:
             self.guards[message_id] = guarded
         for message_id, guarded in self.guards.items():
             self.handlers[message_id] = guarded
+
+    def _tick_size(self, fields):
+        """Decode tickSize explicitly because ib_async.wrap swallows parse errors."""
+        try:
+            if not isinstance(fields, (list, tuple)) or len(fields) < 5:
+                raise ValueError
+            req_id = int(fields[2] or 0)
+            tick_type = int(fields[3] or 0)
+            size = float(fields[4] or 0)
+            method = getattr(self.decoder.wrapper, "tickSize", None)
+            if method is not None:
+                return method(req_id, tick_type, size)
+        except Exception:
+            # Decoder.wrap catches parse/callback errors and logs the raw frame.
+            # Reject this market-data session without retaining or logging it.
+            self.failed = True
+            return None
 
     def intact(self) -> bool:
         return (self.client.ib is self.broker
