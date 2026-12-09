@@ -46,19 +46,22 @@ fail-closed decoder guards; #488 and #490 improve generic BAG and
 product-specific derivative risk. This candidate image has not been deployed to
 the running bridge.
 
-The latest read-only preflight inspected the actual bridge and TWS containers
-and reported 13 blockers: the bridge and broker ports are published beyond
-loopback; authentication is disabled and HTTP localhost bypass is enabled;
-broker read-only is disabled and Paper submissions are enabled; stdio bypass,
-LIVE-order and Paper-margin-preview settings are not explicit; bearer
-credentials fail policy; and `ENV` is not `prod`. The running bridge reports a
-ready Paper connection. Read-only observations found zero open orders and one
-position, while local/broker reconciliation reported healthy; these do not
-prove complete history or account-wide readiness. The connected MCP catalog
-still advertises only `stock` and `forex`, not the generic contract tools in
-`dev`. The checked-in Compose ports are loopback-bound and parse successfully,
-but the running containers have not been recreated with that configuration.
-No service, credential or broker state was changed. These checks do not
+The latest read-only preflight ran the current `dev` checker against the actual
+bridge and TWS containers with expected image source revision
+`32839ff531ff11b71e5d20156216824921ab5325`; it reported 15 blockers. Four
+bridge/broker ports are published beyond loopback, the running bridge image has
+no valid source revision label, authentication is disabled and HTTP localhost
+bypass is enabled, stdio bypass/LIVE-order/Paper-margin-preview settings are
+not explicit, broker read-only is disabled, Paper submissions and orders
+without a usable quote are permitted, bearer credentials fail policy, and
+`ENV` is not `prod`. The running bridge reports a ready Paper connection.
+Read-only observations found zero open orders and one position, while
+local/broker reconciliation reported healthy; these do not prove complete
+history or account-wide readiness. The connected MCP catalog still advertises
+only `stock` and `forex`, not the generic contract tools in `dev`. The
+checked-in Compose ports are loopback-bound and parse successfully, but the
+running containers have not been recreated with that configuration. No
+service, credential or broker state was changed. These checks do not
 establish firewall reachability, account identity, broker-side read-only
 enforcement, complete reconciliation or LIVE readiness.
 
@@ -185,7 +188,7 @@ that it is running in production.
   draft pending nonempty Paper execution evidence and history/recovery review.
 - **Running deployment and LIVE:** [#12](https://github.com/excho0/ETrader/issues/12)
   and [#9](https://github.com/excho0/ETrader/issues/9) remain open. The latest
-  read-only preflight against both running containers reports 13 blockers.
+  read-only preflight against both running containers reports 15 blockers.
   The
   active bridge remains separate from this newer candidate; a coordinated
   deployment, credential migration, protected off-host backup, account
