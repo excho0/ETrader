@@ -180,6 +180,80 @@ Production configuration requires `RISK_ALLOW_ORDERS_WITHOUT_QUOTE=false`. Keep
 this explicit even for limit orders: an order price can estimate notional, but it
 does not establish a current market or valid trading session.
 
+## Create, encrypt, and verify bridge database backups
+
+The repository includes a SQLite online-backup helper that writes a separate,
+quarantined database, plus an OpenPGP helper that encrypts only a verified
+quarantined backup. Each SQLite database is consistent on its own; sequential
+backups of separate Paper and LIVE databases are not a cross-database atomic
+snapshot. These commands do not select an off-host destination or replace a
+restore rehearsal. Use a protected staging directory on an encrypted volume,
+and obtain the encryption-capable recipient's full fingerprint and recovery
+key through the organization's approved secret-handling process. Import only
+the public encryption key on the backup host. Keep the private recovery key
+separate from both this host and the uploaded backup.
+
+From a trusted checkout, set `SOURCE_DIR` to the active bridge data directory
+and `BACKUP_DIR` to a protected staging directory. This loop handles each
+standalone `*.sqlite3` database separately, preserving Paper and LIVE files as
+separate artifacts when both exist:
+
+```sh
+set -eu
+umask 077
+SOURCE_DIR=/path/to/active/bridge-data
+BACKUP_DIR=/path/to/protected/encrypted-volume/etrader-backup-staging
+BACKUP_RECIPIENT_FINGERPRINT=FULL_OPENPGP_FINGERPRINT
+mkdir -m 0700 "$BACKUP_DIR"
+found=false
+for source in "$SOURCE_DIR"/*.sqlite3; do
+  [ -f "$source" ] || continue
+  found=true
+  name="$(basename "$source")"
+  quarantined="$BACKUP_DIR/$name.quarantined.sqlite3"
+  encrypted="$BACKUP_DIR/$name.quarantined.sqlite3.gpg"
+  python3 apps/ib-bridge/scripts/quarantined_backup.py "$source" "$quarantined"
+  python3 apps/ib-bridge/scripts/encrypt_backup.py \
+    "$quarantined" "$encrypted" --recipient "$BACKUP_RECIPIENT_FINGERPRINT"
+  sha256sum "$encrypted" > "$encrypted.sha256"
+done
+[ "$found" = true ]
+```
+
+Before upload, decrypt each artifact to a new temporary file in the protected
+staging directory using the independently held recovery key. Verify the
+quarantine metadata without printing database rows:
+
+```sh
+verify="$BACKUP_DIR/verify.sqlite3"
+gpg --batch --no-tty --decrypt --output "$verify" "$encrypted"
+python3 - "$verify" <<'PY'
+import sqlite3
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1]).absolute()
+with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
+    assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+    assert db.execute('SELECT phase FROM execution_guard WHERE slot=1').fetchone() == ('unknown',)
+    assert db.execute('SELECT quarantine FROM etrader_backup_info').fetchone() == ('broker_reconciliation_required',)
+print('integrity and quarantine verified')
+PY
+rm -- "$verify"
+```
+
+Upload only the encrypted artifact and checksum file to the approved off-host
+destination. After downloading them back, run `sha256sum --check` on each
+checksum file and rehearse restoration into an isolated data directory. Never
+restore these files over the active database: quarantine deliberately requires
+broker reconciliation before execution can resume. Apply the organization's
+retention and access-control policy to the remote copy. Do not delete the local
+staging copy until the remote copy and restore rehearsal both pass.
+
+A copy on another local disk is a second local copy, not an off-host backup. If
+no approved destination or independently recoverable key exists, record the
+backup gate as incomplete and do not migrate the running services.
+
 ## Broker startup synchronization limits
 
 The pinned `ib_async` startup path accepts only bounded initial observations.
