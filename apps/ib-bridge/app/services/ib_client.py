@@ -1653,13 +1653,34 @@ class IBGatewayClient:
                 raise TradingValidationError("Contract ID did not resolve to exactly one broker contract")
             detail = matches[0]
             contract = copy.deepcopy(detail.contract)
-            allowed = {"STK", "CASH", "OPT", "FUT", "FOP", "CFD", "BOND", "CMDTY", "FUND", "WAR", "IOPT", "CRYPTO"}
-            if contract.secType not in allowed:
+            # Trust the uniquely qualified broker contract's advertised LMT
+            # order types instead of a closed secType allowlist. This keeps
+            # new IBKR products previewable without implying product-aware
+            # risk or execution support. These types are discovery-only or
+            # need leg-aware handling that the broker what-if path lacks.
+            sec_type = getattr(contract, "secType", None)
+            if type(sec_type) is not str or not sec_type.strip():
+                raise TradingValidationError("Broker contract details do not confirm a security type")
+            sec_type = sec_type.strip().upper()
+            if sec_type in {"BAG", "CONTFUT", "FUT+CONTFUT", "NEWS"}:
                 raise TradingValidationError("This contract type is not supported for Paper margin preview")
-            if contract.secType != "FUT" and query.limit_price <= 0:
+            raw_order_types = getattr(detail, "orderTypes", None)
+            if type(raw_order_types) is not str or len(raw_order_types) > 8192:
+                raise TradingValidationError("Broker contract details do not confirm bounded order-type support")
+            order_types = {
+                item.strip().upper()
+                for item in raw_order_types.split(",")
+                if item.strip()
+            }
+            if "LMT" not in order_types:
+                raise TradingValidationError("Broker contract details do not confirm LMT order support")
+            if sec_type != "FUT" and query.limit_price <= 0:
                 raise TradingValidationError("A positive limit price is required for this contract type")
             venue = query.exchange.upper()
-            venues = {item.strip().upper() for item in (detail.validExchanges or "").split(",") if item.strip()}
+            raw_venues = getattr(detail, "validExchanges", None)
+            if type(raw_venues) is not str or len(raw_venues) > 8192:
+                raise TradingValidationError("Broker contract details do not confirm bounded venue support")
+            venues = {item.strip().upper() for item in raw_venues.split(",") if item.strip()}
             if not venues or venue not in venues:
                 raise TradingValidationError("Requested venue is not confirmed by broker contract details")
             contract.exchange = venue

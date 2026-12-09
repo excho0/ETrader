@@ -49,7 +49,7 @@ def client(mode='success', **overrides):
     result._ib, result._connected_mode, result._session_generation = ib, 'paper', 1
     async def discover(_):
         return [SimpleNamespace(contract=Contract(conId=42, secType='STK', symbol='ABC', currency='USD'),
-                                validExchanges='SMART,NYSE')]
+                                validExchanges='SMART,NYSE', orderTypes='LMT,MKT')]
     result.discover_contracts = discover
     return result
 
@@ -126,17 +126,28 @@ async def test_unsupported_ambiguous_or_unverified_contracts_never_reach_wire(se
     broker = client()
     async def discover(_):
         return [SimpleNamespace(contract=Contract(conId=42, secType=security, symbol='ABC'),
-                                validExchanges='SMART,NYSE') for _ in range(count)]
+                                validExchanges='SMART,NYSE', orderTypes='LMT,MKT') for _ in range(count)]
     broker.discover_contracts = discover
     with pytest.raises(TradingValidationError):
         await broker.paper_margin_preview(query(exchange=venue, limit_price=price))
     assert broker._ib.client.sent == []
 
 
+async def test_broker_must_advertise_limit_order_type_before_whatif():
+    broker = client()
+    async def discover(_):
+        return [SimpleNamespace(contract=Contract(conId=42, secType='IND', symbol='ABC'),
+                                validExchanges='SMART', orderTypes='MKT,STP')]
+    broker.discover_contracts = discover
+    with pytest.raises(TradingValidationError, match='do not confirm LMT'):
+        await broker.paper_margin_preview(query())
+    assert broker._ib.client.sent == []
+
+
 async def test_futures_signed_price_is_preserved():
     broker = client()
     async def discover(_):
-        return [SimpleNamespace(contract=Contract(conId=42, secType='FUT', symbol='ABC'), validExchanges='SMART')]
+        return [SimpleNamespace(contract=Contract(conId=42, secType='FUT', symbol='ABC'), validExchanges='SMART', orderTypes='LMT,MKT')]
     broker.discover_contracts = discover
     await broker.paper_margin_preview(query(limit_price=-5))
     assert broker._ib.client.sent[0][2].whatIf is True and broker._ib.client.sent[0][2].lmtPrice == -5
@@ -146,7 +157,7 @@ async def test_reconnect_before_send_and_missing_whatif_flag_fail_closed(monkeyp
     broker = client()
     async def discover(_):
         broker._session_generation += 1
-        return [SimpleNamespace(contract=Contract(conId=42, secType='STK'), validExchanges='SMART')]
+        return [SimpleNamespace(contract=Contract(conId=42, secType='STK'), validExchanges='SMART', orderTypes='LMT,MKT')]
     broker.discover_contracts = discover
     with pytest.raises(TradingValidationError, match='session changed'):
         await broker.paper_margin_preview(query())
@@ -280,11 +291,11 @@ async def test_pinned_ib_encoder_preserves_whatif_flag_without_network():
     assert differences == [(True, False)]
 
 
-@pytest.mark.parametrize('security', ['STK', 'CASH', 'OPT', 'FUT', 'FOP', 'CFD', 'BOND', 'CMDTY', 'FUND', 'WAR', 'IOPT', 'CRYPTO'])
+@pytest.mark.parametrize('security', ['STK', 'CASH', 'OPT', 'FUT', 'FOP', 'CFD', 'BOND', 'CMDTY', 'FUND', 'WAR', 'IOPT', 'CRYPTO', 'IND', 'EVENT', 'EC', 'NEWTYPE'])
 async def test_supported_product_preview_is_still_whatif_only(security):
     broker = client()
     async def discover(_):
-        return [SimpleNamespace(contract=Contract(conId=42, secType=security, symbol='ABC'), validExchanges='SMART')]
+        return [SimpleNamespace(contract=Contract(conId=42, secType=security, symbol='ABC'), validExchanges='SMART', orderTypes='LMT,MKT')]
     broker.discover_contracts = discover
     await broker.paper_margin_preview(query())
     assert len(broker._ib.client.sent) == 1 and broker._ib.client.sent[0][2].whatIf is True
@@ -324,7 +335,7 @@ async def test_broker_replaced_during_discovery_blocks_preview_before_wire():
     replacement = client()._ib
     async def discover(_):
         broker._ib = replacement
-        return [SimpleNamespace(contract=Contract(conId=42, secType='STK'), validExchanges='SMART')]
+        return [SimpleNamespace(contract=Contract(conId=42, secType='STK'), validExchanges='SMART', orderTypes='LMT,MKT')]
     broker.discover_contracts = discover
     with pytest.raises(TradingValidationError, match='session changed'):
         await broker.paper_margin_preview(query())
@@ -382,7 +393,7 @@ async def test_cancellation_after_broker_replacement_cleans_original_listener():
 async def test_preview_rejects_coerced_broker_contract_id(bad_id):
     broker = client()
     async def discover(_):
-        return [SimpleNamespace(contract=Contract(conId=bad_id, secType='STK'), validExchanges='SMART')]
+        return [SimpleNamespace(contract=Contract(conId=bad_id, secType='STK'), validExchanges='SMART', orderTypes='LMT,MKT')]
     broker.discover_contracts = discover
     with pytest.raises(TradingValidationError, match='exactly one'):
         await broker.paper_margin_preview(query(con_id=1))
