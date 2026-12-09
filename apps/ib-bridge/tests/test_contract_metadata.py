@@ -1,13 +1,21 @@
-from types import SimpleNamespace
-
 import pytest
-from ib_async import Contract, ContractDetails, DeltaNeutralContract, TagValue
+from ib_async import Contract, ContractDetails, DeltaNeutralContract, IB, TagValue
 from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.models.trading import ContractComboLeg, ContractDiscoveryRequest, DeltaNeutralFields
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
+
+
+def _connected_broker(client):
+    broker = IB()
+    broker.isConnected = lambda: True
+    client._ib = broker
+    client._session_generation = 1
+    async def connected(): pass
+    client.ensure_connected = connected
+    return broker
 
 
 async def test_bond_details_preserve_identifiers_and_mark_defaults_unknown():
@@ -35,13 +43,12 @@ async def test_bond_details_preserve_identifiers_and_mark_defaults_unknown():
 
 async def test_delta_neutral_and_contract_identity_are_forwarded_to_broker():
     client = IBGatewayClient(Settings(env="test"))
+    broker = _connected_broker(client)
     seen = []
-    async def connected(): pass
     async def details(contract):
         seen.append(contract)
         return []
-    client.ensure_connected = connected
-    client._ib = SimpleNamespace(reqContractDetailsAsync=details, isConnected=lambda: True)
+    broker.reqContractDetailsAsync = details
     await client.discover_contracts(ContractDiscoveryRequest(
         sec_type="BAG", exchange="SMART", description="spread", issuer_id="issuer-x",
         combo_legs=[ContractComboLeg(con_id=123, ratio=1, action="BUY", exchange="SMART")],
@@ -94,13 +101,12 @@ async def test_exchange_rules_preserve_broker_alignment(venues, rules, expected,
 
 async def test_signed_futures_discovery_fields_are_forwarded_without_enabling_execution():
     client = IBGatewayClient(Settings(env='test'))
+    broker = _connected_broker(client)
     seen = []
-    async def connected(): pass
     async def details(contract):
         seen.append(contract)
         return []
-    client.ensure_connected = connected
-    client._ib = SimpleNamespace(reqContractDetailsAsync=details, isConnected=lambda: True)
+    broker.reqContractDetailsAsync = details
     await client.discover_contracts(ContractDiscoveryRequest(sec_type='FOP', symbol='CL', expiry='202701', strike=-5))
     await client.discover_contracts(ContractDiscoveryRequest(sec_type='BAG', exchange='SMART',
         combo_legs=[ContractComboLeg(con_id=123, ratio=1, action='BUY', exchange='SMART')],
