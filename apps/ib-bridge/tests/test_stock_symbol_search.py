@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,15 @@ from app.core.errors import TradingConnectionError
 from app.models.trading import StockSymbolSearchRequest
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
+
+
+def symbol_samples_frame(req_id, *, con_id='123', type_count='1', derivative='OPT', server_version=176):
+    fields = ['79', str(req_id), '1', con_id, 'ABC', 'STK', 'NYSE', 'USD', type_count]
+    if type_count == '1':
+        fields.append(derivative)
+    if server_version >= 176:
+        fields.extend(['Example issuer', 'issuer-1'])
+    return fields
 
 
 def descriptions(count):
@@ -245,6 +255,85 @@ async def test_late_search_callback_cannot_complete_foreign_future_after_reconne
     assert not foreign.done()
     assert client.ib.wrapper._futures[101] is foreign
     client.ib.wrapper._endReq(101)
+
+
+async def test_real_decoder_bounds_symbol_sample_frames_and_preserves_valid_rows():
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.03))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.decoder.serverVersion = 176
+    client.ib.client.getReqId = lambda: 101
+    decoder = client.ib.client.decoder
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: decoder.interpret(symbol_samples_frame(req_id))
+
+    rows = await client.search_stock_symbols('ABC')
+    assert len(rows) == 1
+    assert rows[0].contract.conId == 123
+    assert rows[0].contract.description == 'Example issuer'
+    assert rows[0].derivativeSecTypes == ['OPT']
+
+    foreign = client.ib.wrapper.startReq(102)
+    decoder.interpret(symbol_samples_frame(102, con_id='456', derivative='WAR'))
+    assert (await foreign)[0].contract.conId == 456
+    assert client._symbol_search_decoder.handlers[79] == client._decode_symbol_samples_frame
+
+
+async def test_real_decoder_accepts_legacy_symbol_sample_frame_shape():
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.03))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.decoder.serverVersion = 175
+    client.ib.client.getReqId = lambda: 101
+    decoder = client.ib.client.decoder
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: decoder.interpret(
+        symbol_samples_frame(req_id, server_version=175)
+    )
+
+    rows = await client.search_stock_symbols('ABC')
+    assert len(rows) == 1 and rows[0].contract.conId == 123
+
+
+async def test_malformed_symbol_sample_decoder_cannot_return_partial_results_or_log_frame(caplog):
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.03))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.getReqId = lambda: 101
+    decoder = client.ib.client.decoder
+    decoder.serverVersion = 176
+
+    def matching(req_id, _pattern):
+        decoder.interpret(symbol_samples_frame(req_id))
+        decoder.interpret(symbol_samples_frame(req_id, con_id='PRIVATE_SYMBOL_CANARY'))
+        decoder.interpret(['79', str(req_id), '0'])
+
+    client.ib.client.reqMatchingSymbols = matching
+    with caplog.at_level(logging.ERROR, logger='ib_async.Decoder'):
+        with pytest.raises(TradingConnectionError, match='search failed'):
+            await client.search_stock_symbols('ABC')
+
+    assert 101 in client._symbol_search_decode_errors
+    assert 'PRIVATE_SYMBOL_CANARY' not in caplog.text
+    assert 101 not in client.ib.wrapper._futures and 101 not in client.ib.wrapper._results
+
+
+async def test_symbol_sample_description_count_is_bounded_before_sdk_allocation(caplog):
+    client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.02))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.getReqId = lambda: 101
+    decoder = client.ib.client.decoder
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: decoder.interpret(['79', str(req_id), '4097'])
+
+    with caplog.at_level(logging.ERROR, logger='ib_async.Decoder'):
+        with pytest.raises(TradingConnectionError, match='timed out'):
+            await client.search_stock_symbols('ABC')
+
+    assert 101 in client._symbol_search_decode_errors
+    assert 'Error handling fields' not in caplog.text
 
 
 async def test_search_rejects_callback_replacement_during_request():

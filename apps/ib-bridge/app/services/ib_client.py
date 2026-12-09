@@ -21,6 +21,11 @@ from app.services.startup_sync_guard import guard_startup_sync
 _MAX_CONTRACT_DETAILS_CALLBACKS = 512
 _MAX_CONTRACT_DETAILS_FRAME_FIELDS = 512
 _MAX_CONTRACT_DETAILS_FRAME_CHARS = 16_384
+_MAX_SYMBOL_SAMPLE_DESCRIPTIONS = 4_096
+_MAX_SYMBOL_SAMPLE_TYPES_PER_DESCRIPTION = 128
+_MAX_SYMBOL_SAMPLE_TYPES_PER_FRAME = 16_384
+_MAX_SYMBOL_SAMPLE_FRAME_FIELDS = 65_536
+_MAX_SYMBOL_SAMPLE_FRAME_CHARS = 4_194_304
 
 
 def _contract_details_frame_is_bounded(fields: object) -> bool:
@@ -35,6 +40,46 @@ def _contract_details_frame_is_bounded(fields: object) -> bool:
         if chars > _MAX_CONTRACT_DETAILS_FRAME_CHARS:
             return False
     return True
+
+
+def _symbol_samples_frame_is_bounded(fields: object, server_version: int) -> bool:
+    """Bound message 79 before ib_async builds all ContractDescription rows."""
+    if (not isinstance(fields, (list, tuple)) or len(fields) < 3
+            or len(fields) > _MAX_SYMBOL_SAMPLE_FRAME_FIELDS):
+        return False
+    chars = 0
+    for value in fields:
+        if type(value) is not str:
+            return False
+        chars += len(value)
+        if chars > _MAX_SYMBOL_SAMPLE_FRAME_CHARS:
+            return False
+    try:
+        if int(fields[0]) != 79 or not 0 < int(fields[1]) < 2_147_483_647:
+            return False
+        count = int(fields[2])
+        if not 0 <= count <= _MAX_SYMBOL_SAMPLE_DESCRIPTIONS:
+            return False
+        cursor = 3
+        total_types = 0
+        extra_fields = 2 if server_version >= 176 else 0
+        for _ in range(count):
+            if len(fields) - cursor < 6:
+                return False
+            con_id = int(fields[cursor])
+            type_count = int(fields[cursor + 5])
+            if (not 0 <= con_id < 2_147_483_647
+                    or not 0 <= type_count <= _MAX_SYMBOL_SAMPLE_TYPES_PER_DESCRIPTION):
+                return False
+            total_types += type_count
+            if total_types > _MAX_SYMBOL_SAMPLE_TYPES_PER_FRAME:
+                return False
+            cursor += 6 + type_count + extra_fields
+            if cursor > len(fields):
+                return False
+        return cursor == len(fields)
+    except (IndexError, TypeError, ValueError, OverflowError):
+        return False
 
 
 class QuoteResult(TypedDict):
@@ -87,10 +132,13 @@ class IBGatewayClient:
         self._symbol_search_broker = None
         self._symbol_search_wrapper = None
         self._symbol_search_original = None
+        self._symbol_search_decoder = None
+        self._symbol_search_original_decoder = None
         self._last_symbol_search_at: float | None = None
         self._symbol_search_generation: int | None = None
         self._symbol_search_pending: dict[int, tuple[object, object]] = {}
         self._symbol_search_used_ids: set[int] = set()
+        self._symbol_search_decode_errors: set[int] = set()
         self._paper_whatif_lock = asyncio.Lock()
         self._paper_whatif_poisoned_generation: int | None = None
         self._paper_whatif_last_request: float | None = None
@@ -1072,6 +1120,35 @@ class IBGatewayClient:
         # Owned IDs without our matching pending future are tombstones. In
         # particular, a late symbol reply must not finish a foreign future.
 
+    def _decode_symbol_samples_frame(self, fields):
+        """Bound broker symbol results before the SDK allocates contract rows."""
+        try:
+            if not isinstance(fields, (list, tuple)) or len(fields) < 2 or len(fields[1]) > 10:
+                raise ValueError
+            req_id = int(fields[1])
+        except (IndexError, TypeError, ValueError, OverflowError):
+            # A frame with no usable request identity could belong to the one
+            # active serialized search, so fail that observation closed.
+            self._symbol_search_decode_errors.update(self._symbol_search_pending)
+            return None
+
+        owned = req_id in self._symbol_search_used_ids
+        if owned and (req_id not in self._symbol_search_pending
+                      or req_id in self._symbol_search_decode_errors):
+            return None
+        if not _symbol_samples_frame_is_bounded(fields, self._symbol_search_decoder.serverVersion):
+            if owned:
+                self._symbol_search_decode_errors.add(req_id)
+            return None
+        try:
+            return self._symbol_search_original_decoder(fields)
+        except Exception:
+            # Decoder.interpret otherwise logs the entire frame and suppresses
+            # the parser error. Retain only a bounded request ID failure bit.
+            if owned:
+                self._symbol_search_decode_errors.add(req_id)
+            return None
+
     async def search_stock_symbols(self, pattern: str):
         timeout = self._settings.ib_request_timeout_seconds
         if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -1085,9 +1162,16 @@ class IBGatewayClient:
                 self._symbol_search_broker = broker
                 self._symbol_search_wrapper = broker.wrapper
                 self._symbol_search_original = broker.wrapper.symbolSamples
+                self._symbol_search_decoder = broker.client.decoder
+                self._symbol_search_original_decoder = self._symbol_search_decoder.handlers.get(79)
+                if not callable(self._symbol_search_original_decoder):
+                    raise TradingConnectionError("Symbol search decoder is unavailable")
+                self._symbol_search_decoder.handlers[79] = self._decode_symbol_samples_frame
                 broker.wrapper.symbolSamples = self._on_symbol_samples
             elif (self._symbol_search_broker is not broker or self._symbol_search_wrapper is not broker.wrapper
-                    or broker.wrapper.symbolSamples != self._on_symbol_samples):
+                    or broker.wrapper.symbolSamples != self._on_symbol_samples
+                    or broker.client.decoder is not self._symbol_search_decoder
+                    or self._symbol_search_decoder.handlers.get(79) != self._decode_symbol_samples_frame):
                 raise TradingValidationError("Symbol search client changed; create a new client")
             wrapper = broker.wrapper
             if self._symbol_search_generation != generation:
@@ -1112,10 +1196,12 @@ class IBGatewayClient:
                 if delay > 0:
                     await asyncio.sleep(delay)
             if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
-                    or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples):
+                    or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples
+                    or broker.client.decoder is not self._symbol_search_decoder
+                    or self._symbol_search_decoder.handlers.get(79) != self._decode_symbol_samples_frame):
                 raise TradingValidationError("Broker session changed during symbol search")
             req_id = broker.client.getReqId()
-            if (not isinstance(req_id, int) or isinstance(req_id, bool) or req_id <= 0
+            if (not isinstance(req_id, int) or isinstance(req_id, bool) or not 0 < req_id < 2_147_483_647
                     or req_id in wrapper._futures or req_id in wrapper._results or req_id in self._symbol_search_used_ids):
                 raise TradingConnectionError("Invalid broker symbol search request identity")
             self._symbol_search_used_ids.add(req_id)
@@ -1128,6 +1214,8 @@ class IBGatewayClient:
             try:
                 broker.client.reqMatchingSymbols(req_id, pattern)
                 result = await asyncio.wait_for(future, timeout=timeout)
+                if req_id in self._symbol_search_decode_errors:
+                    failed = True
             except asyncio.CancelledError:
                 raise
             except TimeoutError:
@@ -1144,7 +1232,9 @@ class IBGatewayClient:
             if failed:
                 raise TradingConnectionError("Broker symbol search failed")
             if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
-                    or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples):
+                    or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples
+                    or broker.client.decoder is not self._symbol_search_decoder
+                    or self._symbol_search_decoder.handlers.get(79) != self._decode_symbol_samples_frame):
                 raise TradingValidationError("Broker session changed during symbol search")
             if result is None:
                 raise TradingConnectionError("Broker symbol search returned no response")
