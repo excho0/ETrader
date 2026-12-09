@@ -150,6 +150,7 @@ auth_settings = (
     AuthSettings(
         issuer_url=settings.mcp_http_issuer_url,
         resource_server_url=settings.mcp_http_resource_server_url,
+        validate_token_resource=True,
         required_scopes=[READ_SCOPE],
     )
     if settings.auth_enabled
