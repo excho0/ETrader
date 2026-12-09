@@ -54,6 +54,7 @@ class IBGatewayClient:
         self._connect_task: asyncio.Task[None] | None = None
         self._session_generation = 0
         self._risk_position_cache_guard = None
+        self._risk_execution_cache_guard = None
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
         self._depth_venues_lock = asyncio.Lock()
@@ -201,6 +202,9 @@ class IBGatewayClient:
                 if self._risk_position_cache_guard is not None:
                     self._risk_position_cache_guard.restore()
                     self._risk_position_cache_guard = None
+                if self._risk_execution_cache_guard is not None:
+                    self._risk_execution_cache_guard.restore()
+                    self._risk_execution_cache_guard = None
                 with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
                     await broker.connectAsync(
                         candidate["host"],
@@ -221,6 +225,10 @@ class IBGatewayClient:
                     raise ConnectionError('Broker session generation is invalid')
                 from app.services.risk_position_cache_guard import RiskPositionCacheDecoderGuard
                 self._risk_position_cache_guard = RiskPositionCacheDecoderGuard(
+                    self, broker, next_generation
+                )
+                from app.services.risk_execution_cache_guard import RiskExecutionCacheDecoderGuard
+                self._risk_execution_cache_guard = RiskExecutionCacheDecoderGuard(
                     self, broker, next_generation
                 )
                 self._connected_host = candidate["host"]
@@ -330,6 +338,8 @@ class IBGatewayClient:
             raise TradingValidationError("Paper order requires enabled submission, a writable paper target and explicit IB_PAPER_ACCOUNT")
         if list(self._ib.managedAccounts()) != [account]:
             raise TradingValidationError("Paper account does not match the sole account in the broker session")
+        if self._risk_execution_cache_guard is not None:
+            self._risk_execution_cache_guard.require_healthy(self._session_generation)
         return self._session_generation, account
 
     async def capture_paper_order_binding(self) -> tuple[int, str]:
@@ -511,6 +521,8 @@ class IBGatewayClient:
 
     async def fills(self) -> list[Fill]:
         await self.ensure_connected()
+        if self._risk_execution_cache_guard is not None:
+            self._risk_execution_cache_guard.require_healthy(self._session_generation)
         return list(self._ib.fills())
 
     @property
@@ -529,6 +541,8 @@ class IBGatewayClient:
             broker = self._ib
             if self._execution_snapshot_poisoned_generation == generation:
                 raise TradingConnectionError("Execution snapshot is unavailable until broker reconnect")
+            if self._risk_execution_cache_guard is not None:
+                self._risk_execution_cache_guard.require_healthy(generation)
             now = asyncio.get_running_loop().time()
             if self._execution_snapshot_last_request is not None and now - self._execution_snapshot_last_request < 15:
                 raise TradingValidationError("Execution snapshots are rate limited; retry later")
@@ -557,17 +571,25 @@ class IBGatewayClient:
             broker.errorEvent.connect(on_error)
             self._execution_snapshot_last_request = now
             try:
-                decoder.handlers[11] = guarded_execution_handler
+                if self._risk_execution_cache_guard is None:
+                    decoder.handlers[11] = guarded_execution_handler
                 broker.client.reqExecutions(req_id, ExecutionFilter(acctCode=account))
                 result = await asyncio.wait_for(future, timeout=self._settings.ib_request_timeout_seconds)
+                expected_handler = (guarded_execution_handler if self._risk_execution_cache_guard is None
+                                    else execution_handler)
+                handler_is_owned = decoder.handlers.get(11) is expected_handler
+                if self._risk_execution_cache_guard is None and handler_is_owned:
+                    decoder.handlers[11] = execution_handler
                 if errors:
                     raise TradingConnectionError("Broker rejected the execution snapshot request")
                 if decoder_errors:
                     raise TradingConnectionError("Broker returned a malformed execution callback")
-                if decoder.handlers.get(11) is not guarded_execution_handler:
+                if not handler_is_owned:
                     raise TradingConnectionError("Execution snapshot decoder changed during request")
                 if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
                     raise TradingConnectionError("Broker session changed during execution snapshot")
+                if self._risk_execution_cache_guard is not None:
+                    self._risk_execution_cache_guard.require_healthy(generation)
                 # ib_async defaults this field to False even when older broker
                 # protocols do not send it; only trust it from version 178.
                 try:
@@ -590,7 +612,8 @@ class IBGatewayClient:
                 raise TradingConnectionError("Broker execution snapshot failed; reconnect before retrying") from None
             finally:
                 broker.errorEvent.disconnect(on_error)
-                if decoder.handlers.get(11) is guarded_execution_handler:
+                if (self._risk_execution_cache_guard is None
+                        and decoder.handlers.get(11) is guarded_execution_handler):
                     decoder.handlers[11] = execution_handler
 
     async def _observe_fresh_pnl(self, *, account: str, model_code: str, con_id: int | None):
