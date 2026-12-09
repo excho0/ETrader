@@ -25,31 +25,36 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest source and artifact evidence: [#528](https://github.com/excho0/ETrader/pull/528)
-merged directly to `dev` as `03909b8645656b186493ea2d6ff90ee70a03757f`.
+Latest source and artifact evidence: [#532](https://github.com/excho0/ETrader/pull/532)
+merged directly to `dev` as `ca45bea5a0e9179f5d04da825b614880bdc0101b`.
 Bridge CI, CodeQL, post-merge checks and tested-image publication passed. The
 immutable image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:d1b64a323dcc20b68b6d4c03314a54bb72bf8d315eddf266f103ae2c114f242f`
-was published from the tested image artifact for that commit. PR #526 blocks
+`ghcr.io/excho0/etrader/ib-bridge@sha256:c72564d00d8a9db7e66c8a19373a13e1846ccff928ed2622c8af0059065ea674`
+was published from the tested image artifact for that commit. PR #531 adds
+bounded open-order and account-scoped execution snapshots for unresolved
+submission diagnostics without resolving the durable intent. PR #532 preserves
+IBKR's `includeExpired` value in contract discovery responses. PR #526 blocks
 production when orders without a usable quote are permitted; #528 adds startup
 invariants requiring broker read-only mode and disabling Paper, LIVE and Paper
-margin what-if order paths in production.
-PRs #521–#524 add non-stock symbol-search coverage and encrypted, quarantined
-SQLite backup utilities. Earlier #518 and #514–#515 add fail-closed
-malformed decoder guards; #488 and #490 improve generic BAG and `ContractDetails`
-discovery. The latest changes do not add combo execution or product-specific
-derivative risk. This candidate image has not been deployed to the running
-bridge.
+margin what-if order paths in production. PRs #521–#524 add non-stock
+symbol-search coverage and encrypted, quarantined SQLite backup utilities.
+Earlier #518 and #514–#515 add fail-closed malformed decoder guards; #488 and
+#490 improve generic BAG and `ContractDetails` discovery. The current changes do
+not add combo execution or product-specific derivative risk. This candidate
+image has not been deployed to the running bridge.
 
 The latest read-only preflight with the current `dev` checker inspected both
-running bridge and broker containers and reported 15 blockers: bridge,
+running bridge and broker containers using `ca45bea5a0e9179f5d04da825b614880bdc0101b`
+as the expected image revision. It reported 15 blockers: bridge,
 TWS desktop and API ports are published beyond loopback; the running bridge
 image lacks valid source revision metadata; authentication and bypass settings
 are unsafe or unavailable; broker read-only is off; Paper orders are enabled;
 orders without a usable quote are permitted; other settings are unsafe or
 unavailable; credentials fail conservative validation; and `ENV` is not
-explicitly `prod`. The connected MCP bridge reports a ready Paper connection;
-that confirms connection health only. No service was changed or restarted.
+explicitly `prod`. The connected MCP bridge still reports a ready Paper
+connection and advertises only `stock` and `forex`; that confirms connection
+health, not generic contract tool availability or account-wide readiness. No
+service was changed or restarted.
 These checks do not
 establish firewall reachability, account identity, broker-side read-only
 enforcement, complete reconciliation or LIVE readiness.
@@ -132,7 +137,7 @@ that it is running in production.
   dependency and image SBOMs, tested image publication, issue
   enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
-  drift checks. `dev` commit `03909b8645656b186493ea2d6ff90ee70a03757f` passed
+  drift checks. `dev` commit `ca45bea5a0e9179f5d04da825b614880bdc0101b` passed
   PR and push CI and published the immutable image digest above. PRs #488 and
   #490 improve generic BAG and contract-detail observations; #514, #515 and
   #518 add malformed-decoder guards; #521–#528 add subsequent updates. PR #528
