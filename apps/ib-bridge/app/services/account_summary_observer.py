@@ -16,7 +16,16 @@ from app.core.errors import TradingConnectionError, TradingValidationError
 
 MAX_ROWS = 2048
 MAX_OWNED_REQUESTS = 4096
-TAGS = 'NetLiquidation,GrossPositionValue,BuyingPower,AvailableFunds,TotalCashValue,Cushion'
+TAGS = (
+    'AccountType,NetLiquidation,TotalCashValue,SettledCash,AccruedCash,BuyingPower,'
+    'EquityWithLoanValue,PreviousDayEquityWithLoanValue,GrossPositionValue,RegTEquity,'
+    'RegTMargin,SMA,InitMarginReq,MaintMarginReq,AvailableFunds,ExcessLiquidity,Cushion,'
+    'FullInitMarginReq,FullMaintMarginReq,FullAvailableFunds,FullExcessLiquidity,'
+    'LookAheadNextChange,LookAheadInitMarginReq,LookAheadMaintMarginReq,'
+    'LookAheadAvailableFunds,LookAheadExcessLiquidity,HighestSeverity,DayTradesRemaining,'
+    'DayTradesRemainingT+1,DayTradesRemainingT+2,DayTradesRemainingT+3,'
+    'DayTradesRemainingT+4,Leverage,$LEDGER:ALL'
+)
 
 
 class AccountSummaryObserver:
@@ -126,7 +135,7 @@ class AccountSummaryObserver:
         # retained as traceback context.
         raise TradingConnectionError(message)
 
-    async def observe(self, account: str):
+    async def observe(self, account: str | None):
         async with self._hold_lock():
             await self._bounded_call(self.client.ensure_connected,
                 timeout_message='Account summary connection timed out',
@@ -141,9 +150,11 @@ class AccountSummaryObserver:
                 failure_message='Account summary account selection failed'))
             if not self._hooks_intact():
                 raise TradingConnectionError('Account summary callbacks changed')
-            if (not account or accounts != [account] or not self.client.is_connected()
-                    or self.client._session_generation != generation):
-                raise TradingValidationError('A sole stable broker account is required')
+            if (not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts)
+                    or len(set(accounts)) != len(accounts)
+                    or (account is not None and (not account or accounts != [account]))
+                    or not self.client.is_connected() or self.client._session_generation != generation):
+                raise TradingValidationError('Stable broker account identity is required')
             if len(self.owned) >= MAX_OWNED_REQUESTS:
                 raise TradingConnectionError('Account summary observation limit reached; create a new client')
             req_id = self.ib.client.getReqId()
@@ -175,7 +186,10 @@ class AccountSummaryObserver:
                         or self.client._session_generation != generation or errors or state['overflow'] or state['invalid']
                         or not self._hooks_intact()):
                     raise TradingConnectionError('Broker session changed during account summary observation')
-                return list(state['rows']), datetime.now(UTC)
+                rows = list(state['rows'])
+                if any(not isinstance(row.account, str) or row.account not in accounts for row in rows):
+                    raise TradingConnectionError('Broker account summary contains an unknown account')
+                return rows, datetime.now(UTC)
             except asyncio.CancelledError:
                 raise
             except (TradingConnectionError, TradingValidationError):

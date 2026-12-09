@@ -452,7 +452,8 @@ class IBGatewayClient:
 
     async def account_summary(self) -> list[AccountValue]:
         await self.ensure_connected()
-        return await self._ib.accountSummaryAsync()
+        rows, _observed_at = await self.observe_account_summary(account=None)
+        return rows
 
     async def observe_account_multi(self, *, account: str, ledger_only: bool):
         """Return Paper callbacks; no authorization or proof of freshness or completeness."""
@@ -461,7 +462,7 @@ class IBGatewayClient:
             self._account_multi_observer = AccountMultiObserver(self)
         return await self._account_multi_observer.observe(account=account, ledger_only=ledger_only)
 
-    async def observe_account_summary(self, *, account: str) -> tuple[list[AccountValue], datetime]:
+    async def observe_account_summary(self, *, account: str | None) -> tuple[list[AccountValue], datetime]:
         """Observe request-scoped rows; not proof of broker freshness or completeness."""
         if self._account_summary_observer is None:
             from app.services.account_summary_observer import AccountSummaryObserver

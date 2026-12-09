@@ -1,5 +1,7 @@
 """Fail closed on malformed market-data callbacks for the current IB session."""
 
+import math
+
 from app.core.errors import TradingConnectionError, TradingValidationError
 
 
@@ -32,6 +34,8 @@ class RiskMarketDataDecoderGuard:
             def guarded(fields, _original=original, _message_id=message_id):
                 if _message_id == 2:
                     return self._tick_size(fields)
+                if _message_id == 1:
+                    return self._price_size_tick(fields, _original)
                 if _message_id == 17 and not self._historical_frame_is_bounded(fields):
                     self.historical_failed = True
                     return None
@@ -67,11 +71,28 @@ class RiskMarketDataDecoderGuard:
                 return False
             for index in range(5, expected_fields, 8):
                 for value in fields[index + 1:index + 7]:
-                    float(value)
+                    if not math.isfinite(float(value)):
+                        return False
                 int(fields[index + 7])
             return True
         except (TypeError, ValueError, OverflowError):
             return False
+
+    def _price_size_tick(self, fields, original):
+        """Reject non-finite ticks before they can poison the shared Ticker cache."""
+        try:
+            if not isinstance(fields, (list, tuple)) or len(fields) != 7:
+                raise ValueError
+            price = float(fields[4])
+            size = float(fields[5] or 0)
+            if not math.isfinite(price) or not math.isfinite(size):
+                raise ValueError
+            return original(fields)
+        except Exception:
+            # Decoder.interpret normally logs the complete raw frame. Keep only
+            # the invalidation bit so malformed quote data never enters logs.
+            self.failed = True
+            return None
 
     def _tick_size(self, fields):
         """Decode tickSize explicitly because ib_async.wrap swallows parse errors."""
@@ -81,6 +102,8 @@ class RiskMarketDataDecoderGuard:
             req_id = int(fields[2] or 0)
             tick_type = int(fields[3] or 0)
             size = float(fields[4] or 0)
+            if not math.isfinite(size):
+                raise ValueError
             method = getattr(self.decoder.wrapper, "tickSize", None)
             if method is not None:
                 return method(req_id, tick_type, size)

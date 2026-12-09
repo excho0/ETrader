@@ -56,6 +56,35 @@ def test_valid_tick_size_callback_is_preserved():
     guard.restore()
 
 
+@pytest.mark.parametrize("bad_value", ["nan", "inf", "-inf"])
+def test_non_finite_tick_size_fails_closed_without_raw_frame_logging(bad_value, caplog):
+    client, broker, guard = make_guard()
+
+    broker.client.decoder.interpret(["2", "6", "100", "0", bad_value])
+
+    with pytest.raises(TradingConnectionError, match="market-data observation is invalid"):
+        guard.require_healthy(1)
+    assert bad_value not in caplog.text
+    guard.restore()
+
+
+@pytest.mark.parametrize("bad_field", [4, 5])
+@pytest.mark.parametrize("bad_value", ["nan", "inf", "-inf"])
+def test_non_finite_price_size_tick_fails_closed_without_raw_frame_logging(
+    bad_field, bad_value, caplog
+):
+    client, broker, guard = make_guard()
+    fields = ["1", "6", "100", "1", "10.0", "5.0", "0"]
+    fields[bad_field] = bad_value
+
+    broker.client.decoder.interpret(fields)
+
+    with pytest.raises(TradingConnectionError, match="market-data observation is invalid"):
+        guard.require_healthy(1)
+    assert bad_value not in caplog.text
+    guard.restore()
+
+
 def test_malformed_historical_row_rejects_partial_response_without_blocking_quotes(caplog):
     client, broker, guard = make_guard()
     decoder = broker.client.decoder
@@ -70,6 +99,27 @@ def test_malformed_historical_row_rejects_partial_response_without_blocking_quot
         guard.require_historical_healthy(1)
     guard.require_healthy(1)
     assert "PRIVATE_HISTORY_CANARY" not in caplog.text
+    guard.restore()
+
+
+@pytest.mark.parametrize("bad_value", ["nan", "inf", "-inf"])
+def test_non_finite_historical_values_reject_partial_response_without_blocking_quotes(
+    bad_value, caplog
+):
+    client, broker, guard = make_guard()
+    fields = [
+        "17", "100", "start", "end", "1", "20261209", "1", "2", "0.5",
+        "1.5", "100", "1.2", "1",
+    ]
+    fields[6] = bad_value
+
+    broker.client.decoder.interpret(fields)
+    broker.client.decoder.interpret(["52", "100", "start", "end"])
+
+    with pytest.raises(TradingValidationError, match="historical-data observation is invalid"):
+        guard.require_historical_healthy(1)
+    guard.require_healthy(1)
+    assert bad_value not in caplog.text
     guard.restore()
 
 

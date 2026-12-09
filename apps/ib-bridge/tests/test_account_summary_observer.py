@@ -39,6 +39,15 @@ class FakeBroker:
         if self.scenario == 'error':
             self.ib.errorEvent.emit(req_id, 999, 'private error', None)
         self.ib.wrapper.accountSummary(req_id + 999, 'DUOTHER', 'NetLiquidation', 'unrelated', 'USD')
+        if self.scenario == 'multi_account':
+            for account in self.accounts:
+                self.ib.wrapper.accountSummary(req_id, account, 'NetLiquidation', 'private', 'USD')
+            self.ib.wrapper.accountSummaryEnd(req_id)
+            return
+        if self.scenario == 'unknown_owned_account':
+            self.ib.wrapper.accountSummary(req_id, 'DUOTHER', 'NetLiquidation', 'private', 'USD')
+            self.ib.wrapper.accountSummaryEnd(req_id)
+            return
         count = MAX_ROWS + 1 if self.scenario == 'overflow' else 1
         for _ in range(count):
             self.ib.wrapper.accountSummary(req_id, 'DUSECRET', 'NetLiquidation', 'private', 'USD')
@@ -61,6 +70,28 @@ async def test_observation_is_request_scoped_and_late_rows_do_not_pollute_cache(
     assert ('DUOTHER', 'NetLiquidation', 'USD') in fake.ib.wrapper.acctSummary
     fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'late', 'USD')
     assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
+
+
+async def test_account_summary_uses_guarded_request_for_all_managed_accounts():
+    fake = FakeBroker('multi_account')
+    fake.accounts = ['DUSECRET', 'DUSECOND']
+    fake.ib.accountSummaryAsync = lambda: pytest.fail('shared account-summary cache must not be used')
+
+    rows = await fake.bridge.account_summary()
+
+    assert [(row.account, row.value) for row in rows] == [
+        ('DUSECRET', 'private'), ('DUSECOND', 'private'),
+    ]
+    assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
+    assert ('DUSECOND', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
+
+
+async def test_all_account_summary_rejects_unknown_owned_account():
+    fake = FakeBroker('unknown_owned_account')
+    fake.accounts = ['DUSECRET', 'DUSECOND']
+
+    with pytest.raises(TradingConnectionError, match='unknown account'):
+        await fake.bridge.observe_account_summary(account=None)
 
 
 @pytest.mark.parametrize('malformed', ['missing_currency', 'invalid_request_id'])
