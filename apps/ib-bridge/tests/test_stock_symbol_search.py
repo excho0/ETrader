@@ -33,6 +33,21 @@ async def test_stock_search_returns_identity_and_explicit_truncation():
 
 
 @pytest.mark.asyncio
+async def test_stock_search_preserves_other_broker_security_types():
+    service = TradingService(Settings(env='test'))
+
+    async def search(_pattern):
+        contract = Contract(conId=123, symbol='ABC.IND', secType='IND')
+        return [ContractDescription(contract=contract, derivativeSecTypes=[])]
+
+    service._client = SimpleNamespace(search_stock_symbols=search)
+    result = await service.search_stock_symbols(StockSymbolSearchRequest(pattern='ABC'))
+
+    assert result.matches[0].sec_type == 'IND'
+    assert 'other security types' in result.notice
+
+
+@pytest.mark.asyncio
 async def test_stock_search_paces_requests_and_distinguishes_timeout_from_empty():
     client = IBGatewayClient(Settings(env='test', ib_request_timeout_seconds=0.02))
     calls = []
