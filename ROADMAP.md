@@ -25,15 +25,20 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest application source and artifact evidence: [#560](https://github.com/excho0/ETrader/pull/560)
-merged directly to `dev` as `33777d56d3384e42bf305304f1703c729ae7c45b`.
+Latest application source and artifact evidence: [#564](https://github.com/excho0/ETrader/pull/564)
+merged directly to `dev` as `8b60a8a14b6afed131bdc5b9e55f65fc19a3c366`.
 Bridge CI, CodeQL, Analyze Python, triage and tested-image publication passed.
 The immutable image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:577707199db20497cf3ee6ba4b12404e814ff70320d403a97e7f7f93ba68548a`
-was published from the exact tested CI artifact for that source revision.
-#560 rejects malformed market-rule frames before the SDK can log raw decoder
-errors or return incomplete price bands. The production example pins this
-candidate and revision; it has not been deployed to the running bridge.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:50a9547cc009bb7b058f934a22aedc4601558f7ee289c4f2711a412a3cf52a32`
+was published from the exact tested CI artifact for that source revision. #564
+bounds symbol-sample frames before SDK decoding. The production example pins
+this candidate and revision; it has not been deployed to the running bridge.
+
+Earlier [#560](https://github.com/excho0/ETrader/pull/560), merged directly to
+`dev` as `33777d56d3384e42bf305304f1703c729ae7c45b`, rejects malformed
+market-rule frames before the SDK can log raw decoder errors or return
+incomplete price bands. Its immutable image was
+`sha256:577707199db20497cf3ee6ba4b12404e814ff70320d403a97e7f7f93ba68548a`.
 
 Earlier [#556](https://github.com/excho0/ETrader/pull/556), merged as
 `b4771f31d810af2a0411f35842c3b073dc9459b1`, rejects non-finite price/size and
@@ -186,8 +191,9 @@ that it is running in production.
   enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
   drift checks. The latest application revision is
-  `33777d56d3384e42bf305304f1703c729ae7c45b`; the production example pins its
-  tested image digest. PR #560 guards malformed market-rule decoding; #556
+  `8b60a8a14b6afed131bdc5b9e55f65fc19a3c366`; the production example pins its
+  tested image digest. PR #564 bounds symbol-sample decoding; #560 guards
+  malformed market-rule decoding; #556
   closes numeric decoder and guarded-account
   summary gaps; #553 bounds historical frames; #550 guards malformed size
   ticks; #544 bounds contract details, while #547 makes three risk guardrails
