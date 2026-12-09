@@ -432,12 +432,37 @@ class IBGatewayClient:
                 raise TradingValidationError("A connected broker session is required for order snapshot")
             if self._observation_poisoned_generation == generation:
                 raise TradingValidationError("Broker order snapshot is unavailable until reconnect")
+            decoder = broker.client.decoder
+            handlers = decoder.handlers
+            open_order_handler = handlers.get(5)  # openOrder
+            if not callable(open_order_handler):
+                self._observation_poisoned_generation = generation
+                raise TradingValidationError("Broker order snapshot decoder is unavailable")
+            decoder_errors: list[bool] = []
+
+            def guarded_open_order(fields):
+                try:
+                    return open_order_handler(fields)
+                except Exception:
+                    # Decoder.interpret logs and suppresses callback errors by
+                    # default. Do not expose the order frame or accept a partial
+                    # risk snapshot when one open-order row could not be parsed.
+                    decoder_errors.append(True)
+                    return None
+
             try:
                 before = list(broker.openTrades())
                 if self._ib is not broker or self._session_generation != generation or not self.is_connected():
                     raise SessionChanged()
-                snapshot = await asyncio.wait_for(broker.reqAllOpenOrdersAsync(),
-                                                  timeout=self._settings.ib_request_timeout_seconds)
+                handlers[5] = guarded_open_order
+                try:
+                    snapshot = await asyncio.wait_for(broker.reqAllOpenOrdersAsync(),
+                                                      timeout=self._settings.ib_request_timeout_seconds)
+                finally:
+                    if handlers.get(5) is guarded_open_order:
+                        handlers[5] = open_order_handler
+                if decoder_errors or handlers.get(5) is not open_order_handler:
+                    raise ValueError("Broker returned malformed open-order data")
                 if not isinstance(snapshot, (list, tuple)):
                     raise ValueError("Broker returned no snapshot")
                 if self._ib is not broker or self._session_generation != generation or not self.is_connected():
