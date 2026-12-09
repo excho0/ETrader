@@ -630,6 +630,28 @@ eligibility is not inferred. Broker schedules can be stale and are not trading
 authorization. See [IBKR contract schedules](https://interactivebrokers.github.io/tws-api/contract_details.html).
 Consumers must handle nullable session and permission fields.
 
+### SQLite backups
+
+For databases already migrated through `011_guard_recovery`, create an isolated,
+consistent backup with `python scripts/quarantined_backup.py SOURCE NEW_BACKUP`.
+The destination must not exist; the tool uses SQLite's online backup API,
+checks integrity, creates a mode-0600 file and publishes it atomically. It
+deliberately sets the backup's durable execution guard to `unknown`, even if the
+source had no active guard. Existing guard identity and submission intents are
+retained in the backup. The running source is not changed. Protect and encrypt
+backups separately: they contain account and trading records.
+
+Test restores only to a separate location with the bridge stopped or isolated;
+never replace a database used by a running process. A restored copy cannot use
+the automatic pre-effect recovery path: broker orders, fills, external activity,
+pending intents and approval mandates may have changed since the snapshot. There
+is currently no verified automated procedure to release a restored backup for
+execution. Do not delete its guard as a workaround. Backups made by copying files
+outside this tool do not receive this quarantine, and all restored deployments
+must use guard-aware code and the same reliable SQLite/lock filesystem. This
+tool is not a substitute for off-host storage, restore drills or reconciliation.
+
+
 Portfolio risk valuation cross-checks known position and portfolio rows by
 account, contract and quantity. `valuation_complete` only describes those
 observed rows; both collections come from broker caches and matching or empty
