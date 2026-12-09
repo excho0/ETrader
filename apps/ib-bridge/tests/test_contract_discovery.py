@@ -5,7 +5,12 @@ from ib_async import Contract, ContractDetails, IB
 from pydantic import ValidationError
 
 from app.core.config import Settings
-from app.models.trading import ContractComboLeg, ContractDiscoveryRequest, DiscoveredContract
+from app.models.trading import (
+    ContractComboLeg,
+    ContractDiscoveryRequest,
+    DeltaNeutralFields,
+    DiscoveredContract,
+)
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
 
@@ -51,6 +56,76 @@ def test_contract_discovery_request_and_response_cover_ib_async_contract_fields(
     for request_field, response_field in field_mapping.values():
         assert request_field in ContractDiscoveryRequest.model_fields
         assert response_field in DiscoveredContract.model_fields
+
+
+async def test_contract_discovery_round_trips_every_contract_field():
+    leg = ContractComboLeg(
+        con_id=321, ratio=2, action="SELL", exchange="SMART", open_close=1,
+        short_sale_slot=2, designated_location="NYSE", exempt_code=7,
+    )
+    delta_neutral = DeltaNeutralFields(con_id=654, delta=0.25, price=123.45)
+    query = ContractDiscoveryRequest(
+        sec_type="BAG", con_id=987, symbol="XYZ", expiry="202701", strike=123.5,
+        right="C", multiplier="100", exchange="SMART", primary_exchange="NYSE",
+        currency="USD", local_symbol="XYZ270101C00123500", trading_class="XYZ",
+        include_expired=True, sec_id_type="ISIN", sec_id="US0378331005",
+        description="sample contract", issuer_id="issuer-1",
+        combo_legs_description="2*321 SELL", combo_legs=[leg], delta_neutral=delta_neutral,
+    )
+    client = IBGatewayClient(Settings(env="test"))
+    broker = _connected_client(client)
+    requested = []
+
+    async def broker_discovery(contract):
+        requested.append(contract)
+        return [ContractDetails(contract=contract)]
+
+    broker.reqContractDetailsAsync = broker_discovery
+    service = TradingService(Settings(env="test"))
+    service._client = client
+    result = await service.discover_contracts(query)
+
+    assert len(requested) == 1 and len(result.results) == 1
+    sent = requested[0]
+    observed = result.results[0]
+    field_mapping = {
+        "secType": ("sec_type", "BAG"),
+        "conId": ("con_id", 987),
+        "symbol": ("symbol", "XYZ"),
+        "lastTradeDateOrContractMonth": ("expiry", "202701"),
+        "strike": ("strike", 123.5),
+        "right": ("right", "C"),
+        "multiplier": ("multiplier", "100"),
+        "exchange": ("exchange", "SMART"),
+        "primaryExchange": ("primary_exchange", "NYSE"),
+        "currency": ("currency", "USD"),
+        "localSymbol": ("local_symbol", "XYZ270101C00123500"),
+        "tradingClass": ("trading_class", "XYZ"),
+        "includeExpired": ("include_expired", True),
+        "secIdType": ("sec_id_type", "ISIN"),
+        "secId": ("sec_id", "US0378331005"),
+        "description": ("description", "sample contract"),
+        "issuerId": ("issuer_id", "issuer-1"),
+        "comboLegsDescrip": ("combo_legs_description", "2*321 SELL"),
+    }
+    for broker_field, (model_field, expected) in field_mapping.items():
+        assert getattr(sent, broker_field) == expected
+        assert getattr(observed, model_field) == expected
+
+    sent_leg = sent.comboLegs[0]
+    observed_leg = observed.combo_legs[0]
+    expected_leg = (321, 2, "SELL", "SMART", 1, 2, "NYSE", 7)
+    assert (sent_leg.conId, sent_leg.ratio, sent_leg.action, sent_leg.exchange,
+            sent_leg.openClose, sent_leg.shortSaleSlot, sent_leg.designatedLocation,
+            sent_leg.exemptCode) == expected_leg
+    assert (observed_leg.con_id, observed_leg.ratio, observed_leg.action, observed_leg.exchange,
+            observed_leg.open_close, observed_leg.short_sale_slot, observed_leg.designated_location,
+            observed_leg.exempt_code) == expected_leg
+
+    sent_delta = sent.deltaNeutralContract
+    observed_delta = observed.delta_neutral
+    assert (sent_delta.conId, sent_delta.delta, sent_delta.price) == (654, 0.25, 123.45)
+    assert (observed_delta.con_id, observed_delta.delta, observed_delta.price) == (654, 0.25, 123.45)
 
 
 @pytest.mark.parametrize("sec_type", [
