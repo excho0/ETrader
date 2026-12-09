@@ -57,6 +57,16 @@ def test_development_token_format_remains_compatible():
     assert len(build_token_map(settings)) == 2
 
 
+def test_production_rejects_order_without_quote_and_preflight_flags_it():
+    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper',
+                  auth_agent_token=AGENT_SECRET, auth_execute_token=EXEC_SECRET)
+    assert Settings(_env_file=None, **config).risk_allow_orders_without_quote is False
+    with pytest.raises(ValidationError, match='does not permit orders without a usable quote'):
+        Settings(_env_file=None, **(config | {'risk_allow_orders_without_quote': True}))
+    result = assess(container({'RISK_ALLOW_ORDERS_WITHOUT_QUOTE': 'true'}), container())
+    assert 'orders_without_quote_unsafe' in {finding['code'] for finding in result['findings']}
+
+
 def test_direct_preflight_help_without_pythonpath():
     environment = os.environ.copy()
     environment.pop('PYTHONPATH', None)

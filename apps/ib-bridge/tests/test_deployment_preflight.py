@@ -21,6 +21,7 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
         "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false", "MCP_STDIO_AUTH_BYPASS": "false",
         "ALLOW_LIVE_ORDERS": "false", "ALLOW_PAPER_ORDERS": "false", "ENABLE_PAPER_MARGIN_PREVIEW": "false", "IB_READ_ONLY": "true", "ENV": "prod",
         "IB_TARGET_MODE": "paper", "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
+        "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
     }
     env.update(environment or {})
     return {"Config": {"Env": [f"{key}={value}" for key, value in env.items()]},
@@ -54,11 +55,13 @@ def test_image_revision_must_match_approved_source(image_revision, expected_revi
 
 def test_wildcard_ipv4_ipv6_and_auth_bypasses_are_blockers():
     bridge = container({"AUTH_ENABLED": "false", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "true",
-                        "MCP_STDIO_AUTH_BYPASS": "true", "ALLOW_LIVE_ORDERS": "true", "ENABLE_PAPER_MARGIN_PREVIEW": "true"}, host="0.0.0.0")
+                        "MCP_STDIO_AUTH_BYPASS": "true", "ALLOW_LIVE_ORDERS": "true", "ENABLE_PAPER_MARGIN_PREVIEW": "true",
+                        "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "true"}, host="0.0.0.0")
     result = assess(bridge, container(host="::"))
     codes = {item["code"] for item in result["findings"]}
     assert {"bridge_port_exposed", "broker_port_exposed", "auth_unsafe", "mcp_http_bypass_unsafe",
-            "mcp_stdio_bypass_unsafe", "live_orders_unsafe", "paper_margin_preview_unsafe"} <= codes
+            "mcp_stdio_bypass_unsafe", "live_orders_unsafe", "paper_margin_preview_unsafe",
+            "orders_without_quote_unsafe"} <= codes
     assert AGENT_SECRET not in json.dumps(result)
 
 
@@ -68,7 +71,8 @@ def test_missing_explicit_settings_and_missing_broker_are_not_reported_safe():
     result = assess(bridge, None)
     codes = {item["code"] for item in result["findings"]}
     assert {"auth_unknown", "mcp_http_bypass_unknown", "mcp_stdio_bypass_unknown", "live_orders_unknown",
-            "tokens_invalid", "environment_not_prod", "target_not_explicit", "broker_not_inspected", "paper_margin_preview_unknown"} <= codes
+            "tokens_invalid", "environment_not_prod", "target_not_explicit", "broker_not_inspected",
+            "paper_margin_preview_unknown", "orders_without_quote_unknown"} <= codes
     assert result["blocker_count"] > 0
 
 

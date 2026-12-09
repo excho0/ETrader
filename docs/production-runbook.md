@@ -109,6 +109,10 @@ New OCA exits are blocked until pair-aware risk, approval and recovery controls
 are implemented and verified. Manage existing broker orders in TWS or Gateway;
 the block does not cancel or alter them. See [issue #319](https://github.com/excho0/ETrader/issues/319).
 
+Production configuration requires `RISK_ALLOW_ORDERS_WITHOUT_QUOTE=false`. Keep
+this explicit even for limit orders: an order price can estimate notional, but it
+does not establish a current market or valid trading session.
+
 ## Broker startup synchronization limits
 
 The pinned `ib_async` startup path accepts only bounded initial observations.
@@ -158,7 +162,7 @@ separately; editing this runbook or the `dev` branch does not change it.
    Paper API client, configure the Paper endpoint, select an unused nonzero
    `IB_CLIENT_ID`, set `IB_TARGET_MODE=paper`, `IB_READ_ONLY=true`,
    `ALLOW_PAPER_ORDERS=false`, `ALLOW_LIVE_ORDERS=false` and
-   `ENABLE_PAPER_MARGIN_PREVIEW=false`, then run
+   `ENABLE_PAPER_MARGIN_PREVIEW=false`, `RISK_ALLOW_ORDERS_WITHOUT_QUOTE=false`, then run
    `uv run python -m scripts.paper_fx_ledger_probe` from `apps/ib-bridge`.
    It issues a separate `$LEDGER:ALL` request and reports
    only callback counts; aggregate rows, missing tags and a successful request
@@ -179,7 +183,8 @@ The following is for observing the account, not enabling real orders:
    the broker UI; never share passwords or authentication codes with an agent.
 2. In the bridge runtime environment set `IB_TARGET_MODE=live`,
    `IB_READ_ONLY=true`, `ALLOW_LIVE_ORDERS=false`, `ALLOW_PAPER_ORDERS=false`,
-   and `ENABLE_PAPER_MARGIN_PREVIEW=false`. Use an explicit live target, not
+   `ENABLE_PAPER_MARGIN_PREVIEW=false` and
+   `RISK_ALLOW_ORDERS_WITHOUT_QUOTE=false`. Use an explicit live target, not
    `auto`. Configure
    the correct host and live port for the chosen backend. With Compose-managed
    TWS, the bridge connects to `ib-tws:7498`; the host loopback port `7496` maps
