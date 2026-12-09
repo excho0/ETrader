@@ -1,10 +1,72 @@
 """Detect startup-request failures swallowed by the pinned ib_async client."""
 import asyncio
 from contextlib import contextmanager
+from dataclasses import fields, is_dataclass
+from datetime import date, datetime, time
+from decimal import Decimal
+from enum import Enum
 
 _REQUESTS = ('reqPositionsAsync', 'reqOpenOrdersAsync', 'reqCompletedOrdersAsync',
              'reqAccountUpdatesAsync', 'reqAccountUpdatesMultiAsync', 'reqExecutionsAsync')
 _MISSING = object()
+_STARTUP_CALLBACK_LIMITS = {
+    'position': 2_000,
+    'updatePortfolio': 2_000,
+    'openOrder': 2_000,
+    'completedOrder': 2_000,
+    'updateAccountValue': 2_000,
+    'accountUpdateMulti': 2_000,
+}
+_MAX_STARTUP_CALLBACKS = 5_000
+_MAX_STARTUP_RECORD_CHARS = 8_192
+_MAX_STARTUP_RECORD_ITEMS = 100
+
+
+def _record_is_bounded(values):
+    """Bound retained callback metadata without rendering broker objects."""
+    stack = [(value, 0) for value in values]
+    chars = 0
+    items = 0
+    while stack:
+        value, depth = stack.pop()
+        items += 1
+        if items > 512 or depth > 4:
+            return False
+        if value is None or type(value) in (bool, int, float) or isinstance(value, (Decimal, date, datetime, time)):
+            continue
+        if isinstance(value, Enum):
+            stack.append((value.value, depth + 1))
+            continue
+        if isinstance(value, bytes):
+            chars += len(value)
+            if chars > _MAX_STARTUP_RECORD_CHARS:
+                return False
+            continue
+        if isinstance(value, str):
+            chars += len(value)
+            if chars > _MAX_STARTUP_RECORD_CHARS:
+                return False
+            continue
+        if is_dataclass(value) and not isinstance(value, type):
+            stack.extend((getattr(value, field.name), depth + 1) for field in fields(value))
+            continue
+        if (type(value).__module__ == 'ib_async.order'
+                and type(value).__name__.endswith('Condition')
+                and hasattr(value, '__dict__')):
+            stack.extend((item, depth + 1) for item in vars(value).values())
+            continue
+        if isinstance(value, dict):
+            if len(value) > _MAX_STARTUP_RECORD_ITEMS:
+                return False
+            stack.extend((item, depth + 1) for pair in value.items() for item in pair)
+            continue
+        if isinstance(value, (list, tuple, set, frozenset)):
+            if len(value) > _MAX_STARTUP_RECORD_ITEMS:
+                return False
+            stack.extend((item, depth + 1) for item in value)
+            continue
+        return False
+    return True
 
 
 @contextmanager
@@ -12,6 +74,8 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
     """Guard one connection attempt and restore only hooks owned by it."""
     state = {'failed': False, 'emitted': False}
     installed = []
+    callback_counts = {}
+    total_callbacks = 0
     event = broker.connectedEvent
     original_emit = event.emit
     old_emit = event.__dict__.get('emit', _MISSING)
@@ -32,6 +96,35 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
                 state['failed'] = True
 
     try:
+        wrapper = broker.wrapper
+        for name, limit in _STARTUP_CALLBACK_LIMITS.items():
+            original = getattr(wrapper, name)
+            old = wrapper.__dict__.get(name, _MISSING)
+
+            def bounded_callback(*args, _name=name, _limit=limit, _original=original, **kwargs):
+                nonlocal total_callbacks
+                if state['failed']:
+                    return None
+                count = callback_counts.get(_name, 0)
+                try:
+                    bounded = _record_is_bounded((*args, *kwargs.values()))
+                except Exception:
+                    state['failed'] = True
+                    return None
+                if count >= _limit or total_callbacks >= _MAX_STARTUP_CALLBACKS or not bounded:
+                    state['failed'] = True
+                    return None
+                callback_counts[_name] = count + 1
+                total_callbacks += 1
+                try:
+                    return _original(*args, **kwargs)
+                except BaseException:
+                    state['failed'] = True
+                    raise
+
+            setattr(wrapper, name, bounded_callback)
+            installed.append((wrapper, name, old, bounded_callback))
+
         for name in _REQUESTS:
             original = getattr(broker, name)
             old = broker.__dict__.get(name, _MISSING)
@@ -44,12 +137,13 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
                 task.add_done_callback(watch)
                 return task
             setattr(broker, name, guarded)
-            installed.append((name, old, guarded))
+            installed.append((broker, name, old, guarded))
         event.emit = checked_emit
         yield state
         if (state['failed'] or not state['emitted'] or not is_current()
                 or broker.connectedEvent is not event or event.emit is not checked_emit
-                or any(getattr(broker, name) is not hook for name, _, hook in installed)):
+                or any(getattr(owner, name) is not hook
+                       for owner, name, _, hook in installed)):
             raise ConnectionError('Broker startup synchronization failed')
     finally:
         if event.emit is checked_emit:
@@ -57,9 +151,9 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
                 del event.emit
             else:
                 event.emit = old_emit
-        for name, old, hook in installed:
-            if getattr(broker, name, None) is hook:
+        for owner, name, old, hook in installed:
+            if getattr(owner, name, None) is hook:
                 if old is _MISSING:
-                    delattr(broker, name)
+                    delattr(owner, name)
                 else:
-                    setattr(broker, name, old)
+                    setattr(owner, name, old)

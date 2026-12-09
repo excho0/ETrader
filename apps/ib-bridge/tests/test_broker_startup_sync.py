@@ -205,6 +205,7 @@ async def test_connect_waits_until_concurrent_disconnect_finishes():
 async def test_guard_restores_hooks_after_cancellation():
     broker = IB()
     original_position = broker.reqPositionsAsync
+    original_position_callback = broker.wrapper.position
     original_emit = broker.connectedEvent.emit
     async def attempt():
         with guard_startup_sync(broker):
@@ -214,7 +215,9 @@ async def test_guard_restores_hooks_after_cancellation():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert broker.reqPositionsAsync == original_position and broker.connectedEvent.emit == original_emit
+    assert broker.reqPositionsAsync == original_position
+    assert broker.wrapper.position == original_position_callback
+    assert broker.connectedEvent.emit == original_emit
 
 
 async def test_already_failed_startup_future_is_detected_before_connected_event():
