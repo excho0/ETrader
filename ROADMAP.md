@@ -25,19 +25,23 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest application source and artifact evidence: [#574](https://github.com/excho0/ETrader/pull/574)
-merged directly to `dev` as `e52dc9417e953ec182a7e34a7da8199022199da1`.
+Latest application source and artifact evidence: [#576](https://github.com/excho0/ETrader/pull/576)
+merged directly to `dev` as `fd916d1e4fa8dcdcbe0e7b839a4ac8d071836c1d`.
 Bridge CI, CodeQL, Analyze Python, triage and tested-image publication passed.
 The immutable image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:1e48a6dc82caf72a5e2f85cbc8f9799422593b35b898aaa5d73a005badeb83b0`
+`ghcr.io/excho0/etrader/ib-bridge@sha256:095810c08128bdcc854f7378a3631f8d8027e7d188f6f7d5a63574464a148a9a`
 was published from the exact tested CI artifact. A pull verified its OCI
 revision label matches the source SHA and its runtime user is `10001:10001`.
-#574 hardens application file log privacy. The production example pins this
-candidate and revision; it has not been deployed to the running bridge.
+#576 adds a candidate-identity and bind-mount access check to deployment
+preflight; #574 hardens application file log privacy. The production example
+pins this candidate and revision; it has not been deployed to the running
+bridge.
 
-Earlier [#569](https://github.com/excho0/ETrader/pull/569), merged as
+Earlier [#574](https://github.com/excho0/ETrader/pull/574), merged as
+`e52dc9417e953ec182a7e34a7da8199022199da1`, hardens application file log
+privacy. Earlier [#569](https://github.com/excho0/ETrader/pull/569), merged as
 `6c2080541d592f9f0e9a57ee813d7bc23b1fc666`, rejects partial historical-news
-responses after malformed decoder callbacks. Its image is superseded by #574.
+responses after malformed decoder callbacks. Those images are superseded by #576.
 
 Earlier [#564](https://github.com/excho0/ETrader/pull/564), merged directly to
 `dev` as `8b60a8a14b6afed131bdc5b9e55f65fc19a3c366`, bounds symbol-sample
@@ -89,7 +93,7 @@ execution and product-specific derivative risk remain unsupported.
 Latest read-only runtime verification on 2026-12-09 reran the current `dev`
 preflight against the actual `etrader-ib-bridge` and `etrader-ib-tws`
 containers, expecting the latest approved candidate source revision
-`e52dc9417e953ec182a7e34a7da8199022199da1`; it reported 20 blockers. Four
+`fd916d1e4fa8dcdcbe0e7b839a4ac8d071836c1d`; it reported 21 blockers. Four
 bridge/broker ports are published beyond loopback, both containers use the
 unbounded host journald log driver instead of the bounded local policy, and the
 running bridge image has no valid source revision label, authentication is
@@ -98,6 +102,9 @@ margin-preview settings are not explicit, broker read-only is disabled, Paper
 submissions and orders without a usable quote are permitted,
 delayed-market-order blocking is disabled, wide-spread policy and live approval
 are unspecified, bearer credentials fail policy, and `ENV` is not `prod`.
+The candidate image also runs as UID/GID `10001:10001`, which cannot access the
+configured data mount and its existing entries. No ownership or permission
+changes were made.
 
 Read-only MCP calls report a connected Paper session, Paper submissions
 currently enabled, one broker position and zero open orders. Broker/local
@@ -105,7 +112,7 @@ reconciliation is healthy at the observed snapshot. The connected MCP catalog
 still advertises only `stock` and `forex`, not the generic contract tools in
 `dev`. The checked-in Compose ports are loopback-bound and parse successfully,
 but the running containers have not been recreated with that configuration.
-The verified candidate image from #574 is pinned in
+The verified candidate image from #576 is pinned in
 `.env.production.example`; it remains undeployed. No service,
 credential or broker state was changed. These checks do not establish firewall
 reachability, account identity, broker-side read-only enforcement, complete
@@ -206,8 +213,9 @@ that it is running in production.
   enrichment/assignment,
   Dependabot, security defaults, stacked-PR target guidance, and image-revision
   drift checks. The latest application revision is
-  `e52dc9417e953ec182a7e34a7da8199022199da1`; the production example pins its
+  `fd916d1e4fa8dcdcbe0e7b839a4ac8d071836c1d`; the production example pins its
   tested image digest. PR #569 rejects malformed historical-news responses;
+  #576 adds a candidate bind-mount access probe; #574 hardens private file logs;
   #564 bounds symbol-sample decoding; #560 guards
   malformed market-rule decoding; #556
   closes numeric decoder and guarded-account
