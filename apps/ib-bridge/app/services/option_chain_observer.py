@@ -20,12 +20,42 @@ class OptionChainObserver:
         self.owned = {}
         self.original_row = self.ib.wrapper.securityDefinitionOptionParameter
         self.original_end = self.ib.wrapper.securityDefinitionOptionParameterEnd
+        self.decoder = self.ib.client.decoder
+        self.original_decoder = self.decoder.handlers.get(75)
+        if not callable(self.original_decoder):
+            raise TradingConnectionError('Option chain decoder is unavailable')
+        self.decoder.handlers[75] = self._decode_row
         self.ib.wrapper.securityDefinitionOptionParameter = self._row
         self.ib.wrapper.securityDefinitionOptionParameterEnd = self._end
 
     def _hooks_intact(self):
-        return (self.client.ib is self.ib and self.ib.wrapper.securityDefinitionOptionParameter == self._row
+        return (self.client.ib is self.ib and self.ib.client.decoder is self.decoder
+                and self.decoder.handlers.get(75) == self._decode_row
+                and self.ib.wrapper.securityDefinitionOptionParameter == self._row
                 and self.ib.wrapper.securityDefinitionOptionParameterEnd == self._end)
+
+    def _decode_row(self, fields):
+        """Reject parser failures before an option-chain end can bless partial rows."""
+        try:
+            req_id = int(fields[1])
+        except (IndexError, TypeError, ValueError, OverflowError):
+            for state in self.owned.values():
+                if state is not None and not state['ended']:
+                    state['invalid'] = True
+            return None
+
+        state = self.owned.get(req_id)
+        if req_id in self.owned and (state is None or state['ended']):
+            return None
+        try:
+            return self.original_decoder(fields)
+        except Exception:
+            # Decoder.interpret normally logs the complete wire frame and
+            # suppresses this error. Keep malformed contract data out of logs
+            # and ensure an owned request cannot return a partial chain.
+            if state is not None:
+                state['invalid'] = True
+            return None
 
     def _row(self, req_id, exchange, underlying_id, trading_class, multiplier, expirations, strikes):
         if req_id not in self.owned:
