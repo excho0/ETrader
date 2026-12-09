@@ -5,7 +5,7 @@ import math
 import threading
 from datetime import UTC, datetime
 from typing import Literal, TypedDict
-from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, StartupFetch, StartupFetchALL, Ticker, Trade
+from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, ExecutionFilter, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, StartupFetch, StartupFetchALL, Ticker, Trade, util
 
 from app.core.config import Settings
 from app.core.error_privacy import connection_failure_category
@@ -147,6 +147,8 @@ class IBGatewayClient:
         self._execution_snapshot_lock = asyncio.Lock()
         self._execution_snapshot_poisoned_generation: int | None = None
         self._execution_snapshot_last_request: float | None = None
+        self._historical_news_lock = asyncio.Lock()
+        self._historical_news_poisoned_generation: int | None = None
         self._pnl_lock = asyncio.Lock()
         self._generic_pnl_poisoned_generation: int | None = None
         self._depth_venues_broker = None
@@ -866,16 +868,71 @@ class IBGatewayClient:
         end_date_time: str,
         total_results: int,
     ) -> list[object]:
-        await self.ensure_connected()
-        payload = await self._ib.reqHistoricalNewsAsync(
-            con_id,
-            "+".join(code for code in provider_codes if code),
-            start_date_time,
-            end_date_time,
-            total_results,
-            [],
-        )
-        return list(payload or [])
+        timeout = self._settings.ib_request_timeout_seconds
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not math.isfinite(timeout) or not 0 < timeout <= 300):
+            raise TradingValidationError("Historical-news request requires a finite timeout")
+        async with self._historical_news_lock:
+            await self.ensure_connected()
+            generation = self._session_generation
+            broker = self._ib
+            guard = self._risk_market_data_decoder_guard
+            if guard is None or self._historical_news_poisoned_generation == generation:
+                raise TradingConnectionError("Historical-news observation requires a healthy broker session")
+            if type(total_results) is not int or not 1 <= total_results <= guard._MAX_HISTORICAL_NEWS_ROWS:
+                raise TradingValidationError("Historical-news result limit is invalid")
+
+            req_id = broker.client.getReqId()
+            guard.begin_news_request(req_id, total_results)
+            try:
+                future = broker.wrapper.startReq(req_id)
+            except Exception:
+                guard.finish_news_request(req_id)
+                raise TradingConnectionError("Historical-news request could not be initialized") from None
+            errors: list[int] = []
+
+            def on_error(event_req_id, code, _message, _contract):
+                if event_req_id == req_id:
+                    errors.append(code)
+
+            broker.errorEvent.connect(on_error)
+            try:
+                broker.client.reqHistoricalNews(
+                    req_id,
+                    con_id,
+                    "+".join(code for code in provider_codes if code),
+                    util.formatIBDatetime(start_date_time),
+                    util.formatIBDatetime(end_date_time),
+                    total_results,
+                    [],
+                )
+                payload = await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
+                guard.require_news_healthy(generation, req_id)
+                if errors:
+                    raise TradingConnectionError("Broker rejected the historical-news request")
+                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                    raise TradingConnectionError("Broker session changed during historical-news request")
+                result = list(payload or [])
+                guard.finish_news_request(req_id)
+                return result
+            except asyncio.CancelledError:
+                self._historical_news_poisoned_generation = generation
+                guard.finish_news_request(req_id, abandoned=True)
+                raise
+            except asyncio.TimeoutError:
+                self._historical_news_poisoned_generation = generation
+                guard.finish_news_request(req_id, abandoned=True)
+                raise TradingConnectionError("Broker historical-news request timed out; reconnect before retrying") from None
+            except TradingConnectionError:
+                self._historical_news_poisoned_generation = generation
+                guard.finish_news_request(req_id, abandoned=not future.done())
+                raise
+            except Exception:
+                self._historical_news_poisoned_generation = generation
+                guard.finish_news_request(req_id, abandoned=not future.done())
+                raise TradingConnectionError("Broker historical-news request failed; reconnect before retrying") from None
+            finally:
+                broker.errorEvent.disconnect(on_error)
 
     async def news_article(self, *, provider_code: str, article_id: str) -> object:
         await self.ensure_connected()
