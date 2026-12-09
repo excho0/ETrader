@@ -31,6 +31,8 @@ source revision; it is not deployment approval. Its bearer values remain
 deliberately invalid and must never be deployed. The bridge env file should
 contain only non-token runtime settings; the Compose interpolation file supplies
 the two required bearer tokens.
+The application rejects `ENV=prod` startup unless `IB_READ_ONLY=true` and
+Paper/LIVE order submissions and Paper margin what-if are disabled.
 The overlay uses Compose's `!override` and `!reset` tags, which require Docker
 Compose v2.24.4 or newer ([Compose merge reference](https://docs.docker.com/reference/compose-file/merge/)).
 
