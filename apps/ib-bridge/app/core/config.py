@@ -15,6 +15,10 @@ _SAFE_POLICY_ERRORS = frozenset({
     "Production requires separate agent and execute tokens of at least 24 characters",
     "Production requires an explicit paper or live broker target",
     "Production does not permit orders without a usable quote",
+    "Production requires broker API read-only mode",
+    "Production disables Paper order submissions",
+    "Production disables LIVE order submissions",
+    "Production disables Paper margin preview",
     "Production tokens must be bearer-compatible and not trivially repetitive",
 })
 _SAFE_NO_CONTEXT_TYPES = frozenset({
@@ -212,6 +216,14 @@ class Settings(BaseSettings):
             raise ValueError("Production requires an explicit paper or live broker target")
         if self.risk_allow_orders_without_quote:
             raise ValueError("Production does not permit orders without a usable quote")
+        if not self.ib_read_only:
+            raise ValueError("Production requires broker API read-only mode")
+        if self.allow_paper_orders:
+            raise ValueError("Production disables Paper order submissions")
+        if self.allow_live_orders:
+            raise ValueError("Production disables LIVE order submissions")
+        if self.enable_paper_margin_preview:
+            raise ValueError("Production disables Paper margin preview")
         return self
 
     @field_validator(

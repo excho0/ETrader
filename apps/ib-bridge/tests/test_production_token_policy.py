@@ -67,6 +67,19 @@ def test_production_rejects_order_without_quote_and_preflight_flags_it():
     assert 'orders_without_quote_unsafe' in {finding['code'] for finding in result['findings']}
 
 
+@pytest.mark.parametrize(('field', 'bad', 'message'), [
+    ('ib_read_only', False, 'requires broker API read-only mode'),
+    ('allow_paper_orders', True, 'disables Paper order submissions'),
+    ('allow_live_orders', True, 'disables LIVE order submissions'),
+    ('enable_paper_margin_preview', True, 'disables Paper margin preview'),
+])
+def test_production_requires_read_only_broker_and_disables_order_paths(field, bad, message):
+    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper',
+                  auth_agent_token=AGENT_SECRET, auth_execute_token=EXEC_SECRET)
+    with pytest.raises(ValidationError, match=message):
+        Settings(_env_file=None, **(config | {field: bad}))
+
+
 def test_direct_preflight_help_without_pythonpath():
     environment = os.environ.copy()
     environment.pop('PYTHONPATH', None)
