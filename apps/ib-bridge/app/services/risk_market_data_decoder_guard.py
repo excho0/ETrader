@@ -2,6 +2,8 @@
 
 import math
 
+from ib_async.util import parseIBDatetime
+
 from app.core.errors import TradingConnectionError, TradingValidationError
 
 
@@ -14,9 +16,11 @@ class RiskMarketDataDecoderGuard:
     before trusting another observation after such a failure.
     """
 
-    _MESSAGE_IDS = (1, 2, 17, 21, 99)  # priceSizeTick, tickSize, historicalData, option computation, tickByTick
+    _MESSAGE_IDS = (1, 2, 17, 21, 86, 87, 99)  # includes historicalNews and its end marker
     _MAX_HISTORICAL_BARS_PER_FRAME = 5_000
     _MAX_HISTORICAL_FRAME_CHARS = 4_194_304
+    _MAX_HISTORICAL_NEWS_FRAME_CHARS = 1_048_576
+    _MAX_HISTORICAL_NEWS_ROWS = 3_000
 
     def __init__(self, client, broker, generation: int):
         self.client = client
@@ -29,6 +33,8 @@ class RiskMarketDataDecoderGuard:
             raise TradingConnectionError("Broker market-data decoder is unavailable")
         self.failed = False
         self.historical_failed = False
+        self.news_failed = False
+        self.news_requests = {}
         self.guards = {}
         for message_id, original in self.originals.items():
             def guarded(fields, _original=original, _message_id=message_id):
@@ -39,6 +45,8 @@ class RiskMarketDataDecoderGuard:
                 if _message_id == 17 and not self._historical_frame_is_bounded(fields):
                     self.historical_failed = True
                     return None
+                if _message_id in (86, 87):
+                    return self._historical_news(fields, _message_id)
                 try:
                     return _original(fields)
                 except Exception:
@@ -53,6 +61,77 @@ class RiskMarketDataDecoderGuard:
             self.guards[message_id] = guarded
         for message_id, guarded in self.guards.items():
             self.handlers[message_id] = guarded
+
+    def begin_news_request(self, req_id: int, max_rows: int) -> None:
+        if (self.news_failed or req_id <= 0 or max_rows < 1
+                or max_rows > self._MAX_HISTORICAL_NEWS_ROWS or self.news_requests):
+            raise TradingConnectionError("Broker historical-news observation is unavailable")
+        self.news_requests[req_id] = {"max_rows": max_rows, "rows": 0, "failed": False, "drained": False,
+                                      "abandoned": False}
+
+    def finish_news_request(self, req_id: int, *, abandoned: bool = False) -> None:
+        state = self.news_requests.get(req_id)
+        if state is None:
+            return
+        state["abandoned"] = abandoned
+        if not abandoned or state["drained"]:
+            self.news_requests.pop(req_id, None)
+
+    def _historical_news(self, fields, message_id: int):
+        """Decode messages 86/87 without letting ib_async log malformed frames."""
+        request_id = None
+        try:
+            expected_fields = 6 if message_id == 86 else 3
+            if (not isinstance(fields, (list, tuple)) or len(fields) != expected_fields
+                    or any(type(value) is not str for value in fields)
+                    or sum(map(len, fields)) > self._MAX_HISTORICAL_NEWS_FRAME_CHARS
+                    or int(fields[0]) != message_id):
+                raise ValueError
+            request_id = int(fields[1])
+            if not 0 < request_id < 2_147_483_647:
+                raise ValueError
+            wrapper = self.decoder.wrapper
+            if message_id == 86:
+                parseIBDatetime(fields[2])
+                state = self.news_requests.get(request_id)
+                if state is not None:
+                    if state["failed"]:
+                        return None
+                    state["rows"] += 1
+                    if state["rows"] > state["max_rows"]:
+                        state["failed"] = True
+                        return None
+                wrapper.historicalNews(request_id, fields[2], fields[3], fields[4], fields[5])
+            else:
+                has_more = int(fields[2])
+                if has_more not in (0, 1):
+                    raise ValueError
+                wrapper.historicalNewsEnd(request_id, bool(has_more))
+                state = self.news_requests.get(request_id)
+                if state is not None:
+                    state["drained"] = True
+                    if state["abandoned"]:
+                        self.news_requests.pop(request_id, None)
+        except Exception:
+            state = self.news_requests.get(request_id)
+            if state is not None:
+                state["failed"] = True
+            elif self.news_requests:
+                # An unidentifiable malformed frame may belong to the one
+                # active request; fail that observation closed.
+                next(iter(self.news_requests.values()))["failed"] = True
+            else:
+                self.news_failed = True
+            return None
+
+    def require_news_healthy(self, generation: int, req_id: int) -> None:
+        if not self.intact():
+            self.news_failed = True
+        state = self.news_requests.get(req_id)
+        if generation != self.generation or self.news_failed or state is None or state["failed"]:
+            raise TradingConnectionError(
+                "Broker historical-news observation is invalid after a callback or session change; reconnect required"
+            )
 
     @classmethod
     def _historical_frame_is_bounded(cls, fields) -> bool:
