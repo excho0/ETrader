@@ -1,6 +1,6 @@
 """Fail closed on malformed market-data callbacks for the current IB session."""
 
-from app.core.errors import TradingConnectionError
+from app.core.errors import TradingConnectionError, TradingValidationError
 
 
 class RiskMarketDataDecoderGuard:
@@ -12,7 +12,7 @@ class RiskMarketDataDecoderGuard:
     before trusting another observation after such a failure.
     """
 
-    _MESSAGE_IDS = (1, 2, 21, 99)  # priceSizeTick, tickSize, tickOptionComputation, tickByTick
+    _MESSAGE_IDS = (1, 2, 17, 21, 99)  # priceSizeTick, tickSize, historicalData, option computation, tickByTick
 
     def __init__(self, client, broker, generation: int):
         self.client = client
@@ -24,6 +24,7 @@ class RiskMarketDataDecoderGuard:
         if any(not callable(handler) for handler in self.originals.values()):
             raise TradingConnectionError("Broker market-data decoder is unavailable")
         self.failed = False
+        self.historical_failed = False
         self.guards = {}
         for message_id, original in self.originals.items():
             def guarded(fields, _original=original, _message_id=message_id):
@@ -34,7 +35,10 @@ class RiskMarketDataDecoderGuard:
                 except Exception:
                     # Decoder.interpret otherwise logs raw quote fields and
                     # suppresses the exception, which can leave a partial tick.
-                    self.failed = True
+                    if _message_id == 17:
+                        self.historical_failed = True
+                    else:
+                        self.failed = True
                     return None
 
             self.guards[message_id] = guarded
@@ -70,6 +74,15 @@ class RiskMarketDataDecoderGuard:
         if generation != self.generation or self.failed:
             raise TradingConnectionError(
                 "Broker market-data observation is invalid after a callback or session change; reconnect required"
+            )
+
+    def require_historical_healthy(self, generation: int) -> None:
+        """Reject partial historical responses after a decoder failure."""
+        if not self.intact():
+            self.historical_failed = True
+        if generation != self.generation or self.historical_failed:
+            raise TradingValidationError(
+                "Broker historical-data observation is invalid after a callback or session change; reconnect required"
             )
 
     def restore(self) -> None:
