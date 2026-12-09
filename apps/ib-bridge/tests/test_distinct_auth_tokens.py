@@ -73,8 +73,37 @@ async def test_distinct_tokens_keep_read_and_execute_scopes_separate():
         EXECUTE_SCOPE,
     }
     verifier = StaticTokenVerifier(settings)
-    assert EXECUTE_SCOPE not in (await verifier.verify_token(AGENT)).scopes
-    assert EXECUTE_SCOPE in (await verifier.verify_token(EXECUTE)).scopes
+    agent_token = await verifier.verify_token(AGENT)
+    execute_token = await verifier.verify_token(EXECUTE)
+    assert EXECUTE_SCOPE not in agent_token.scopes
+    assert EXECUTE_SCOPE in execute_token.scopes
+    assert agent_token.resource == execute_token.resource == settings.mcp_http_resource_server_url
+
+
+async def test_mcp_auth_requires_token_resource_to_match_configured_server():
+    from mcp.server.auth.middleware.bearer_auth import BearerAuthBackend
+    from mcp.server.auth.provider import AccessToken
+    from pydantic import AnyHttpUrl
+
+    settings = Settings(
+        _env_file=None,
+        env="test",
+        auth_enabled=True,
+        auth_agent_token=AGENT,
+        auth_execute_token=EXECUTE,
+        mcp_http_resource_server_url="https://etrader.example/mcp",
+    )
+    verifier = StaticTokenVerifier(settings)
+    backend = BearerAuthBackend(verifier, resource_server_url=AnyHttpUrl(settings.mcp_http_resource_server_url))
+    valid = await verifier.verify_token(AGENT)
+    wrong_resource = AccessToken(
+        token=AGENT,
+        client_id="etrader-static-client",
+        scopes=[READ_SCOPE],
+        resource="https://other.example/mcp",
+    )
+    assert backend._issued_for_this_resource(valid.resource)
+    assert not backend._issued_for_this_resource(wrong_resource.resource)
 
 
 def test_http_access_remains_scoped_and_mutated_collision_fails_closed():
