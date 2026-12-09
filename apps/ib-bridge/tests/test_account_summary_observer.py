@@ -97,6 +97,19 @@ async def test_decoder_preserves_foreign_rows_and_discards_late_owned_rows():
     assert ('DUSECRET', 'BuyingPower', 'USD') not in fake.ib.wrapper.acctSummary
 
 
+async def test_malformed_foreign_summary_row_is_dropped_without_logging_account_value(caplog):
+    from app.services.account_summary_observer import AccountSummaryObserver
+
+    fake = FakeBroker()
+    AccountSummaryObserver(fake.bridge)
+    fake.ib.client.decoder.interpret(
+        ['63', '1', '999', 'DUOTHER', 'NetLiquidation', 'PRIVATE_FOREIGN_ACCOUNT_VALUE']
+    )
+
+    assert 'PRIVATE_FOREIGN_ACCOUNT_VALUE' not in caplog.text
+    assert fake.ib.wrapper.acctSummary == {}
+
+
 async def test_decoder_handler_replacement_is_detected():
     fake = FakeBroker()
     from app.services.account_summary_observer import AccountSummaryObserver

@@ -59,7 +59,7 @@ class AccountMultiObserver:
 
     def _decode_row(self, fields):
         # ib_async can swallow a malformed row and still process its end
-        # marker. Preserve foreign callbacks but invalidate an owned or
+        # marker. Preserve valid foreign callbacks but invalidate an owned or
         # uncorrelatable malformed message instead of accepting partial data.
         try:
             req_id = int(fields[2])
@@ -68,12 +68,16 @@ class AccountMultiObserver:
                 if state is not None and not state['ended']:
                     state['invalid'] = True
             return
+        if len(fields) < 8 or any(not isinstance(value, str) for value in fields[2:8]):
+            state = self.owned.get(req_id)
+            if state is not None and not state['ended']:
+                state['invalid'] = True
+            # Decoder.wrap logs callback arguments after swallowing malformed
+            # rows. Never pass raw account values from malformed foreign rows.
+            return
         if req_id in self.owned:
             state = self.owned[req_id]
             if state is None or state['ended']:
-                return
-            if len(fields) < 8 or any(not isinstance(value, str) for value in fields[2:8]):
-                state['invalid'] = True
                 return
         self.original_decoder(fields)
 

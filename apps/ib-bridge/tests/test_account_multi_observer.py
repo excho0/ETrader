@@ -118,6 +118,17 @@ async def test_foreign_decoded_rows_are_preserved_and_late_owned_rows_dropped():
     assert ('DU123', 'CashBalance', 'USD', '') not in client.ib.wrapper.accountValues
 
 
+async def test_malformed_foreign_multi_row_is_dropped_without_logging_account_value(caplog):
+    observer_client = Client()
+    AccountMultiObserver(observer_client)
+    observer_client.ib.client.decoder.interpret(
+        ['73', '1', '999', 'DUOTHER', '', 'CashBalance', 'PRIVATE_FOREIGN_ACCOUNT_VALUE']
+    )
+
+    assert 'PRIVATE_FOREIGN_ACCOUNT_VALUE' not in caplog.text
+    assert observer_client.ib.wrapper.accountValues == {}
+
+
 async def test_replaced_decoder_handler_is_rejected():
     client = Client()
     observer = AccountMultiObserver(client)
