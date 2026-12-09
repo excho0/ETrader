@@ -45,6 +45,12 @@ restarted. These checks do not establish firewall reachability, account
 identity, broker-side read-only enforcement, complete reconciliation or LIVE
 readiness.
 
+The later [#492](https://github.com/excho0/ETrader/pull/492) adds a field-level
+regression guard for `ib_async.Contract`, `ComboLeg`, `DeltaNeutralContract` and
+`ContractDetails`; Bridge CI passed on its `dev` push. It detects API-surface
+drift that requires review but does not add contract operations or change the
+published image. The running MCP catalog and deployment remain unchanged.
+
 Automatic deletion of merged source branches is **disabled**: an observed GitHub
 retargeting behavior and the race between a dependency check and deletion can
 break stacked pull requests. Safe cleanup remains tracked in
@@ -123,7 +129,8 @@ that it is running in production.
   and [#314](https://github.com/excho0/ETrader/issues/314), with durable risk
   and reconciliation work under [#8](https://github.com/excho0/ETrader/issues/8).
 - **Contract support is capability-specific:** `dev` inventories 18 `ib_async`
-  contract types and has guarded generic discovery/observation fallbacks, but
+  contract types, guards their contract-field inventory in [#492](https://github.com/excho0/ETrader/pull/492),
+  and has guarded generic discovery/observation fallbacks, but
   broker entitlements and product-specific order/risk behavior still need
   validation. The currently connected MCP catalog exposes only the stock/forex
   instrument wrappers; the `dev` discovery, generic observation and capability
