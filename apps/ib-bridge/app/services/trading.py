@@ -1357,6 +1357,7 @@ class TradingService:
             max_daily_new_exposure=profile.max_daily_new_exposure,
             max_open_orders_per_symbol=profile.max_open_orders_per_symbol,
             block_delayed_market_orders=profile.block_delayed_market_orders,
+            risk_allow_orders_without_quote=self._settings.risk_allow_orders_without_quote,
             max_market_spread_bps=profile.max_market_spread_bps,
             require_limit_for_wide_spread=profile.require_limit_for_wide_spread,
             wide_spread_bps=profile.wide_spread_bps,

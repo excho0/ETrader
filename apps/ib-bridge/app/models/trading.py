@@ -1084,6 +1084,7 @@ class PolicyProfileResponse(BaseModel):
     daily_exposure_notice: str = "The configured daily threshold currently limits an estimated gross exposure, not cumulative daily exposure."
     max_open_orders_per_symbol: int
     block_delayed_market_orders: bool
+    risk_allow_orders_without_quote: bool
     max_market_spread_bps: float
     require_limit_for_wide_spread: bool
     wide_spread_bps: float
