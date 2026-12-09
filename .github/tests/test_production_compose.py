@@ -1,28 +1,36 @@
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def _resolved_config(broker_profile: str) -> dict:
-    result = subprocess.run(
-        [
-            "docker", "compose", "--project-directory", str(ROOT),
-            "--env-file", str(ROOT / ".env.production.example"),
-            "-f", str(ROOT / "docker-compose.yml"),
-            "-f", str(ROOT / "docker-compose.production.yml"),
-            "--profile", "mcp", "--profile", broker_profile,
-            "config", "--format", "json",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=20,
-    )
+    with tempfile.TemporaryDirectory() as temp_dir:
+        runtime_env = Path(temp_dir) / "bridge.env"
+        runtime_env.write_text("ENV=prod\n", encoding="utf-8")
+        environment = os.environ.copy()
+        environment["IB_BRIDGE_ENV_FILE"] = str(runtime_env)
+        result = subprocess.run(
+            [
+                "docker", "compose", "--project-directory", str(ROOT),
+                "--env-file", str(ROOT / ".env.production.example"),
+                "-f", str(ROOT / "docker-compose.yml"),
+                "-f", str(ROOT / "docker-compose.production.yml"),
+                "--profile", "mcp", "--profile", broker_profile,
+                "config", "--format", "json",
+            ],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
     if result.returncode != 0:
         raise AssertionError("Production Compose model did not validate")
     return json.loads(result.stdout)
@@ -42,6 +50,7 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     assert bridge["image"] == interpolation["IB_BRIDGE_IMAGE"]
     assert re.fullmatch(r"ghcr\.io/excho0/etrader/ib-bridge@sha256:[0-9a-f]{64}", bridge["image"])
     assert re.fullmatch(r"[0-9a-f]{40}", interpolation["APPROVED_BRIDGE_REVISION"])
+    assert interpolation["IB_BRIDGE_ENV_FILE"] == "/etc/etrader/ib-bridge.env"
     assert [(port["host_ip"], port["published"]) for port in bridge["ports"]] == [
         ("127.0.0.1", "8040")
     ]
