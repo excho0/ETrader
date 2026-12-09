@@ -25,26 +25,29 @@ handlers remain to be secured. A fresh encrypted local backup was restored and
 checked, but the separately captured databases are not cross-database atomic,
 and an off-host backup and independent key recovery remain outstanding.
 
-Latest source and artifact evidence: [#532](https://github.com/excho0/ETrader/pull/532)
-merged directly to `dev` as `ca45bea5a0e9179f5d04da825b614880bdc0101b`.
+Latest source and artifact evidence: [#535](https://github.com/excho0/ETrader/pull/535)
+merged directly to `dev` as `32839ff531ff11b71e5d20156216824921ab5325`.
 Bridge CI, CodeQL, post-merge checks and tested-image publication passed. The
 immutable image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:c72564d00d8a9db7e66c8a19373a13e1846ccff928ed2622c8af0059065ea674`
-was published from the tested image artifact for that commit. PR #531 adds
-bounded open-order and account-scoped execution snapshots for unresolved
-submission diagnostics without resolving the durable intent. PR #532 preserves
-IBKR's `includeExpired` value in contract discovery responses. PR #526 blocks
-production when orders without a usable quote are permitted; #528 adds startup
-invariants requiring broker read-only mode and disabling Paper, LIVE and Paper
-margin what-if order paths in production. PRs #521–#524 add non-stock
-symbol-search coverage and encrypted, quarantined SQLite backup utilities.
-Earlier #518 and #514–#515 add fail-closed malformed decoder guards; #488 and
-#490 improve generic BAG and `ContractDetails` discovery. The current changes do
-not add combo execution or product-specific derivative risk. This candidate
-image has not been deployed to the running bridge.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:991b52052d19ead3940762590d1626ebdf16f493bb93afc8d7a774bd1efda396`
+was pulled and verified to carry that OCI revision and run as UID:GID
+`10001:10001`. PR #535 fails quote observations closed after malformed
+price/size, option-computation or tick-by-tick callbacks. PR #534 covers Paper
+what-if account binding; #531 adds bounded open-order and account-scoped
+execution snapshots for unresolved submission diagnostics without resolving
+the durable intent. PR #532 preserves IBKR's `includeExpired` value in contract
+discovery responses. PR #526 blocks production when orders without a usable
+quote are permitted; #528 adds startup invariants requiring broker read-only
+mode and disabling Paper, LIVE and Paper margin what-if order paths in
+production. PRs #521–#524 add non-stock symbol-search coverage and encrypted,
+quarantined SQLite backup utilities. Earlier #518 and #511–#515 add additional
+fail-closed decoder guards; #488 and #490 improve generic BAG and
+`ContractDetails` discovery. The current changes do not add combo execution or
+product-specific derivative risk. This candidate image has not been deployed to
+the running bridge.
 
 The latest read-only preflight with the current `dev` checker inspected both
-running bridge and broker containers using `ca45bea5a0e9179f5d04da825b614880bdc0101b`
+running bridge and broker containers using `32839ff531ff11b71e5d20156216824921ab5325`
 as the expected image revision. It reported 15 blockers: bridge,
 TWS desktop and API ports are published beyond loopback; the running bridge
 image lacks valid source revision metadata; authentication and bypass settings
