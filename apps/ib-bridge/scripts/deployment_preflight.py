@@ -134,7 +134,9 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
 
     def ports(container: dict[str, Any], name: str) -> None:
         state = container.get("State") or {}
-        if state.get("Running") is not True:
+        if state.get("Status") == "restarting":
+            add("blocker", f"{name}_restarting", f"{name}: container is in a restart loop.")
+        elif state.get("Running") is not True:
             add("blocker", f"{name}_not_running", f"{name}: container is not confirmed running.")
         health = (state.get("Health") or {}).get("Status")
         if health is not None and health != "healthy":
@@ -207,6 +209,23 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
             "notice": "Configuration inspection only; the image revision label is self-reported metadata, not cryptographic provenance. This does not verify firewall rules, access from container networks, token strength, broker identity, broker-side read-only enforcement, host journal retention/access, order safety, artifact signatures, or production readiness."}
 
 
+def _active_data_mount(container: dict[str, Any]) -> str | None:
+    """Return the single active bind source used by the bridge data mount."""
+    mounts = container.get("Mounts")
+    if not isinstance(mounts, list):
+        return None
+    matching = [item for item in mounts
+                if isinstance(item, dict) and item.get("Destination") == "/data/ib-bridge"]
+    if len(matching) != 1:
+        return None
+    mount = matching[0]
+    source = mount.get("Source")
+    if (mount.get("Type") != "bind" or not isinstance(source, str)
+            or not Path(source).is_absolute() or "," in source):
+        return None
+    return source
+
+
 def _inspect(name: str) -> dict[str, Any]:
     try:
         result = subprocess.run(["docker", "inspect", "--", name], capture_output=True, text=True, check=True, timeout=15)
@@ -252,7 +271,8 @@ def _inspect_candidate(image: str) -> tuple[str | None, str | None]:
 
 
 def _candidate_findings(image: str | None, data_dir: str | None,
-                        expected_revision: str | None) -> list[dict[str, str]]:
+                        expected_revision: str | None,
+                        active_data_dir: str | None = None) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
 
     def add(code: str, message: str) -> None:
@@ -288,19 +308,28 @@ def _candidate_findings(image: str | None, data_dir: str | None,
     # Exercise kernel permission checks on the directory and its contents using
     # the candidate identity and actual bind mount. The disposable probe has no
     # network and a read-only container root; it performs access checks only.
-    try:
-        result = subprocess.run(
-            ["docker", "run", "--rm", "--network", "none", "--read-only", "--user", f"{uid}:{gid}",
-             "--mount", f"type=bind,source={data_dir},target=/candidate",
-             "--entrypoint", "/usr/local/bin/python", image, "-c", _DATA_ACCESS_CHECK],
-            capture_output=True, text=True, timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError):
-        add("candidate_data_dir_access_unknown", "Could not verify candidate access to the mounted data directory.")
-    else:
-        if result.returncode != 0:
-            add("candidate_data_dir_access_unsafe",
-                "Candidate UID/GID cannot read and write the configured bridge data directory.")
+    def check_access(source: str, code: str, message: str) -> None:
+        if "," in source:
+            add(code + "_unknown", "Data directory uses a path that cannot be safely checked as a Docker bind mount.")
+            return
+        try:
+            result = subprocess.run(
+                ["docker", "run", "--rm", "--network", "none", "--read-only", "--user", f"{uid}:{gid}",
+                 "--mount", f"type=bind,source={source},target=/candidate",
+                 "--entrypoint", "/usr/local/bin/python", image, "-c", _DATA_ACCESS_CHECK],
+                capture_output=True, text=True, timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            add(code + "_unknown", message)
+        else:
+            if result.returncode != 0:
+                add(code + "_unsafe", message)
+
+    check_access(data_dir, "candidate_data_dir_access",
+                 "Candidate UID/GID cannot read and write the configured bridge data directory.")
+    if active_data_dir is not None and active_data_dir != data_dir:
+        check_access(active_data_dir, "active_data_mount_access",
+                     "Candidate UID/GID cannot read and write the active bridge data mount.")
     return findings
 
 
@@ -316,10 +345,16 @@ def main() -> int:
                         help="absolute host directory that Compose will mount at /data/ib-bridge")
     args = parser.parse_args()
     try:
-        report = assess(_inspect(args.bridge), _inspect(args.broker) if args.broker else None,
+        bridge = _inspect(args.bridge)
+        report = assess(bridge, _inspect(args.broker) if args.broker else None,
                         args.expected_revision)
+        active_data_dir = _active_data_mount(bridge)
         candidate_findings = _candidate_findings(args.candidate_image, args.candidate_data_dir,
-                                                 args.expected_revision)
+                                                 args.expected_revision,
+                                                 active_data_dir)
+        if active_data_dir is None:
+            candidate_findings.append({"severity": "blocker", "code": "active_data_mount_unknown",
+                                       "message": "The active bridge data bind mount could not be identified for access verification."})
         report["findings"].extend(candidate_findings)
         report["blocker_count"] += len(candidate_findings)
     except RuntimeError as exc:
