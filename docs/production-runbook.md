@@ -42,6 +42,27 @@ separately. See Docker's [local logging driver](https://docs.docker.com/engine/l
 Application file logs use a service-owned directory with mode `0700`; log files
 and rotated files use mode `0600`. The service account must own the writable
 log directory, and `LOG_FILE_NAME` must be a file name rather than a path.
+
+Before migration, audit host journal metadata without printing journal entries:
+
+```sh
+sudo journalctl --disk-usage
+sudo systemd-analyze cat-config systemd/journald.conf
+sudo namei -l /var/log/journal
+sudo find /var/log/journal -type f -name '*.journal' -printf '%m %u:%g %s bytes\n' | sort
+getent group systemd-journal
+```
+
+This reports total use, effective configuration and filesystem access metadata;
+it does not inspect journal contents. Review the effective `SystemMaxUse=`,
+`SystemKeepFree=`, `SystemMaxFiles=` and `MaxRetentionSec=` settings against an
+approved retention policy. `MaxRetentionSec=0` disables age-based deletion by
+default; size limits depend on the host's available disk space. See the
+[systemd journald configuration reference](https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html).
+Do not vacuum, delete or change permissions on existing records until a
+protected off-host backup is verified and a maintenance window is scheduled;
+the current deployment's journal may contain sensitive broker data.
+
 The application rejects `ENV=prod` startup unless `IB_READ_ONLY=true` and
 Paper/LIVE order submissions and Paper margin what-if are disabled.
 The overlay uses Compose's `!override` and `!reset` tags, which require Docker
