@@ -56,6 +56,7 @@ class IBGatewayClient:
         self._risk_position_cache_guard = None
         self._risk_execution_cache_guard = None
         self._risk_open_order_cache_guard = None
+        self._risk_pnl_cache_guard = None
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
         self._depth_venues_lock = asyncio.Lock()
@@ -206,6 +207,9 @@ class IBGatewayClient:
                 if self._risk_execution_cache_guard is not None:
                     self._risk_execution_cache_guard.restore()
                     self._risk_execution_cache_guard = None
+                if self._risk_pnl_cache_guard is not None:
+                    self._risk_pnl_cache_guard.restore()
+                    self._risk_pnl_cache_guard = None
                 if self._risk_open_order_cache_guard is not None:
                     self._risk_open_order_cache_guard.restore()
                     self._risk_open_order_cache_guard = None
@@ -239,6 +243,8 @@ class IBGatewayClient:
                 self._risk_open_order_cache_guard = RiskOpenOrderCacheDecoderGuard(
                     self, broker, next_generation
                 )
+                from app.services.risk_pnl_cache_guard import RiskPnLCacheDecoderGuard
+                self._risk_pnl_cache_guard = RiskPnLCacheDecoderGuard(self, broker, next_generation)
                 self._connected_host = candidate["host"]
                 self._connected_mode = candidate["mode"]
                 self._connected_port = candidate["port"]
@@ -639,6 +645,8 @@ class IBGatewayClient:
         async with self._pnl_lock:
             await self.ensure_connected()
             generation = self._session_generation
+            if self._risk_pnl_cache_guard is not None:
+                self._risk_pnl_cache_guard.require_healthy(generation)
             if self._generic_pnl_poisoned_generation == generation:
                 raise TradingValidationError("P&L observation requires reconnect")
             key = (account, model_code) if con_id is None else (account, model_code, con_id)
@@ -719,12 +727,16 @@ class IBGatewayClient:
     async def pnl_subscriptions(self) -> tuple[list[PnL], list[PnLSingle]]:
         async with self._pnl_lock:
             await self.ensure_connected()
+            if self._risk_pnl_cache_guard is not None:
+                self._risk_pnl_cache_guard.require_healthy(self._session_generation)
             return list(self._ib.pnl()), list(self._ib.pnlSingle())
 
     async def cancel_pnl_subscription(self, *, account: str, model_code: str,
                                       con_id: int | None, expected_generation: int, expected_accounts: list[str]) -> bool:
         async with self._pnl_lock:
             await self.ensure_connected()
+            if self._risk_pnl_cache_guard is not None:
+                self._risk_pnl_cache_guard.require_healthy(expected_generation)
             if not self.is_connected() or self._session_generation != expected_generation:
                 raise TradingValidationError("Broker session changed before P&L cancellation")
             if self._generic_pnl_poisoned_generation == expected_generation:
