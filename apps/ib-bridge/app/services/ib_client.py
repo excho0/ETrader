@@ -53,6 +53,7 @@ class IBGatewayClient:
         self._connected_port: int | None = None
         self._connect_task: asyncio.Task[None] | None = None
         self._session_generation = 0
+        self._risk_position_cache_guard = None
         self._observation_poisoned_generation: int | None = None
         self._observation_lock = asyncio.Lock()
         self._depth_venues_lock = asyncio.Lock()
@@ -197,6 +198,9 @@ class IBGatewayClient:
                 )
                 if self._ib is not broker:
                     raise ConnectionError('Broker object changed during startup')
+                if self._risk_position_cache_guard is not None:
+                    self._risk_position_cache_guard.restore()
+                    self._risk_position_cache_guard = None
                 with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
                     await broker.connectAsync(
                         candidate["host"],
@@ -212,6 +216,13 @@ class IBGatewayClient:
                     )
                     if self._ib is not broker:
                         raise ConnectionError('Broker object changed during startup')
+                next_generation = self._session_generation + 1
+                if type(next_generation) is not int or next_generation <= 0:
+                    raise ConnectionError('Broker session generation is invalid')
+                from app.services.risk_position_cache_guard import RiskPositionCacheDecoderGuard
+                self._risk_position_cache_guard = RiskPositionCacheDecoderGuard(
+                    self, broker, next_generation
+                )
                 self._connected_host = candidate["host"]
                 self._connected_mode = candidate["mode"]
                 self._connected_port = candidate["port"]
@@ -406,10 +417,14 @@ class IBGatewayClient:
 
     async def positions(self) -> list[Position]:
         await self.ensure_connected()
+        if self._risk_position_cache_guard is not None:
+            self._risk_position_cache_guard.require_healthy(self._session_generation)
         return list(self._ib.positions())
 
     async def portfolio(self) -> list[PortfolioItem]:
         await self.ensure_connected()
+        if self._risk_position_cache_guard is not None:
+            self._risk_position_cache_guard.require_healthy(self._session_generation)
         return list(self._ib.portfolio())
 
     async def open_trades(self) -> list[Trade]:
