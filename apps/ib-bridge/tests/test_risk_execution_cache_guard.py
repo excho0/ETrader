@@ -56,6 +56,23 @@ async def test_malformed_primary_execution_invalidates_isolated_snapshot(caplog)
     guard.restore()
 
 
+async def test_primary_execution_cache_is_rechecked_after_isolated_observation(monkeypatch, caplog):
+    client, broker, guard = make_client()
+    client._connected_host = "localhost"
+    client._connected_port = 7497
+    client._connected_mode = "paper"
+
+    async def observe(**_kwargs):
+        broker.client.decoder.interpret(["11", "1", "PRIVATE_MALFORMED_EXECUTION_ROW"])
+        return object(), False
+
+    monkeypatch.setattr("app.services.ib_client.observe_isolated_executions", observe)
+    with pytest.raises(TradingConnectionError, match="execution cache is invalid"):
+        await client.request_execution_snapshot(account="DU1")
+    assert "PRIVATE_MALFORMED" not in caplog.text
+    guard.restore()
+
+
 def test_restore_preserves_callbacks_replaced_by_another_owner():
     client = IBGatewayClient(Settings(env="test"))
     broker = IB()

@@ -800,6 +800,8 @@ class IBGatewayClient:
             if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
                     or (self._connected_host, self._connected_port, self._connected_mode) != (host, port, mode)):
                 raise TradingConnectionError("Broker session changed during execution snapshot")
+            if self._risk_execution_cache_guard is not None:
+                self._risk_execution_cache_guard.require_healthy(generation)
             return result, revision_supported
 
     async def _observe_fresh_pnl(self, *, account: str, model_code: str, con_id: int | None):
