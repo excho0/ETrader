@@ -134,3 +134,15 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+
+  publish:
+    name: Publish tested bridge image
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+      packages: write
+    uses: excho0/ETrader/.github/workflows/publish-image.yml@297055c7383b397e25e3944fdb1e1633254b5ed0
