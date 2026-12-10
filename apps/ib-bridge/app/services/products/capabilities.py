@@ -32,6 +32,9 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         elif product_sec_type == 'OPT':
             item.risk_preview = 'conditional'
             item.notes.append('Portfolio risk may report a per-position long-mark value, short-put strike notional, or unbounded short-call scenario when broker rows and contract metadata match. These scenarios are not total portfolio risk, margin, freshness verification, or order authorization.')
+        elif product_sec_type == 'FOP':
+            item.risk_preview = 'conditional'
+            item.notes.append('Portfolio risk may report current mark value for a long futures option, or explicitly mark a short futures option unbounded when broker rows and contract metadata match. These position-level scenarios are not total portfolio risk, margin, lifecycle treatment, freshness verification, or order authorization.')
         elif product_sec_type == 'FUT':
             item.risk_preview = 'conditional'
             item.notes.append('Portfolio risk may report signed contract-currency P&L sensitivity per one price point for a uniquely matched position when the futures multiplier is valid. This is not total exposure, margin, freshness verification, or order authorization.')

@@ -295,14 +295,17 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('quantity', 'right', 'strike', 'mark', 'scenario', 'estimate'), [
-    (2, 'C', 50, 2.5, 'current_long_option_mark_value', 500),
-    (-3, 'P', 50, 2.5, 'short_put_strike_notional', 15000),
-    (-1, 'C', 50, 2.5, 'short_call_unbounded', None),
+@pytest.mark.parametrize(('sec_type', 'quantity', 'right', 'strike', 'mark', 'scenario', 'estimate'), [
+    ('OPT', 2, 'C', 50, 2.5, 'current_long_option_mark_value', 500),
+    ('OPT', -3, 'P', 50, 2.5, 'short_put_strike_notional', 15000),
+    ('OPT', -1, 'C', 50, 2.5, 'short_call_unbounded', None),
+    ('FOP', 2, 'C', 50, 2.5, 'current_long_option_mark_value', 500),
+    ('FOP', -1, 'C', 50, 2.5, 'short_futures_option_unbounded', None),
+    ('FOP', -1, 'P', 50, 2.5, 'short_futures_option_unbounded', None),
 ])
-async def test_option_risk_reports_only_conservative_position_scenarios(
-        quantity, right, strike, mark, scenario, estimate):
-    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='OPT',
+async def test_option_and_futures_option_risk_reports_only_conservative_position_scenarios(
+        sec_type, quantity, right, strike, mark, scenario, estimate):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType=sec_type,
                                multiplier='100', right=right, strike=strike)
     position = SimpleNamespace(account='DU1', contract=contract, position=quantity, avgCost=10)
     portfolio = SimpleNamespace(account='DU1', contract=contract, position=quantity,
@@ -325,8 +328,9 @@ async def test_option_risk_reports_only_conservative_position_scenarios(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('attribute', 'invalid_value'), [('multiplier', '0'), ('strike', float('nan')), ('right', 'X')])
-async def test_option_downside_scenario_fails_closed_on_invalid_contract_metadata(attribute, invalid_value):
-    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='OPT',
+@pytest.mark.parametrize('sec_type', ['OPT', 'FOP'])
+async def test_option_downside_scenario_fails_closed_on_invalid_contract_metadata(sec_type, attribute, invalid_value):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType=sec_type,
                                multiplier='100', right='P', strike=50)
     setattr(contract, attribute, invalid_value)
     position = SimpleNamespace(account='DU1', contract=contract, position=-1, avgCost=10)
