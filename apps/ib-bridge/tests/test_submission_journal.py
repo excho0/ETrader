@@ -163,8 +163,24 @@ async def test_observation_rejects_wrong_account(journal_db):
     journal.begin("order", request(), account="DU123")
     async def accounts(): return ["DU999"]
     service = TradingService(Settings(env="test"))
-    service._client = SimpleNamespace(managed_accounts=accounts)
+    service._client = SimpleNamespace(managed_accounts=accounts, _session_generation=1, is_connected=lambda: True)
     with pytest.raises(TradingValidationError, match="not visible"):
+        await service.observe_unresolved_submission("req-1")
+
+
+async def test_observation_rejects_reconnect_during_initial_account_read(journal_db):
+    journal.begin("order", request(), account="DU123")
+    client = SimpleNamespace(_session_generation=1, is_connected=lambda: True)
+    async def accounts():
+        client._session_generation += 1
+        return ["DU123"]
+    async def trades():
+        pytest.fail("must reject the changed session before observing broker orders")
+    client.managed_accounts = accounts
+    client.risk_open_trades = trades
+    service = TradingService(Settings(env="test"))
+    service._client = client
+    with pytest.raises(TradingValidationError, match="changed during managed-account verification"):
         await service.observe_unresolved_submission("req-1")
 
 

@@ -25,6 +25,20 @@ def broker(monkeypatch):
     return client, canceled
 
 
+async def test_account_pnl_rejects_reconnect_during_initial_account_read():
+    account_pnl = AsyncMock()
+    service = TradingService(Settings(env='test'))
+    client = SimpleNamespace(ensure_connected=AsyncMock(), is_connected=lambda: True,
+                             _session_generation=1, account_pnl=account_pnl)
+    async def accounts():
+        client._session_generation += 1
+        return ['DU1']
+    client.managed_accounts = accounts
+    service._client = client
+    with pytest.raises(TradingValidationError, match='changed during managed-account verification'):
+        await service.get_account_pnl()
+    account_pnl.assert_not_awaited()
+
 async def test_release_exact_default_model_and_leave_other_model(monkeypatch):
     client, canceled = broker(monkeypatch)
     client.ib.reqPnL('DU1', 'OTHER')

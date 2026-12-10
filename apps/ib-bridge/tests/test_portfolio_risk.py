@@ -50,6 +50,29 @@ async def test_risk_observation_rechecks_session_after_final_account_read(method
         await getattr(service, method)()
 
 
+@pytest.mark.parametrize('method', ['get_account_risk_snapshot', 'get_portfolio_risk_snapshot'])
+async def test_risk_observation_rejects_reconnect_during_initial_account_read(method):
+    class Client(RiskSession):
+        def __init__(self):
+            self._session_generation = 1
+            self.account_summary_calls = 0
+
+        async def managed_accounts(self):
+            self._session_generation += 1
+            return ['DU1']
+
+        async def observe_account_summary(self, *, account):
+            self.account_summary_calls += 1
+            return [], datetime.now(UTC)
+
+    client = Client()
+    service = TradingService(Settings(env='test'))
+    service._client = client
+    with pytest.raises(TradingValidationError, match='changed during managed-account verification'):
+        await getattr(service, method)()
+    assert client.account_summary_calls == 0
+
+
 @pytest.mark.asyncio
 async def test_portfolio_uses_broker_value_and_live_quote_to_convert_to_base(monkeypatch):
     contract = SimpleNamespace(conId=42, symbol="INTC", currency="USD", secType="STK")
