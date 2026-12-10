@@ -60,6 +60,30 @@ def test_base_rows_and_unrelated_tags_are_not_compared_and_empty_is_not_proof():
     assert not result.completeness_verified and not result.authorizes_execution
 
 
+def test_ledger_prefixed_tags_are_kept_separate_from_account_level_tags():
+    left, right = observations()
+    left = replace(left, rows=(row('CashBalance', '10', 'USD'),))
+    right = replace(right, rows=(row('$LEDGER-CashBalance', '10', 'USD'),))
+    result = compare(left, right)
+
+    assert result.counts['CashBalance']['ledger_only'] == 1
+    assert result.counts['$LEDGER-CashBalance']['full_only'] == 1
+    assert result.counts['CashBalance']['matched'] == 0
+    assert result.counts['$LEDGER-CashBalance']['matched'] == 0
+    assert not result.completeness_verified and not result.authorizes_execution
+
+
+def test_identical_ledger_prefixed_rows_compare_as_exact_decimals():
+    left, right = observations()
+    left = replace(left, rows=(row('$LEDGER-CashBalance', '1.00', 'EUR'),))
+    right = replace(right, rows=(row('$LEDGER-CashBalance', '1', 'EUR'),))
+    result = compare(left, right)
+
+    assert result.counts['$LEDGER-CashBalance']['matched'] == 1
+    assert result.counts['CashBalance']['matched'] == 0
+    assert not result.completeness_verified and not result.authorizes_execution
+
+
 @pytest.mark.parametrize('changes', [
     {'account': 'DU999'}, {'session_generation': 2}, {'observer_session_id': 'b' * 32},
     {'observer_session_id': ''}, {'request_id': 123}, {'request_id': 0}, {'request_id': True},

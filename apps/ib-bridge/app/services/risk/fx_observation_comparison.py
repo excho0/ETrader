@@ -10,7 +10,13 @@ import math
 from app.core.errors import TradingValidationError
 from app.services.account_multi_observer import AccountMultiObservation, MAX_ROWS
 
-TAGS = ('CashBalance', 'TotalCashBalance', 'ExchangeRate')
+# Keep IBKR's optional per-currency ledger prefix as part of row identity.
+# Since TWS API 10.46, IBKR can prefix per-currency keys with `$LEDGER-` so
+# they remain distinguishable from account-level values with the same key.
+TAGS = (
+    'CashBalance', 'TotalCashBalance', 'ExchangeRate',
+    '$LEDGER-CashBalance', '$LEDGER-TotalCashBalance', '$LEDGER-ExchangeRate',
+)
 
 
 @dataclass(frozen=True)
