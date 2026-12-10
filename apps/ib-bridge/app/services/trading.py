@@ -2969,7 +2969,12 @@ class TradingService:
             other_trades = [trade for trade in trades
                             if (getattr(trade.order, "account", "") or "") in ("", account)
                             and getattr(trade.contract, "conId", 0) != contract.conId]
-            other_summary = await self._client.account_summary() if other_trades else []
+            other_summary = []
+            if other_trades:
+                other_summary, summary_observed_at = await self._client.observe_account_summary(account=account)
+                if (not isinstance(summary_observed_at, datetime) or summary_observed_at.tzinfo is None
+                        or summary_observed_at.utcoffset() is None):
+                    raise TradingValidationError("Account summary observation time is invalid")
             other_portfolio = await self._client.portfolio() if other_trades else []
             accounts_after = await self._client.managed_accounts()
             if (not self._client.is_connected() or self._client._session_generation != generation or self._client.ib is not broker
@@ -3015,8 +3020,41 @@ class TradingService:
         highest_known_open_order_price = None
         open_orders_without_known_price = 0
         other_base_currency = self._account_base_currency(other_summary, account) if other_trades else None
+        other_fx_rates: dict[str, float] = {}
+        foreign_currencies = sorted({
+            str(getattr(trade.contract, "currency", "") or "").upper()
+            for trade in other_trades
+            if str(getattr(trade.contract, "secType", "") or "").upper() == "STK"
+            and str(getattr(trade.contract, "currency", "") or "").upper() != other_base_currency
+        })
+        # Bound broker quote work during a broad account scan. Any currencies
+        # beyond the limit remain explicitly unvalued and continue to block risk.
+        for foreign_currency in foreign_currencies[:8]:
+            if len(foreign_currency) != 3 or not foreign_currency.isascii() or not foreign_currency.isalpha() or not other_base_currency:
+                continue
+            try:
+                observation = await observe_fx_quote(
+                    self._client, account=account, from_currency=foreign_currency,
+                    to_currency=other_base_currency,
+                )
+            except TradingValidationError:
+                # FX feed/qualification failures leave the related pending
+                # orders unvalued; a changed session remains a hard failure.
+                if (not self._client.is_connected() or self._client._session_generation != generation
+                        or self._client.ib is not broker
+                        or list(await self._client.managed_accounts()) != accounts):
+                    raise TradingValidationError("Broker session changed during exposure FX observation") from None
+                continue
+            if observation.session_generation != generation:
+                raise TradingValidationError("Broker session changed during exposure FX observation")
+            other_fx_rates[foreign_currency] = observation.estimated_conversion_rate
+        if other_trades:
+            if (not self._client.is_connected() or self._client._session_generation != generation
+                    or self._client.ib is not broker
+                    or list(await self._client.managed_accounts()) != accounts):
+                raise TradingValidationError("Broker session changed during exposure FX observation")
         other_estimate, other_unvalued = self._estimate_other_pending_orders(
-            other_trades, other_portfolio, other_summary, account, other_base_currency)
+            other_trades, other_portfolio, other_summary, account, other_base_currency, other_fx_rates)
         for trade in trades:
             order_account = getattr(trade.order, "account", "")
             if order_account and order_account != account:
@@ -5470,7 +5508,8 @@ class TradingService:
 
     @classmethod
     def _estimate_other_pending_orders(cls, trades: list, portfolio: list, summary: list,
-                                       account: str, base_currency: str | None) -> tuple[float, int]:
+                                       account: str, base_currency: str | None,
+                                       fx_rates: dict[str, float] | None = None) -> tuple[float, int]:
         total_base = 0.0
         unvalued = 0
         for trade in trades:
@@ -5499,9 +5538,11 @@ class TradingService:
             if matches:
                 candidates.append(cls._normalize_positive_price(getattr(matches[0], "marketPrice", None)))
             prices = [price for price in candidates if price is not None]
-            # Do not let an uncorrelated cached FX rate value another open
-            # order for an execution decision. Report it as unvalued instead.
-            rate = 1.0 if currency == base_currency else None
+            # Cross-currency rates must come from live, account-bound Paper
+            # quote observations. Cached account summary rates are not evidence.
+            rate = (1.0 if currency == base_currency else
+                    (fx_rates or {}).get(str(currency).upper())
+                    if getattr(contract, "secType", "") == "STK" else None)
             if not prices or rate is None or rate <= 0:
                 unvalued += 1
                 continue

@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from datetime import UTC, datetime
 
 import pytest
 from ib_async import Contract, Order, OrderStatus, Position, Trade
@@ -20,8 +21,9 @@ async def exposure_for(*, positions=None, orders=None, managed_accounts=None, po
     async def positions_fn(): return positions or []
     async def trades(): return orders or []
     async def summary(): return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="USD", value="10000")]
+    async def observed_summary(*, account): return await summary(), datetime.now(UTC)
     async def portfolio(): return portfolio_rows or []
-    service._client = SimpleNamespace(account_summary=summary, portfolio=portfolio, managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, risk_open_trades=trades, _session_generation=1, is_connected=lambda: True, ib=object())
+    service._client = SimpleNamespace(account_summary=summary, observe_account_summary=observed_summary, portfolio=portfolio, managed_accounts=accounts, qualify_contract=qualify, positions=positions_fn, risk_open_trades=trades, _session_generation=1, is_connected=lambda: True, ib=object())
     return await service.get_symbol_exposure(symbol='ABC', exchange='SMART', currency='USD', primary_exchange=None)
 
 
@@ -144,3 +146,28 @@ def test_cross_currency_pending_order_is_unvalued_even_with_cached_rate(rate_acc
                SimpleNamespace(account=rate_account, tag='ExchangeRate', currency='EUR', value='0.01')]
     amount, unvalued = TradingService._estimate_other_pending_orders([trade], [], summary, 'DU123', 'USD')
     assert amount == 0 and unvalued == 1
+
+
+async def test_cross_currency_pending_stock_uses_live_quote(monkeypatch):
+    trade = open_order(total=2, remaining=2)
+    trade.contract = Contract(conId=999, secType='STK', currency='EUR')
+    trade.order.lmtPrice = 100
+    async def live_quote(_client, *, account, from_currency, to_currency):
+        assert (account, from_currency, to_currency) == ('DU123', 'EUR', 'USD')
+        return SimpleNamespace(session_generation=1, estimated_conversion_rate=1.1)
+    monkeypatch.setattr('app.services.trading.observe_fx_quote', live_quote)
+    result = await exposure_for(orders=[trade])
+    assert result.other_open_order_estimated_base_notional == pytest.approx(220)
+    assert result.other_open_orders_unvalued == 0
+
+
+async def test_cross_currency_pending_stock_stays_unvalued_when_live_quote_fails(monkeypatch):
+    trade = open_order(total=2, remaining=2)
+    trade.contract = Contract(conId=999, secType='STK', currency='EUR')
+    trade.order.lmtPrice = 100
+    async def unavailable(*_args, **_kwargs):
+        raise TradingValidationError('No live quote')
+    monkeypatch.setattr('app.services.trading.observe_fx_quote', unavailable)
+    result = await exposure_for(orders=[trade])
+    assert result.other_open_order_estimated_base_notional == 0
+    assert result.other_open_orders_unvalued == 1
