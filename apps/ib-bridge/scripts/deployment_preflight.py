@@ -64,6 +64,39 @@ while stack:
     except OSError:
         sys.exit(1)
 """
+_DATA_COPY_CHECK = r'''import hashlib, os, sys
+
+def manifest(root):
+    if os.path.islink(root) or not os.path.isdir(root):
+        raise ValueError
+    result = {}
+    stack = [(root, "")]
+    while stack:
+        current, relative = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    raise ValueError
+                name = os.path.join(relative, entry.name)
+                if entry.is_dir(follow_symlinks=False):
+                    result[name] = ("directory",)
+                    stack.append((entry.path, name))
+                elif entry.is_file(follow_symlinks=False):
+                    digest = hashlib.sha256()
+                    with open(entry.path, "rb") as source:
+                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                            digest.update(chunk)
+                    result[name] = ("file", entry.stat(follow_symlinks=False).st_size, digest.digest())
+                else:
+                    raise ValueError
+    return result
+
+try:
+    if manifest(os.environ["ETRADER_SOURCE_DIR"]) != manifest(os.environ["ETRADER_CANDIDATE_DIR"]):
+        sys.exit(1)
+except (OSError, ValueError, KeyError):
+    sys.exit(1)
+'''
 
 
 def _env(container: dict[str, Any]) -> tuple[dict[str, str], bool]:
@@ -304,11 +337,13 @@ def _inspect_candidate(image: str) -> tuple[str | None, str | None]:
 
 def _candidate_findings(image: str | None, data_dir: str | None,
                         expected_revision: str | None,
-                        active_data_dir: str | None = None) -> list[dict[str, str]]:
+                        active_data_dir: str | None = None, *,
+                        migration_source_dir: str | None = None,
+                        bridge_stopped: bool = False) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
 
-    def add(code: str, message: str) -> None:
-        findings.append({"severity": "blocker", "code": code, "message": message})
+    def add(code: str, message: str, *, severity: str = "blocker") -> None:
+        findings.append({"severity": severity, "code": code, "message": message})
 
     if not isinstance(image, str) or not _IMAGE_DIGEST.search(image):
         add("candidate_image_not_pinned", "Candidate image must be identified by an immutable sha256 digest.")
@@ -337,6 +372,28 @@ def _candidate_findings(image: str | None, data_dir: str | None,
         add("candidate_data_dir_unsupported", "Candidate data directory contains a path character Docker cannot safely mount here.")
         return findings
 
+    migration_source = None
+    if migration_source_dir is not None:
+        if (not isinstance(migration_source_dir, str) or not Path(migration_source_dir).is_absolute()
+                or "," in migration_source_dir):
+            add("data_migration_source_invalid", "Migration source must be an absolute path Docker can safely mount.")
+        else:
+            try:
+                requested_source = Path(migration_source_dir).resolve()
+                active_source = Path(active_data_dir).resolve() if active_data_dir is not None else None
+                candidate_target = Path(data_dir).resolve()
+            except (OSError, RuntimeError):
+                add("data_migration_path_invalid", "Migration paths could not be resolved safely.")
+            else:
+                if active_source is None or requested_source != active_source:
+                    add("data_migration_source_not_active", "Migration source must match the active bridge data mount.")
+                elif requested_source == candidate_target:
+                    add("data_migration_target_not_distinct", "Migration target must be separate from the active data directory.")
+                elif not bridge_stopped:
+                    add("data_migration_source_running", "Stop the bridge before verifying a data-directory copy.")
+                else:
+                    migration_source = migration_source_dir
+
     # Exercise kernel permission checks on the directory and its contents using
     # the candidate identity and actual bind mount. The disposable probe has no
     # network and a read-only container root; it performs access checks only.
@@ -359,7 +416,26 @@ def _candidate_findings(image: str | None, data_dir: str | None,
 
     check_access(data_dir, "candidate_data_dir_access",
                  "Candidate UID/GID cannot read and write the configured bridge data directory.")
-    if active_data_dir is not None and active_data_dir != data_dir:
+    if migration_source is not None:
+        try:
+            result = subprocess.run(
+                ["docker", "run", "--rm", "--network", "none", "--read-only", "--user", "0:0",
+                 "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "ETRADER_SOURCE_DIR=/source",
+                 "--env", "ETRADER_CANDIDATE_DIR=/candidate",
+                 "--mount", f"type=bind,source={migration_source},target=/source,readonly",
+                 "--mount", f"type=bind,source={data_dir},target=/candidate,readonly",
+                 "--entrypoint", "/usr/local/bin/python", image, "-c", _DATA_COPY_CHECK],
+                capture_output=True, text=True, timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError):
+            add("data_migration_copy_unverified", "Could not verify the stopped-source data copy.")
+        else:
+            if result.returncode != 0:
+                add("data_migration_copy_unverified", "The candidate data directory is not an exact, regular-file copy of the stopped active directory.")
+            else:
+                add("data_migration_copy_verified", "The stopped active data directory and candidate copy have matching paths and file contents.",
+                    severity="notice")
+    elif active_data_dir is not None and active_data_dir != data_dir:
         check_access(active_data_dir, "active_data_mount_access",
                      "Candidate UID/GID cannot read and write the active bridge data mount.")
     return findings
@@ -375,6 +451,8 @@ def main() -> int:
                         help="digest-pinned bridge image to deploy; it must already be available to Docker")
     parser.add_argument("--candidate-data-dir", required=True,
                         help="absolute host directory that Compose will mount at /data/ib-bridge")
+    parser.add_argument("--migration-source-dir",
+                        help="verify an exact data copy from the stopped active bridge directory")
     args = parser.parse_args()
     try:
         bridge = _inspect(args.bridge)
@@ -383,12 +461,14 @@ def main() -> int:
         active_data_dir = _active_data_mount(bridge)
         candidate_findings = _candidate_findings(args.candidate_image, args.candidate_data_dir,
                                                  args.expected_revision,
-                                                 active_data_dir)
+                                                 active_data_dir,
+                                                 migration_source_dir=args.migration_source_dir,
+                                                 bridge_stopped=(bridge.get("State") or {}).get("Status") == "exited")
         if active_data_dir is None:
             candidate_findings.append({"severity": "blocker", "code": "active_data_mount_unknown",
                                        "message": "The active bridge data bind mount could not be identified for access verification."})
         report["findings"].extend(candidate_findings)
-        report["blocker_count"] += len(candidate_findings)
+        report["blocker_count"] += sum(item["severity"] == "blocker" for item in candidate_findings)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2
