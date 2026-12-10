@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1200, initial-scale=1">
+<title>ETrader social preview</title>
+<style>
+* { box-sizing: border-box; }
+html, body { width: 1200px; height: 630px; margin: 0; overflow: hidden; }
+body {
+  color: #f4f8fb;
+  background: #07131d;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.card {
+  position: relative;
+  width: 1200px;
+  height: 630px;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 82% 54%, rgba(0, 195, 177, .10), transparent 38%),
+    linear-gradient(115deg, #07131d 0%, #091a25 62%, #071820 100%);
+}
+.brand {
+  position: absolute;
+  top: 45px;
+  left: 64px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.brand img { width: 46px; height: 46px; object-fit: contain; }
+.brand-name { font-size: 22px; font-weight: 750; letter-spacing: .19em; }
+.eyebrow {
+  position: absolute;
+  top: 188px;
+  left: 72px;
+  color: #56e5c3;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: .17em;
+  text-transform: uppercase;
+}
+h1 {
+  position: absolute;
+  top: 227px;
+  left: 68px;
+  width: 690px;
+  margin: 0;
+  font-size: 66px;
+  line-height: 1.08;
+  letter-spacing: -.055em;
+  font-weight: 720;
+}
+.sub {
+  position: absolute;
+  top: 400px;
+  left: 72px;
+  color: #aabac4;
+  font-size: 19px;
+  letter-spacing: .015em;
+}
+.graph {
+  position: absolute;
+  right: 28px;
+  top: 173px;
+  width: 430px;
+  height: 270px;
+  opacity: .94;
+}
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="brand"><img src="etrader-mark.png" alt=""><span class="brand-name">ETRADER</span></div>
+  <div class="eyebrow">Interactive Brokers · MCP + REST</div>
+  <h1>Autonomous trading.<br>On your terms.</h1>
+  <p class="sub">Accounts · contracts · market data · risk controls</p>
+  <svg class="graph" viewBox="0 0 430 270" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="bull" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#74f0c5"/><stop offset="1" stop-color="#25b990"/></linearGradient>
+      <linearGradient id="bear" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f5a19a"/><stop offset="1" stop-color="#d96f75"/></linearGradient>
+      <filter id="lastGlow" x="-200%" y="-80%" width="500%" height="300%"><feGaussianBlur stdDeviation="10"/></filter>
+    </defs>
+    <rect x="374" y="43" width="24" height="62" rx="12" fill="#4bd9ad" opacity=".2" filter="url(#lastGlow)"/>
+    <g><g><path d="M36.0 162V213" stroke="#54e0b0" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="28" y="177" width="16" height="21" rx="3" fill="url(#bull)" fill-opacity=".96"/></g><g><path d="M67.5 163V198" stroke="#ee8583" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="61" y="177" width="13" height="8" rx="3" fill="url(#bear)" fill-opacity=".96"/></g><g><path d="M104.0 141V195" stroke="#54e0b0" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="94" y="151" width="20" height="34" rx="3" fill="url(#bull)" fill-opacity=".96"/></g><g><path d="M139.0 133V174" stroke="#ee8583" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="132" y="151" width="14" height="11" rx="3" fill="url(#bear)" fill-opacity=".96"/></g><g><path d="M174.5 111V175" stroke="#54e0b0" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="165" y="124" width="19" height="38" rx="3" fill="url(#bull)" fill-opacity=".96"/></g><g><path d="M209.5 107V152" stroke="#ee8583" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="203" y="124" width="13" height="15" rx="3" fill="url(#bear)" fill-opacity=".96"/></g><g><path d="M244.0 91V152" stroke="#54e0b0" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="234" y="104" width="20" height="35" rx="3" fill="url(#bull)" fill-opacity=".96"/></g><g><path d="M280.0 87V129" stroke="#ee8583" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="273" y="104" width="14" height="12" rx="3" fill="url(#bear)" fill-opacity=".96"/></g><g><path d="M316.0 65V129" stroke="#54e0b0" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="306" y="78" width="20" height="38" rx="3" fill="url(#bull)" fill-opacity=".96"/></g><g><path d="M352.0 62V105" stroke="#ee8583" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="345" y="78" width="14" height="13" rx="3" fill="url(#bear)" fill-opacity=".96"/></g><g><path d="M386.0 31V106" stroke="#54e0b0" stroke-width="2.2" stroke-linecap="round" opacity=".88"/><rect x="376" y="44" width="20" height="47" rx="3" fill="url(#bull)" fill-opacity=".96"/></g></g>
+  </svg>
+</main>
+</body>
+</html>
