@@ -77,6 +77,11 @@ def test_published_image_and_sbom_are_attested_by_registry_digest() -> None:
     ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
     assert any(step.get('with', {}).get('name') == 'etrader-image-sbom'
                for step in ci['jobs']['test']['steps'])
+    publish_job = ci['jobs']['publish']
+    assert publish_job['needs'] == 'test'
+    assert publish_job['if'] == "github.event_name == 'push' && github.ref == 'refs/heads/dev'"
+    assert publish_job['uses'] == 'excho0/ETrader/.github/workflows/publish-image.yml@297055c7383b397e25e3944fdb1e1633254b5ed0'
+    assert publish_job['permissions']['id-token'] == 'write'
 
 
 def test_pr_template_explains_default_and_stacked_targets() -> None:
