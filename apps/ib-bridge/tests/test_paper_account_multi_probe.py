@@ -73,7 +73,8 @@ async def test_account_scoped_counts_are_redacted_and_never_authorize(ledger_onl
     assert result['selected_model_counts'] == {'empty': 1, 'nonempty': 0}
     assert result['selected_per_currency_tag_counts']['CashBalance'] == 1
     assert result['coverage_verified'] is False and result['value_freshness_verified'] is False
-    assert not result['ready_marker_seen'] and not result['not_ready_reported']
+    assert result['end_marker_seen'] is True
+    assert not result['account_ready_key_seen'] and not result['not_ready_reported']
     assert result['authorizes_execution'] is False and result['ledger_only'] == ledger_only
     assert all(secret not in json.dumps(result) for secret in ('DUSECRET', 'PRIVATE_BALANCE', 'PRIVATE_CURRENCY'))
     assert gateway.cancelled == [123] and not gateway.connected
@@ -102,7 +103,8 @@ async def test_not_ready_is_reported_without_inference_from_absence():
     gateway = FakeGateway(settings(), scenario='not_ready')
     result = await inspect_paper_account_multi(settings(), explicit_client_id='47984', ledger_only=False,
                                                 client_factory=lambda _: gateway)
-    assert result['ready_marker_seen'] and result['not_ready_reported'] and result['authorizes_execution'] is False
+    assert result['account_ready_key_seen'] and result['not_ready_reported'] and result['authorizes_execution'] is False
+    assert result['end_marker_seen'] is True
 
 
 async def test_timeout_and_task_cancellation_cancel_and_disconnect():
@@ -150,11 +152,12 @@ async def test_isolated_observer_probe_redacts_rows_and_disconnects():
         assert account == 'DUSECRET' and ledger_only
         return AccountMultiObservation(account=account, rows=(AccountValue(account, 'CashBalance', 'PRIVATE_BALANCE',
                                         'PRIVATE_CURRENCY', ''),), session_generation=1, observer_session_id='a' * 32, request_id=123, ledger_only=True,
-                                       observed_at=datetime.now(UTC), ready_marker_seen=False)
+                                       observed_at=datetime.now(UTC), account_ready_key_seen=False, end_marker_seen=True)
     gateway.observe_account_multi = observe
     result = await inspect_paper_account_multi_observer(settings(), explicit_client_id='47984', ledger_only=True,
                                                         client_factory=lambda _: gateway)
     assert result['source'] == 'isolated_observer' and result['row_count'] == 1
     assert not result['coverage_verified'] and not result['authorizes_execution']
+    assert result['end_marker_seen'] is True
     assert all(secret not in json.dumps(result) for secret in ('DUSECRET', 'PRIVATE_BALANCE', 'PRIVATE_CURRENCY'))
     assert not gateway.connected

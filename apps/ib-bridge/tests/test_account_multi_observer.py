@@ -65,6 +65,9 @@ class Client:
             self.ib.wrapper.accountUpdateMulti(
                 req_id, account, model, "CashBalance", "PRIVATE_VALUE", "EUR"
             )
+        if self.scenario == "future_without_end_marker":
+            self.ib.wrapper._endReq(req_id)
+            return
         self.ib.wrapper.accountUpdateMultiEnd(req_id)
 
 
@@ -75,6 +78,7 @@ async def test_selected_rows_preserve_duplicates_without_shared_cache_or_authori
     observed = await observer.observe(account="DU123", ledger_only=ledger_only)
     assert len(observed.rows) == 2 and observed.rows[0] == observed.rows[1]
     assert observed.rows[0].account == "DU123" and observed.rows[0].modelCode == ""
+    assert observed.end_marker_seen
     assert not observed.completeness_verified and not observed.broker_value_freshness_verified
     assert not observed.authorizes_execution and observed.ledger_only == ledger_only
     assert "DU123" not in repr(observed) and "PRIVATE_VALUE" not in repr(observed)
@@ -144,6 +148,7 @@ async def test_replaced_decoder_handler_is_rejected():
         "wrong_account",
         "wrong_model",
         "not_ready",
+        "future_without_end_marker",
         "overflow",
         "reconnect",
         "account_change",
