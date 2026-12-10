@@ -11,14 +11,16 @@ ARG SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.revision=$SOURCE_REVISION
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends curl libstdc++6 && \
+    apt-get upgrade -y --with-new-pkgs --no-install-recommends && \
+    apt-get install -y --no-install-recommends libstdc++6 && \
     rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir uv==0.11.22
-
 COPY . /app
-RUN rm -rf /app/.venv /app/.pytest_cache /app/.ruff_cache /app/.mypy_cache && \
-    uv sync --frozen --no-dev
+RUN python -m pip install --no-cache-dir uv==0.13.13 && \
+    rm -rf /app/.venv /app/.pytest_cache /app/.ruff_cache /app/.mypy_cache && \
+    uv sync --frozen --no-dev && \
+    python -m pip uninstall -y uv && \
+    rm -rf /root/.cache/uv
 
 # Image-local paths are writable without making code or dependencies writable.
 # Bind mounts must be provisioned for this UID/GID before deployment.
