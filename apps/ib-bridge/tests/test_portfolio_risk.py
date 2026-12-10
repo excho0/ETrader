@@ -295,6 +295,57 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('quantity', 'right', 'strike', 'mark', 'scenario', 'estimate'), [
+    (2, 'C', 50, 2.5, 'current_long_option_mark_value', 500),
+    (-3, 'P', 50, 2.5, 'short_put_strike_notional', 15000),
+    (-1, 'C', 50, 2.5, 'short_call_unbounded', None),
+])
+async def test_option_risk_reports_only_conservative_position_scenarios(
+        quantity, right, strike, mark, scenario, estimate):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='OPT',
+                               multiplier='100', right=right, strike=strike)
+    position = SimpleNamespace(account='DU1', contract=contract, position=quantity, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=quantity,
+                                marketPrice=mark, marketValue=quantity * mark * 100)
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.option_downside_scenario == scenario, result.warnings
+    assert item.option_downside_estimate == estimate
+    assert item.estimated_notional is None and item.notional_base_currency is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('attribute', 'invalid_value'), [('multiplier', '0'), ('strike', float('nan')), ('right', 'X')])
+async def test_option_downside_scenario_fails_closed_on_invalid_contract_metadata(attribute, invalid_value):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='OPT',
+                               multiplier='100', right='P', strike=50)
+    setattr(contract, attribute, invalid_value)
+    position = SimpleNamespace(account='DU1', contract=contract, position=-1, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=-1, marketPrice=2, marketValue=-200)
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    assert result.items[0].option_downside_scenario is None
+    assert result.items[0].option_downside_estimate is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
 async def test_risk_snapshot_ignores_conflicting_cached_fx_but_rejects_wrong_currency_and_missing_equity(monkeypatch):
     contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
     position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)

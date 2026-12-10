@@ -1061,6 +1061,14 @@ class PortfolioRiskItem(BaseModel):
     estimated_mark_price: float | None = None
     broker_market_value: float | None = None
     estimated_notional: float | None = None
+    option_downside_scenario: Literal[
+        'current_long_option_mark_value', 'short_put_strike_notional', 'short_call_unbounded'
+    ] | None = Field(default=None, description=(
+        "Conditional per-position option scenario only; does not represent total risk, margin, freshness, or order approval."
+    ))
+    option_downside_estimate: float | None = Field(default=None, description=(
+        "Scenario amount in the contract currency. For long options this is current mark value; for short puts it is strike notional."
+    ))
     notional_base_currency: float | None = None
     concentration_percent: float | None = None
     fx_conversion_source: Literal["same_currency", "live_paper_quote"] | None = None

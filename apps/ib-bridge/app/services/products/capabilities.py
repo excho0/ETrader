@@ -29,6 +29,9 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.guarded_paper_execution = 'blocked'
             item.notes.append('Stock and FX Paper order adapters exist, but submission is currently hard-blocked until account values and account-wide FX exposure are independently verified; this build has no runtime override.')
             item.notes.append('Risk preview is incomplete and is not execution approval.')
+        elif product_sec_type == 'OPT':
+            item.risk_preview = 'conditional'
+            item.notes.append('Portfolio risk may report a per-position long-mark value, short-put strike notional, or unbounded short-call scenario when broker rows and contract metadata match. These scenarios are not total portfolio risk, margin, freshness verification, or order authorization.')
         else:
             item.notes.append("Product-specific order execution and risk controls are not implemented.")
         if product_sec_type == "CASH":
