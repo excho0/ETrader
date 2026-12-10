@@ -519,6 +519,27 @@ async def test_percentage_sizing_uses_live_quote_instead_of_cached_exchange_rate
 
 
 @pytest.mark.asyncio
+async def test_percentage_sizing_rejects_reconnect_during_initial_account_read() -> None:
+    service = StubTradingService(Settings(env='test'))
+    service._client._session_generation = 1
+    service._client.is_connected = lambda: True
+    async def accounts():
+        service._client._session_generation += 1
+        return ['DU123']
+    service._client.managed_accounts = accounts
+    observations = 0
+    async def observe_account_summary(*, account):
+        nonlocal observations
+        observations += 1
+        return [], None
+    service._client.observe_account_summary = observe_account_summary
+    with pytest.raises(TradingValidationError, match='changed during managed-account verification'):
+        await service.get_cash_sizing(CashSizingRequest(symbol='AAPL', currency='USD', reference_price=10,
+            budget_type='net_liquidation_percent', budget_value=10))
+    assert observations == 0
+
+
+@pytest.mark.asyncio
 async def test_forex_pair_sizing_uses_pair_quote_currency_and_live_fx_quote(monkeypatch) -> None:
     service = StubTradingService(Settings(env="test"))
 
