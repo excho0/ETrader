@@ -1381,12 +1381,19 @@ class TradingService:
                 self._assert_account_cache_generation(generation)
                 responses = [
                     PositionResponse(
-                        instrument_type=self._instrument_type_from_contract(item.contract),
+                        instrument_type=self._instrument_type_if_supported(item.contract),
+                        sec_type=str(getattr(item.contract, "secType", "") or ""),
                         account=item.account,
                         con_id=item.contract.conId if item.contract.conId > 0 else None,
                         symbol=item.contract.symbol,
                         exchange=item.contract.exchange,
                         primary_exchange=getattr(item.contract, 'primaryExchange', None) or None,
+                        local_symbol=str(getattr(item.contract, "localSymbol", "") or ""),
+                        trading_class=str(getattr(item.contract, "tradingClass", "") or ""),
+                        expiry=str(getattr(item.contract, "lastTradeDateOrContractMonth", "") or ""),
+                        strike=self._normalize_optional_float(getattr(item.contract, "strike", None)),
+                        right=str(getattr(item.contract, "right", "") or ""),
+                        multiplier=str(getattr(item.contract, "multiplier", "") or ""),
                         currency=item.contract.currency,
                         position=float(item.position),
                         average_cost=float(item.avgCost),
@@ -5152,7 +5159,17 @@ class TradingService:
     @staticmethod
     def _open_order_response(trade: Trade) -> OpenOrderResponse:
         return OpenOrderResponse(
-            instrument_type=TradingService._instrument_type_from_contract(trade.contract),
+            instrument_type=TradingService._instrument_type_if_supported(trade.contract),
+            sec_type=str(getattr(trade.contract, "secType", "") or ""),
+            con_id=(getattr(trade.contract, "conId", None)
+                    if type(getattr(trade.contract, "conId", None)) is int
+                    and 0 < getattr(trade.contract, "conId", 0) < 2147483647 else None),
+            local_symbol=str(getattr(trade.contract, "localSymbol", "") or ""),
+            trading_class=str(getattr(trade.contract, "tradingClass", "") or ""),
+            expiry=str(getattr(trade.contract, "lastTradeDateOrContractMonth", "") or ""),
+            strike=TradingService._normalize_optional_float(getattr(trade.contract, "strike", None)),
+            right=str(getattr(trade.contract, "right", "") or ""),
+            multiplier=str(getattr(trade.contract, "multiplier", "") or ""),
             order_id=str(trade.order.orderId),
             perm_id=str(trade.order.permId),
             client_id=trade.order.clientId,
@@ -5176,6 +5193,16 @@ class TradingService:
         if sec_type == "STK":
             return InstrumentType.STOCK
         raise TradingValidationError(f"Unsupported broker security type {sec_type or '<missing>'}; cannot treat it as stock")
+
+    @staticmethod
+    def _instrument_type_if_supported(contract) -> InstrumentType | None:
+        """Return a simplified instrument type only where the mapping is exact."""
+        sec_type = str(getattr(contract, "secType", "")).upper()
+        if sec_type in {"CASH", "FOREX"}:
+            return InstrumentType.FOREX
+        if sec_type == "STK":
+            return InstrumentType.STOCK
+        return None
 
     @staticmethod
     def _deserialize_instrument_type(value: object) -> InstrumentType:
