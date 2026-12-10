@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.config import Settings
-from app.core.errors import TradingValidationError
+from app.core.errors import TradingConnectionError, TradingValidationError
 from app.services.trading import TradingService
 
 
@@ -16,6 +16,9 @@ class RiskSession:
     _session_generation = 1
     def is_connected(self): return True
     async def managed_accounts(self): return ['DU1']
+    async def account_summary(self): return []
+    async def observe_account_summary(self, *, account):
+        return await self.account_summary(), datetime.now(UTC)
 
 
 @pytest.mark.parametrize('method', ['get_account_risk_snapshot', 'get_portfolio_risk_snapshot'])
@@ -83,6 +86,67 @@ async def test_portfolio_uses_broker_value_and_converts_to_base():
     assert missing_rate.items[0].concentration_percent is None
     assert missing_rate.total_gross_notional is None
     assert not missing_rate.valuation_complete
+
+
+@pytest.mark.asyncio
+async def test_portfolio_risk_uses_request_scoped_summary_not_shared_cache():
+    summary = [value("RealCurrency", "USD", "BASE"), value("NetLiquidation", 1000, "USD")]
+    timestamp = datetime.now(UTC)
+
+    class Client(RiskSession):
+        async def observe_account_summary(self, *, account):
+            assert account == "DU1"
+            return summary, timestamp
+        async def account_summary(self):
+            pytest.fail("Shared account-summary cache must not be used for portfolio risk")
+        async def positions(self): return []
+        async def portfolio(self): return []
+
+    service = TradingService(Settings(env="test"))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+
+    assert result.summary_source == "request_scoped"
+    assert result.summary_observed_at == timestamp
+    assert result.broker_value_freshness_verified is False
+    assert result.valuation_complete is True
+
+
+@pytest.mark.asyncio
+async def test_portfolio_risk_does_not_fall_back_when_correlated_summary_fails():
+    class Client(RiskSession):
+        async def observe_account_summary(self, *, account):
+            raise TradingConnectionError("request-scoped summary failed")
+        async def account_summary(self):
+            pytest.fail("Failed request-scoped summary must not fall back to shared cache")
+        async def positions(self): return []
+        async def portfolio(self): return []
+
+    service = TradingService(Settings(env="test"))
+    service._client = Client()
+    with pytest.raises(TradingConnectionError, match="request-scoped summary failed"):
+        await service.get_portfolio_risk_snapshot()
+
+
+@pytest.mark.asyncio
+async def test_portfolio_risk_does_not_select_one_account_from_multi_account_session():
+    class Client(RiskSession):
+        async def managed_accounts(self): return ["DU1", "DU2"]
+        async def observe_account_summary(self, *, account):
+            pytest.fail("Multi-account summary must not be attributed to one account")
+        async def account_summary(self):
+            pytest.fail("Multi-account portfolio risk must not read the shared summary cache")
+        async def positions(self): return []
+        async def portfolio(self): return []
+
+    service = TradingService(Settings(env="test"))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+
+    assert result.account is None
+    assert result.summary_source == "unavailable"
+    assert result.valuation_complete is False
+    assert result.total_gross_notional is None
 
 
 @pytest.mark.asyncio
