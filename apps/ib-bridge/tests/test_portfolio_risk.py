@@ -346,6 +346,46 @@ async def test_option_downside_scenario_fails_closed_on_invalid_contract_metadat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('quantity', 'multiplier', 'sensitivity'), [(2, '50', 100), (-3, '12.5', -37.5)])
+async def test_futures_risk_reports_signed_per_point_sensitivity(quantity, multiplier, sensitivity):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='FUT', multiplier=multiplier)
+    position = SimpleNamespace(account='DU1', contract=contract, position=quantity, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=quantity,
+                                marketPrice=100, marketValue=0)
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.futures_pnl_per_price_point == sensitivity
+    assert item.estimated_notional is None and item.notional_base_currency is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
+async def test_futures_price_sensitivity_fails_closed_on_invalid_multiplier():
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='FUT', multiplier='NaN')
+    position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=2, marketPrice=100, marketValue=0)
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    assert result.items[0].futures_pnl_per_price_point is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
 async def test_risk_snapshot_ignores_conflicting_cached_fx_but_rejects_wrong_currency_and_missing_equity(monkeypatch):
     contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
     position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
