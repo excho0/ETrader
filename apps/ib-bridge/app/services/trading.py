@@ -2797,6 +2797,20 @@ class TradingService:
             # bool is a subclass of int, but it is not a broker quantity or valuation.
             return None if isinstance(value, bool) else self._normalize_optional_float(value)
 
+        def contract_number(value):
+            # IB represents multiplier as text in Contract objects; bound and
+            # validate that metadata before using it in an advisory calculation.
+            if isinstance(value, bool) or (isinstance(value, str) and (not value.strip() or len(value) > 64)):
+                return None
+            try:
+                number = Decimal(str(value))
+                if not number.is_finite() or number.copy_abs() >= Decimal('1e100'):
+                    return None
+                result = float(number)
+            except (InvalidOperation, TypeError, ValueError, OverflowError):
+                return None
+            return result if math.isfinite(result) else None
+
         # Cached account-summary ExchangeRate rows do not prove source freshness.
         # Use one live, account-bound Paper observation per stock currency; a
         # missing quote leaves this advisory snapshot incomplete, with no cache
@@ -2885,6 +2899,28 @@ class TradingService:
             market_value = risk_number(broker_item.marketValue) if broker_item else None
             if broker_item and isinstance(broker_item.marketPrice, bool):
                 warnings.append("Broker market price is invalid.")
+            option_downside_scenario = None
+            option_downside_estimate = None
+            if sec_type == 'OPT' and broker_item is not None:
+                option_right = str(getattr(position.contract, 'right', '') or '').strip().upper()
+                option_strike = contract_number(getattr(position.contract, 'strike', None))
+                option_multiplier = contract_number(getattr(position.contract, 'multiplier', None))
+                if option_multiplier is None or option_multiplier <= 0:
+                    warnings.append(f"Option downside scenario is unavailable for {position.contract.symbol}: multiplier is invalid.")
+                elif quantity > 0 and estimated_mark_price is not None and estimated_mark_price >= 0:
+                    option_downside_scenario = 'current_long_option_mark_value'
+                    option_downside_estimate = abs(quantity) * estimated_mark_price * option_multiplier
+                elif quantity < 0 and option_right == 'C':
+                    option_downside_scenario = 'short_call_unbounded'
+                elif quantity < 0 and option_right == 'P' and option_strike is not None and option_strike > 0:
+                    option_downside_scenario = 'short_put_strike_notional'
+                    option_downside_estimate = abs(quantity) * option_strike * option_multiplier
+                else:
+                    warnings.append(f"Option downside scenario is unavailable for {position.contract.symbol}: contract metadata or mark is invalid.")
+                if option_downside_estimate is not None and not math.isfinite(option_downside_estimate):
+                    option_downside_scenario = None
+                    option_downside_estimate = None
+                    warnings.append(f"Option downside scenario exceeds the supported numeric range for {position.contract.symbol}.")
             # Broker market value is not a product-independent gross exposure:
             # e.g. option premium and futures market value do not bound risk.
             basic_type = sec_type == 'STK'
@@ -2928,6 +2964,8 @@ class TradingService:
                     estimated_mark_price=estimated_mark_price,
                     broker_market_value=market_value,
                     estimated_notional=estimated_notional,
+                    option_downside_scenario=option_downside_scenario,
+                    option_downside_estimate=option_downside_estimate,
                     notional_base_currency=base_notional,
                     concentration_percent=concentration_percent,
                     fx_conversion_source=("same_currency" if currency == base_currency else
