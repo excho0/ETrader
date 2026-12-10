@@ -171,6 +171,8 @@ jobs:
               });
               const files = comparison.files || [];
               const runtimeChanged = files.some(file =>
+                // A CI workflow change changes the build/release trust path; publish a fresh verified subject.
+                file.filename === '.github/workflows/bridge-ci.yml' ||
                 file.filename.startsWith('apps/ib-bridge/app/') ||
                 file.filename.startsWith('apps/ib-bridge/scripts/') ||
                 /^apps\/ib-bridge\/(Dockerfile|pyproject\.toml|uv\.lock|\.dockerignore|\.env\.example)$/.test(file.filename)

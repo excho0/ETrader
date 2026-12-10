@@ -9,7 +9,8 @@ export format is experimental; review output when upgrading `uv`.
 
 CI also scans its locally built image with a pinned Syft version and uploads an
 `etrader-image-sbom` SPDX artifact. On successful pushes to `dev`, the Bridge CI
-publish job downloads the tested image and SBOM from that same run, verifies the
+publish job runs for runtime/build changes and Bridge CI workflow changes. It
+downloads the tested image and SBOM from that same run, verifies the
 image transfer, pushes the image to GHCR, then publishes GitHub artifact
 attestations for the image provenance and SPDX SBOM. Both
 attestations bind to the digest read back from GHCR after the push. The
