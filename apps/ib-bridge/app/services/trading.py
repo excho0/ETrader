@@ -38,7 +38,7 @@ from app.db import (
     dump_json,
     initialize_database,
 )
-from app.core.errors import PreSendAccountObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
+from app.core.errors import PreSendAccountObservationRejected, PreSendFxObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.models.health import PublicHealthResponse, ReadinessResponse
 from app.models.trading import (
     AccountRiskSnapshotResponse,
@@ -131,6 +131,7 @@ from app.models.trading import (
     PolicyProfileResponse,
     PortfolioRiskItem,
     PortfolioRiskSnapshotResponse,
+    PendingOrderFxQuoteEvidence,
     PnLSubscriptionItem,
     PnLSubscriptionsResponse,
     CancelPnLSubscriptionRequest,
@@ -3021,6 +3022,7 @@ class TradingService:
         open_orders_without_known_price = 0
         other_base_currency = self._account_base_currency(other_summary, account) if other_trades else None
         other_fx_rates: dict[str, float] = {}
+        other_fx_observations: dict[str, FxQuoteObservation] = {}
         foreign_currencies = sorted({
             str(getattr(trade.contract, "currency", "") or "").upper()
             for trade in other_trades
@@ -3048,11 +3050,23 @@ class TradingService:
             if observation.session_generation != generation:
                 raise TradingValidationError("Broker session changed during exposure FX observation")
             other_fx_rates[foreign_currency] = observation.estimated_conversion_rate
+            other_fx_observations[foreign_currency] = observation
         if other_trades:
             if (not self._client.is_connected() or self._client._session_generation != generation
                     or self._client.ib is not broker
                     or list(await self._client.managed_accounts()) != accounts):
                 raise TradingValidationError("Broker session changed during exposure FX observation")
+        quote_now = datetime.now(UTC)
+        for fx_currency, observation in list(other_fx_observations.items()):
+            if observation.session_generation != generation:
+                raise TradingValidationError("Broker session changed during exposure FX observation")
+            stamps = (observation.bid_received_at, observation.ask_received_at)
+            if any(stamp.tzinfo is None or stamp.utcoffset() is None
+                   or (quote_now - stamp.astimezone(UTC)).total_seconds() < 0
+                   or (quote_now - stamp.astimezone(UTC)).total_seconds() > self._settings.risk_quote_max_age_seconds
+                   for stamp in stamps):
+                other_fx_observations.pop(fx_currency)
+                other_fx_rates.pop(fx_currency, None)
         other_estimate, other_unvalued = self._estimate_other_pending_orders(
             other_trades, other_portfolio, other_summary, account, other_base_currency, other_fx_rates)
         for trade in trades:
@@ -3118,6 +3132,15 @@ class TradingService:
             other_open_orders_unvalued=other_unvalued,
             other_open_order_base_currency=other_base_currency,
             other_open_order_estimated_base_notional=other_estimate,
+            other_open_order_fx_quotes=[PendingOrderFxQuoteEvidence(
+                currency=item.from_currency,
+                conversion_rate=item.estimated_conversion_rate,
+                contract_id=item.con_id,
+                bid_received_at=item.bid_received_at,
+                ask_received_at=item.ask_received_at,
+                session_generation=item.session_generation,
+                inverse=item.inverse,
+            ) for item in other_fx_observations.values()],
             net_open_order_quantity=net_open_order_quantity,
             has_position=not math.isclose(current_position, 0.0),
             has_open_orders=open_order_count > 0,
@@ -3667,6 +3690,7 @@ class TradingService:
             fx_conversion_bid_received_at=fx_observation.bid_received_at if fx_observation else None,
             fx_conversion_ask_received_at=fx_observation.ask_received_at if fx_observation else None,
             fx_conversion_inverse=fx_observation.inverse if fx_observation else None,
+            other_open_order_fx_quotes=exposure.other_open_order_fx_quotes,
             account_summary_source=account_risk.summary_source,
             account_summary_observed_at=account_risk.summary_observed_at,
             estimated_notional_base=estimated_notional_base,
@@ -4079,10 +4103,13 @@ class TradingService:
             reference = submission_journal.broker_reference(_journal_operation, _journal_request)
             if reference is None:
                 raise TradingValidationError("Missing broker correlation reference")
+            fx_quote_times = tuple((quote.session_generation, quote.bid_received_at, quote.ask_received_at)
+                                   for quote in getattr(guardrails, "other_open_order_fx_quotes", ()))
             try:
                 submission = await self._submit_normalized_order(request, binding, guardrails.con_id, reference,
                     market_quote_times=(guardrails.bid_received_at, guardrails.ask_received_at) if request.order_type == "MKT" else None,
-                    account_observed_at=guardrails.account_summary_observed_at)
+                    account_observed_at=guardrails.account_summary_observed_at,
+                    **({"fx_quote_times": fx_quote_times} if fx_quote_times else {}))
             except PreSendQuoteRejected:
                 # This exception is emitted solely by the synchronous quote
                 # check before the single MKT placeOrder side effect.
@@ -4097,6 +4124,11 @@ class TradingService:
                 execution_guard.assert_owned()
                 submission_journal.record_pre_send_rejection(_journal_operation, _journal_request, account=binding[1],
                                                              reason="account_observation_rejected_before_send")
+                raise
+            except PreSendFxObservationRejected:
+                execution_guard.assert_owned()
+                submission_journal.record_pre_send_rejection(_journal_operation, _journal_request, account=binding[1],
+                                                             reason="pending_fx_observation_rejected_before_send")
                 raise
             submission_journal.complete(_journal_operation, _journal_request, submission)
             await self._write_audit_event(
@@ -4752,7 +4784,8 @@ class TradingService:
 
     async def _submit_normalized_order(self, request: OrderPreviewRequest, binding: tuple[int, str], con_id: int,
                                        broker_reference: str, *, market_quote_times: tuple[datetime | None, datetime | None] | None = None,
-                                       account_observed_at: datetime | None = None) -> OrderSubmissionResponse:
+                                       account_observed_at: datetime | None = None,
+                                       fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None) -> OrderSubmissionResponse:
         async with self._request_lock:
             with PaperAcknowledgements(self._client, binding) as ack:
                 if request.order_type == "BRACKET":
@@ -4772,6 +4805,7 @@ class TradingService:
                         expected_con_id=con_id,
                         broker_reference=broker_reference,
                         account_observed_at=account_observed_at,
+                        fx_quote_times=fx_quote_times,
                     )
                     if len(trades) != 3:
                         raise TradingValidationError("Unexpected order leg count; broker reconciliation is required")
@@ -4797,6 +4831,7 @@ class TradingService:
                         broker_reference=broker_reference,
                         market_quote_times=market_quote_times,
                         account_observed_at=account_observed_at,
+                        fx_quote_times=fx_quote_times,
                     )
                     order_id = str(trade.order.orderId)
                     status = str(trade.orderStatus.status)

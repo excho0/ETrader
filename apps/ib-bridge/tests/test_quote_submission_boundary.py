@@ -55,6 +55,48 @@ async def test_market_quote_expiring_during_qualification_prevents_broker_side_e
     assert broker._ib.sent == []
 
 
+@pytest.mark.parametrize('case', ['stale', 'future', 'wrong_session'])
+def test_pending_fx_quote_requires_fresh_times_and_matching_generation(case):
+    from datetime import timedelta
+    from ib_async import Order
+    from app.core.errors import PreSendFxObservationRejected
+    broker = client()
+    now = datetime.now(UTC)
+    stamp = now - timedelta(seconds=1) if case == 'stale' else now + timedelta(seconds=1) if case == 'future' else now
+    generation = 2 if case == 'wrong_session' else 1
+    with pytest.raises(PreSendFxObservationRejected):
+        broker._place_bound_paper_order(
+            Contract(conId=10), Order(orderType='LMT'), (1, 'DU123'),
+            fx_quote_times=((generation, stamp, stamp),),
+        )
+    assert broker._ib.sent == []
+
+
+@pytest.mark.parametrize('kind_adapter', [(InstrumentType.STOCK, StockProductAdapter),
+                                          (InstrumentType.FOREX, ForexProductAdapter)])
+@pytest.mark.parametrize('bracket', [False, True])
+async def test_pending_fx_quote_expiring_during_contract_qualification_prevents_send(monkeypatch, kind_adapter, bracket):
+    from ib_async import Order
+    kind, adapter = kind_adapter
+    broker = client()
+    broker._ib.bracketOrder = lambda **_kwargs: [Order(orderType='LMT'), Order(orderType='LMT'), Order(orderType='STP')]
+    async def qualification(*_):
+        await asyncio.sleep(0.07)
+        return Contract(conId=10, secType='STK' if kind == InstrumentType.STOCK else 'CASH')
+    monkeypatch.setattr(adapter, 'qualify_contract', qualification)
+    now = datetime.now(UTC)
+    with pytest.raises(TradingValidationError, match='FX quote expired'):
+        common = dict(instrument_type=kind, symbol='AAPL', action='BUY', quantity=1, exchange='SMART',
+                      currency='USD', primary_exchange=None, time_in_force='DAY', expected_binding=(1, 'DU123'),
+                      expected_con_id=10, broker_reference='test-ref', account_observed_at=now,
+                      fx_quote_times=((1, now, now),))
+        if bracket:
+            await broker.place_bracket_order(**common, entry_limit_price=1, take_profit_price=2, stop_loss_price=0.5)
+        else:
+            await broker.place_order(**common, order_type='LMT', limit_price=1, stop_price=None)
+    assert broker._ib.sent == []
+
+
 @pytest.mark.parametrize('times', [None, (None, None), (datetime(2000, 1, 1, tzinfo=UTC), datetime(2000, 1, 1, tzinfo=UTC)),
                                     (datetime(2999, 1, 1, tzinfo=UTC), datetime(2999, 1, 1, tzinfo=UTC)),
                                     (datetime(2020, 1, 1), datetime(2020, 1, 1))])
@@ -175,6 +217,30 @@ def test_quote_is_rechecked_after_guard_persistence(monkeypatch):
         broker._place_bound_paper_order(Contract(conId=10), Order(orderType='MKT'), (1, 'DU123'),
                                         market_quote_times=(start, start))
     assert broker._ib.sent == []
+
+
+def test_pending_fx_quote_is_rechecked_after_guard_persistence(monkeypatch):
+    from datetime import timedelta
+    from ib_async import Order
+    from app.core.errors import PreSendFxObservationRejected
+    from app.services import execution_guard, ib_client
+    broker = client()
+    start = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    class Clock(datetime):
+        current = start
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current if tz is not None else cls.current.replace(tzinfo=None)
+    monkeypatch.setattr(ib_client, 'datetime', Clock)
+    marked = []
+    def slow_persistence():
+        marked.append(True)
+        Clock.current = start + timedelta(seconds=1)
+    monkeypatch.setattr(execution_guard, 'mark_effect_possible', slow_persistence)
+    with pytest.raises(PreSendFxObservationRejected, match='expired before submission'):
+        broker._place_bound_paper_order(Contract(conId=10), Order(orderType='LMT'), (1, 'DU123'),
+                                        fx_quote_times=((1, start, start),))
+    assert marked == [True] and broker._ib.sent == []
 
 
 @pytest.mark.parametrize('change', ['object', 'generation', 'account'])
