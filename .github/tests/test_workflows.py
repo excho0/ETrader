@@ -21,7 +21,7 @@ def test_external_actions_are_pinned_to_full_commit_shas() -> None:
 
 
 def test_published_image_changes_only_for_runtime_or_build_inputs() -> None:
-    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'publish-image.yml').read_text())
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
     job = workflow['jobs']['publish']
     step = next(item for item in job['steps'] if item.get('id') == 'release_inputs')
     script = "const script = " + json.dumps(step['with']['script']) + r""";
@@ -53,9 +53,7 @@ def test_published_image_changes_only_for_runtime_or_build_inputs() -> None:
 
 
 def test_published_image_and_sbom_are_attested_by_registry_digest() -> None:
-    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'publish-image.yml').read_text())
-    assert workflow['permissions']['id-token'] == 'write'
-    assert workflow['permissions']['attestations'] == 'write'
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
     steps = workflow['jobs']['publish']['steps']
     download = next(step for step in steps if step.get('name') == 'Download SBOM for the tested image')
     assert download['if'] == "steps.release_inputs.outputs.publish == 'true'"
@@ -79,9 +77,11 @@ def test_published_image_and_sbom_are_attested_by_registry_digest() -> None:
                for step in ci['jobs']['test']['steps'])
     publish_job = ci['jobs']['publish']
     assert publish_job['needs'] == 'test'
-    assert publish_job['if'] == "github.event_name == 'push' && github.ref == 'refs/heads/dev'"
-    assert publish_job['uses'] == 'excho0/ETrader/.github/workflows/publish-image.yml@297055c7383b397e25e3944fdb1e1633254b5ed0'
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/dev'" in publish_job['if']
+    assert publish_job['runs-on'] == 'ubuntu-latest'
+    assert any(step.get('name') == 'Attest published image provenance' for step in publish_job['steps'])
     assert publish_job['permissions']['id-token'] == 'write'
+    assert publish_job['permissions']['attestations'] == 'write'
 
 
 def test_pr_template_explains_default_and_stacked_targets() -> None:
