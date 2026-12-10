@@ -2745,7 +2745,11 @@ class TradingService:
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             generation = self._client._session_generation
             positions = await self._client.positions()
-            summary = await self._client.account_summary()
+            summary, summary_observed_at = (await self._client.observe_account_summary(account=accounts[0])
+                                            if len(accounts) == 1 else ([], None))
+            if len(accounts) == 1 and (not isinstance(summary_observed_at, datetime)
+                    or summary_observed_at.tzinfo is None or summary_observed_at.utcoffset() is None):
+                raise TradingValidationError("Account summary observation time is invalid")
             portfolio = await self._client.portfolio()
             await self._verify_risk_session(generation, accounts, "Broker session changed during portfolio risk observation")
 
@@ -2879,6 +2883,9 @@ class TradingService:
             warnings.append("Largest position concentration could not be represented as a finite value.")
         return PortfolioRiskSnapshotResponse(
             account=account,
+            summary_source="request_scoped" if summary_observed_at is not None else "unavailable",
+            summary_observed_at=summary_observed_at,
+            broker_value_freshness_verified=False,
             base_currency=base_currency,
             valuation_complete=not warnings,
             warnings=warnings,

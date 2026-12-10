@@ -1039,10 +1039,13 @@ class PortfolioRiskItem(BaseModel):
 
 class PortfolioRiskSnapshotResponse(BaseModel):
     account: str | None = None
+    summary_source: Literal["request_scoped", "unavailable"] = "unavailable"
+    summary_observed_at: datetime | None = None
+    broker_value_freshness_verified: bool = False
     base_currency: str | None = None
     valuation_complete: bool = False
     broker_snapshot_verified: bool = False
-    notice: str = ("Arithmetic completeness describes matching cached rows only; broker freshness, "
+    notice: str = ("Arithmetic completeness describes matching position and portfolio rows only; broker freshness, "
                    "account-wide FX balances and product risk are not verified. Do not use for trade authorization.")
     warnings: list[str] = []
     net_liquidation: float | None = None
