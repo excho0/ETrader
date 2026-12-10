@@ -9,7 +9,7 @@ from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeu
 
 from app.core.config import Settings
 from app.core.error_privacy import connection_failure_category
-from app.core.errors import PreSendAccountObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
+from app.core.errors import PreSendAccountObservationRejected, PreSendFxObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.models.trading import ComboHistoryRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest, PaperMarginPreviewRequest
 from app.services.products.quote_values import generic_quote_values
@@ -595,6 +595,7 @@ class IBGatewayClient:
                                  order_reference: str | None = None, *,
                                  market_quote_times: tuple[datetime | None, datetime | None] | None = None,
                                  account_observed_at: datetime | None = None,
+                                 fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None,
                                  require_account_observation: bool = False) -> Trade:
         if getattr(order, "ocaGroup", ""):
             from app.services.oca_safety import require_verified_oca_controls
@@ -619,7 +620,21 @@ class IBGatewayClient:
                 age = (now - stamp.astimezone(UTC)).total_seconds()
                 if age < 0 or age > self._settings.risk_quote_max_age_seconds:
                     raise PreSendQuoteRejected("Market order quote expired before submission")
+        def require_recent_fx_quotes():
+            if fx_quote_times is None:
+                return
+            now = datetime.now(UTC)
+            for generation, *stamps in fx_quote_times:
+                if generation != binding[0] or len(stamps) != 2:
+                    raise PreSendFxObservationRejected("Pending-order FX evidence belongs to another broker session")
+                for stamp in stamps:
+                    if stamp is None or stamp.tzinfo is None or stamp.utcoffset() is None:
+                        raise PreSendFxObservationRejected("Pending-order FX evidence has an invalid receipt time")
+                    age = (now - stamp.astimezone(UTC)).total_seconds()
+                    if age < 0 or age > self._settings.risk_quote_max_age_seconds:
+                        raise PreSendFxObservationRejected("Pending-order FX quote expired before submission")
         require_recent_quote()
+        require_recent_fx_quotes()
         order.account = binding[1]
         if order_reference is not None:
             order.orderRef = order_reference
@@ -629,11 +644,12 @@ class IBGatewayClient:
         if require_account_observation:
             require_recent_account_observation(account_observed_at, self._settings.risk_account_observation_max_age_seconds)
         require_recent_quote()
+        require_recent_fx_quotes()
         if self._ib is not broker or self._paper_order_binding() != binding or self._ib is not broker:
             raise TradingValidationError("Broker session changed during order preparation")
         try:
             return broker.placeOrder(contract, order)
-        except (PreSendQuoteRejected, PreSendAccountObservationRejected) as exc:
+        except (PreSendQuoteRejected, PreSendAccountObservationRejected, PreSendFxObservationRejected) as exc:
             # Once placeOrder is entered, even an unexpectedly typed exception
             # cannot prove that the broker did not receive the order.
             raise TradingValidationError("Broker submission outcome is uncertain") from exc
@@ -1948,6 +1964,7 @@ class IBGatewayClient:
         broker_reference: str,
         market_quote_times: tuple[datetime | None, datetime | None] | None = None,
         account_observed_at: datetime | None = None,
+        fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None,
     ) -> Trade:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -1971,6 +1988,7 @@ class IBGatewayClient:
             broker_reference=broker_reference,
             market_quote_times=market_quote_times,
             account_observed_at=account_observed_at,
+            fx_quote_times=fx_quote_times,
         )
 
     async def place_bracket_order(
@@ -1991,6 +2009,7 @@ class IBGatewayClient:
         expected_con_id: int,
         broker_reference: str,
         account_observed_at: datetime | None = None,
+        fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None,
     ) -> list[Trade]:
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
@@ -2013,6 +2032,7 @@ class IBGatewayClient:
             expected_con_id=expected_con_id,
             broker_reference=broker_reference,
             account_observed_at=account_observed_at,
+            fx_quote_times=fx_quote_times,
         )
 
     async def place_position_exit_oca(

@@ -122,6 +122,7 @@ class ForexProductAdapter(ProductAdapter):
         broker_reference: str,
         market_quote_times: tuple[datetime | None, datetime | None] | None = None,
         account_observed_at: datetime | None = None,
+        fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id, "CASH")
@@ -138,7 +139,7 @@ class ForexProductAdapter(ProductAdapter):
             order.lmtPrice = limit_price
             order.auxPrice = stop_price
         return client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-0", market_quote_times=market_quote_times,
-            account_observed_at=account_observed_at, require_account_observation=True)
+            account_observed_at=account_observed_at, fx_quote_times=fx_quote_times, require_account_observation=True)
 
     async def place_bracket_order(
         self,
@@ -155,6 +156,7 @@ class ForexProductAdapter(ProductAdapter):
         expected_con_id: int,
         broker_reference: str,
         account_observed_at: datetime | None = None,
+        fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None,
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id, "CASH")
@@ -173,7 +175,8 @@ class ForexProductAdapter(ProductAdapter):
         for index, order in enumerate(orders):
             order.tif = time_in_force
             trades.append(client._place_bound_paper_order(qualified_contract, order, binding, f"{broker_reference}-{index}",
-                account_observed_at=account_observed_at, require_account_observation=(index == 0)))
+                account_observed_at=account_observed_at, fx_quote_times=fx_quote_times if index == 0 else None,
+                require_account_observation=(index == 0)))
         return trades
 
     async def place_position_exit_oca(

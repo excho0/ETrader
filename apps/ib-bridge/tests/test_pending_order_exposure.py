@@ -154,11 +154,16 @@ async def test_cross_currency_pending_stock_uses_live_quote(monkeypatch):
     trade.order.lmtPrice = 100
     async def live_quote(_client, *, account, from_currency, to_currency):
         assert (account, from_currency, to_currency) == ('DU123', 'EUR', 'USD')
-        return SimpleNamespace(session_generation=1, estimated_conversion_rate=1.1)
+        now = datetime.now(UTC)
+        return SimpleNamespace(session_generation=1, from_currency='EUR', estimated_conversion_rate=1.1,
+                               con_id=456, bid_received_at=now, ask_received_at=now, inverse=False)
     monkeypatch.setattr('app.services.trading.observe_fx_quote', live_quote)
     result = await exposure_for(orders=[trade])
     assert result.other_open_order_estimated_base_notional == pytest.approx(220)
     assert result.other_open_orders_unvalued == 0
+    assert len(result.other_open_order_fx_quotes) == 1
+    assert result.other_open_order_fx_quotes[0].currency == 'EUR'
+    assert result.other_open_order_fx_quotes[0].authorizes_execution is False
 
 
 async def test_cross_currency_pending_stock_stays_unvalued_when_live_quote_fails(monkeypatch):
@@ -171,3 +176,18 @@ async def test_cross_currency_pending_stock_stays_unvalued_when_live_quote_fails
     result = await exposure_for(orders=[trade])
     assert result.other_open_order_estimated_base_notional == 0
     assert result.other_open_orders_unvalued == 1
+
+
+async def test_cross_currency_pending_stock_stays_unvalued_when_quote_ages_during_scan(monkeypatch):
+    trade = open_order(total=2, remaining=2)
+    trade.contract = Contract(conId=999, secType='STK', currency='EUR')
+    trade.order.lmtPrice = 100
+    old = datetime(2020, 1, 1, tzinfo=UTC)
+    async def aged_quote(*_args, **_kwargs):
+        return SimpleNamespace(session_generation=1, from_currency='EUR', estimated_conversion_rate=1.1,
+                               con_id=456, bid_received_at=old, ask_received_at=old, inverse=False)
+    monkeypatch.setattr('app.services.trading.observe_fx_quote', aged_quote)
+    result = await exposure_for(orders=[trade])
+    assert result.other_open_order_estimated_base_notional == 0
+    assert result.other_open_orders_unvalued == 1
+    assert result.other_open_order_fx_quotes == []

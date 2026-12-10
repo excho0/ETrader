@@ -280,6 +280,26 @@ async def test_known_pre_send_rejection_does_not_block_other_request_ids(journal
     assert journal.begin('order', request('new-id'), account='DU123') is None
 
 
+async def test_pending_fx_pre_send_rejection_is_recorded_as_unsent(journal_db):
+    from app.core.errors import PreSendFxObservationRejected
+    service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    service._runtime = TradingRuntime()
+    async def binding(): return (1, 'DU123')
+    async def guardrails(_, *, expected_account):
+        return SimpleNamespace(policy_decision='allowed', con_id=1, account_summary_source='request_scoped',
+            account_summary_observed_at=datetime.now(UTC), bid_received_at=None, ask_received_at=None,
+            other_open_order_fx_quotes=[])
+    async def submit(*args, **kwargs): raise PreSendFxObservationRejected('stale pending FX quote')
+    service._capture_paper_order_binding = binding
+    service.get_execution_guardrails = guardrails
+    service._submit_normalized_order = submit
+    req = request('pending-fx-stale')
+    with pytest.raises(PreSendFxObservationRejected):
+        await service.submit_order(req)
+    assert journal.unresolved().intents == []
+    assert journal.begin('order', request('other-id'), account='DU123') is None
+
+
 async def test_failure_to_persist_pre_send_result_keeps_intent_blocking(journal_db, monkeypatch):
     from app.core.errors import PreSendQuoteRejected
     service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))

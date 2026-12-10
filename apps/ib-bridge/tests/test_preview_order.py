@@ -1052,6 +1052,16 @@ async def test_guardrails_show_invalid_account_receipt_as_blocked(source, timest
 async def test_cross_currency_guardrails_use_live_fx_quote_without_authorizing_order(monkeypatch):
     service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
     service._client._session_generation = 1
+    original_exposure = service.get_symbol_exposure
+    from app.models.trading import PendingOrderFxQuoteEvidence
+    async def exposure_with_pending_fx(**kwargs):
+        result = await original_exposure(**kwargs)
+        now = datetime.now(UTC)
+        return result.model_copy(update={'other_open_order_count': 1,
+            'other_open_order_base_currency': 'USD', 'other_open_order_estimated_base_notional': 10,
+            'other_open_order_fx_quotes': [PendingOrderFxQuoteEvidence(currency='ILS', conversion_rate=3.5,
+                contract_id=84002, bid_received_at=now, ask_received_at=now, session_generation=1, inverse=True)]})
+    service.get_symbol_exposure = exposure_with_pending_fx
     async def forbidden():
         raise AssertionError('execution risk must not read the uncorrelated FX cache')
     service._client.account_summary = forbidden
@@ -1069,6 +1079,8 @@ async def test_cross_currency_guardrails_use_live_fx_quote_without_authorizing_o
     assert guard.estimated_notional_base == pytest.approx(120.12)
     assert guard.fx_conversion_source == 'live_paper_quote' and guard.fx_conversion_contract_id == 84001
     assert guard.fx_conversion_inverse is False
+    assert guard.other_open_order_fx_quotes[0].currency == 'ILS'
+    assert guard.other_open_order_fx_quotes[0].contract_id == 84002
     assert any('revalidation at send time' in blocker for blocker in guard.blockers)
 
 
