@@ -1,5 +1,12 @@
 version: 2
 updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    labels: ['area:operations', 'dependencies']
+    exclude-paths:
+      - 'apps/ib-bridge/**'
   - package-ecosystem: github-actions
     directory: /
     schedule:

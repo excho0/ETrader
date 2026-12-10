@@ -21,7 +21,13 @@ submission switches off; it does not make ETrader ready for live trading.
 
 Use [`docker-compose.production.yml`](../docker-compose.production.yml) as an
 explicit production overlay. It requires a CI-published, digest-pinned bridge
-image and a protected bridge env file, removes the local build path, replaces
+image and pins both optional broker images by digest, and requires a protected
+bridge env file. This prevents a broker image tag from changing the software
+selected by a future rollout. Dependabot checks the Compose image references
+weekly; review each digest update before deploying it. The checked-in Gateway
+digest is a registry snapshot and has not been runtime-validated on this host.
+The TWS digest matches the image currently used by the running container. The
+overlay removes the local build path, replaces
 host port bindings with loopback-only bindings, sets `ENV=prod`, forces auth on
 and both bypasses off, configures the broker API as read-only, and disables
 Paper and LIVE order submission. It overrides the TWS `READ_ONLY_API` or Gateway
