@@ -26,6 +26,7 @@ from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
 from app.services.products.quote_values import generic_quote_values
 from app.services.bounded_execution_collector import BoundedExecutions
+from app.services.risk.fx_quote_observation import FxQuoteObservation, observe_fx_quote
 from app.db import (
     ApprovalMandateStore,
     AuditEventRecord,
@@ -3088,6 +3089,9 @@ class TradingService:
     async def get_cash_sizing(self, request: CashSizingRequest) -> CashSizingResponse:
         warnings: list[str] = []
         account = None
+        fx_observation: FxQuoteObservation | None = None
+        fx_conversion_rate: float | None = None
+        fx_conversion_source: Literal['same_currency', 'live_paper_quote'] | None = None
         quote_currency = request.currency.strip().upper()
         if request.instrument_type == 'forex':
             symbol = request.symbol.strip().upper()
@@ -3106,21 +3110,48 @@ class TradingService:
                 generation = self._client._session_generation
                 summary, _observed_at = await self._client.observe_account_summary(account=account)
                 base_currency = self._account_base_currency(summary, account)
-                fx_summary = await self._client.account_summary() if base_currency and quote_currency != base_currency else []
                 await self._verify_risk_session(generation, accounts, "Broker session changed during sizing")
             if self._preferred_account(summary) != account:
                 raise TradingValidationError("Account summary does not identify the managed account")
             base_currency = self._account_base_currency(summary, account)
             buying_power = self._base_currency_amount(summary, "BuyingPower", account, base_currency)
             net_liquidation = self._base_currency_amount(summary, "NetLiquidation", account, base_currency)
-            rate = 1.0 if base_currency and quote_currency == base_currency else self._exchange_rate_to_base(fx_summary, account, quote_currency)
-            if not account or not base_currency or rate is None or rate <= 0:
-                raise TradingValidationError("Account currency or exchange rate is unavailable for sizing")
-            buying_power = buying_power / rate if buying_power is not None else None
-            net_liquidation = net_liquidation / rate if net_liquidation is not None else None
+            required_amount = (buying_power if request.budget_type == 'buying_power_percent'
+                               else net_liquidation)
+            if required_amount is None:
+                label = 'Buying power' if request.budget_type == 'buying_power_percent' else 'Net liquidation'
+                raise TradingValidationError(f"{label} is unavailable")
+            if not account or not base_currency:
+                raise TradingValidationError("Account currency is unavailable for sizing")
+            if quote_currency == base_currency:
+                fx_conversion_rate = 1.0
+                fx_conversion_source = 'same_currency'
+            else:
+                # Account-summary ExchangeRate rows are cached, may be stale,
+                # and do not carry a request-correlated quote receipt time.
+                # Use only a live, uniquely qualified Paper quote. No cached or
+                # delayed fallback is permitted for cross-currency sizing.
+                fx_observation = await observe_fx_quote(
+                    self._client,
+                    account=account,
+                    from_currency=quote_currency,
+                    to_currency=base_currency,
+                )
+                if fx_observation.session_generation != generation:
+                    raise TradingValidationError("Broker session changed during sizing")
+                fx_conversion_rate = fx_observation.estimated_conversion_rate
+                fx_conversion_source = 'live_paper_quote'
+                await self._verify_risk_session(generation, accounts, "Broker session changed during sizing")
+            if (not isinstance(fx_conversion_rate, (int, float)) or isinstance(fx_conversion_rate, bool)
+                    or not math.isfinite(fx_conversion_rate) or fx_conversion_rate <= 0):
+                raise TradingValidationError("FX conversion quote is unavailable for sizing")
+            buying_power = buying_power / fx_conversion_rate if buying_power is not None else None
+            net_liquidation = net_liquidation / fx_conversion_rate if net_liquidation is not None else None
 
         if request.budget_type != "cash":
-            warnings.append("Account values and any cached exchange rates may be stale; sizing does not authorize orders")
+            warnings.append("Sizing is an estimate; account values are not freshness-verified and it does not authorize orders")
+            if fx_observation is not None:
+                warnings.append("FX conversion uses a live Paper quote and may change before execution; account-wide cash valuation is unverified")
 
         if request.budget_type == "cash":
             notional_budget = request.budget_value
@@ -3158,6 +3189,12 @@ class TradingService:
             notional_budget=notional_budget,
             budget_currency=quote_currency,
             account=account,
+            fx_conversion_source=fx_conversion_source,
+            fx_conversion_rate=fx_conversion_rate,
+            fx_conversion_contract_id=fx_observation.con_id if fx_observation else None,
+            fx_conversion_bid_received_at=fx_observation.bid_received_at if fx_observation else None,
+            fx_conversion_ask_received_at=fx_observation.ask_received_at if fx_observation else None,
+            fx_conversion_inverse=fx_observation.inverse if fx_observation else None,
             quantity_unit='base_currency_units' if request.instrument_type == 'forex' else 'shares',
             max_whole_shares=max_whole_shares,
             current_position=request.current_position,

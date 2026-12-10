@@ -489,46 +489,59 @@ async def test_live_guardrails_block_unimplemented_daily_limit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_percentage_sizing_converts_base_currency() -> None:
+async def test_percentage_sizing_uses_live_quote_instead_of_cached_exchange_rate(monkeypatch) -> None:
     service = StubTradingService(Settings(env="test"))
 
-    async def summary():
-        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="3300"),
-                SimpleNamespace(account="All", tag="ExchangeRate", currency="USD", value="3.3")]
+    observed = []
+    async def fx_quote(client, *, account, from_currency, to_currency):
+        observed.append((account, from_currency, to_currency))
+        return SimpleNamespace(session_generation=1, estimated_conversion_rate=3.3, con_id=12345,
+            bid_received_at=datetime.now(UTC), ask_received_at=datetime.now(UTC), inverse=False)
 
     async def accounts(): return ["DU123"]
-    async def observe(*, account): return await summary(), None
-    service._client.account_summary = summary
+    async def observe(*, account):
+        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="3300")], None
+    service._client.account_summary = lambda: pytest.fail("must not use cached ExchangeRate rows")
     service._client.observe_account_summary = observe
     service._client.managed_accounts = accounts
     service._client._session_generation = 1
     service._client.is_connected = lambda: True
+    monkeypatch.setattr("app.services.trading.observe_fx_quote", fx_quote)
     result = await service.get_cash_sizing(CashSizingRequest(symbol="AAPL", currency="USD", reference_price=10,
         budget_type="net_liquidation_percent", budget_value=10))
     assert result.notional_budget == pytest.approx(100)
     assert result.max_whole_shares == 10
-    assert any("may be stale" in warning for warning in result.warnings)
+    assert observed == [("DU123", "USD", "ILS")]
+    assert result.fx_conversion_source == "live_paper_quote"
+    assert result.fx_conversion_rate == pytest.approx(3.3)
+    assert result.fx_conversion_contract_id == 12345 and result.fx_conversion_inverse is False
+    assert any("account-wide cash valuation is unverified" in warning for warning in result.warnings)
 
 
 @pytest.mark.asyncio
-async def test_forex_pair_sizing_uses_pair_quote_currency() -> None:
+async def test_forex_pair_sizing_uses_pair_quote_currency_and_live_fx_quote(monkeypatch) -> None:
     service = StubTradingService(Settings(env="test"))
 
-    async def summary():
-        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="3000"),
-                SimpleNamespace(account="All", tag="ExchangeRate", currency="JPY", value="0.02")]
+    observed = []
+    async def fx_quote(client, *, account, from_currency, to_currency):
+        observed.append((account, from_currency, to_currency))
+        return SimpleNamespace(session_generation=1, estimated_conversion_rate=0.02, con_id=54321,
+            bid_received_at=datetime.now(UTC), ask_received_at=datetime.now(UTC), inverse=False)
 
     async def accounts(): return ["DU123"]
-    async def observe(*, account): return await summary(), None
-    service._client.account_summary = summary
+    async def observe(*, account):
+        return [SimpleNamespace(account="DU123", tag="NetLiquidation", currency="ILS", value="3000")], None
+    service._client.account_summary = lambda: pytest.fail("must not use cached ExchangeRate rows")
     service._client.observe_account_summary = observe
     service._client.managed_accounts = accounts
     service._client._session_generation = 1
     service._client.is_connected = lambda: True
+    monkeypatch.setattr("app.services.trading.observe_fx_quote", fx_quote)
     result = await service.get_cash_sizing(CashSizingRequest(instrument_type="forex", symbol="GBPJPY",
         currency="USD", reference_price=200, budget_type="net_liquidation_percent", budget_value=10))
     assert result.notional_budget == pytest.approx(15000)
     assert result.max_whole_shares == 75
+    assert observed == [("DU123", "JPY", "ILS")]
 
 
 @pytest.mark.asyncio
