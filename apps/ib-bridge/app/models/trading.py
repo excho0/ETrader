@@ -380,8 +380,11 @@ class GenericContractQuoteResponse(BaseModel):
     exchange: str
     data_mode: str
     bid: float | None = None
+    bid_size: float | None = None
     ask: float | None = None
+    ask_size: float | None = None
     last: float | None = None
+    last_size: float | None = None
     close: float | None = None
     quote_time: str | None = None
     model_greeks: OptionGreeks | None = None

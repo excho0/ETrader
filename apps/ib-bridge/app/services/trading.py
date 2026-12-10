@@ -606,7 +606,9 @@ class TradingService:
                 present_value_dividends=field("pvDividend", -1),
             )
         values = generic_quote_values(ticker)
-        bid, ask, last, close = (values[field] for field in ("bid", "ask", "last", "close"))
+        bid, bid_size, ask, ask_size, last, last_size, close = (
+            values[field] for field in ("bid", "bid_size", "ask", "ask_size", "last", "last_size", "close")
+        )
         quote_time = getattr(ticker, "time", None)
         model_greeks = greeks(getattr(ticker, "modelGreeks", None))
         sensitivity = None
@@ -625,7 +627,8 @@ class TradingService:
         return GenericContractQuoteResponse(
             con_id=contract.conId, sec_type=contract.secType, symbol=contract.symbol,
             currency=contract.currency, exchange=contract.exchange, data_mode=data_mode,
-            bid=bid, ask=ask, last=last, close=close,
+            bid=bid, bid_size=bid_size, ask=ask, ask_size=ask_size,
+            last=last, last_size=last_size, close=close,
             quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
             model_greeks=model_greeks, model_sensitivity=sensitivity,
             bid_greeks=greeks(getattr(ticker, "bidGreeks", None)),
