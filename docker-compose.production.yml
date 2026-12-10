@@ -1,5 +1,8 @@
 services:
   ib-gateway:
+    # Registry digest observed for the current `latest` tag on 2026-12-10.
+    # Gateway is an optional backend and has not been runtime-validated here.
+    image: ghcr.io/gnzsnz/ib-gateway:latest@sha256:d87c79dc1232803d409c65cb74da5c5696928d18bd95bad80598fbe6b86aa323
     environment:
       TWS_READ_ONLY_API: "yes"
     logging:
@@ -13,6 +16,8 @@ services:
       - "127.0.0.1:5900:5900"
 
   ib-tws:
+    # Exact image digest currently used by the running TWS container.
+    image: ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:320179192f78d259d16385a2d84d67581cd05428051b0a4805be10c3a75a6675
     environment:
       READ_ONLY_API: "yes"
     logging:
