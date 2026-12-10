@@ -26,9 +26,11 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
         "RISK_BLOCK_DELAYED_MARKET_ORDERS": "true",
         "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD": "true",
         "RISK_LIVE_REQUIRE_APPROVAL": "true",
+        "READ_ONLY_API": "yes",
     }
     env.update(environment or {})
-    return {"Config": {"Env": [f"{key}={value}" for key, value in env.items()]},
+    return {"Config": {"Image": "ghcr.io/gnzsnz/tws-rdesktop:stable",
+                        "Env": [f"{key}={value}" for key, value in env.items()]},
             "State": {"Running": True},
             "HostConfig": {
                 "NetworkMode": mode,
@@ -47,7 +49,37 @@ def test_safe_explicit_configuration_and_no_credential_leak():
     serialized = json.dumps(result)
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
     assert "does not verify" in result["notice"]
-    assert "broker-side read-only enforcement" in result["notice"]
+    assert "TWS/Gateway UI" in result["notice"]
+
+
+@pytest.mark.parametrize(
+    ("image", "environment", "expected"),
+    [
+        ("ghcr.io/gnzsnz/tws-rdesktop:stable", {"READ_ONLY_API": "no"}, "broker_api_read_only_unsafe"),
+        ("ghcr.io/gnzsnz/tws-rdesktop:stable", {}, "broker_api_read_only_unknown"),
+        ("ghcr.io/gnzsnz/tws-rdesktop:stable", {"TWS_READ_ONLY_API": "yes"}, "broker_api_read_only_unknown"),
+        ("ghcr.io/gnzsnz/ib-gateway:latest", {"TWS_READ_ONLY_API": "false"}, "broker_api_read_only_unsafe"),
+        ("ghcr.io/gnzsnz/ib-gateway:latest", {}, "broker_api_read_only_unknown"),
+        ("unknown/broker:latest", {"READ_ONLY_API": "yes"}, "broker_api_read_only_unknown"),
+    ],
+)
+def test_broker_api_read_only_is_selected_by_image_and_fails_closed(image, environment, expected):
+    broker = container()
+    broker["Config"]["Env"] = [
+        item for item in broker["Config"]["Env"]
+        if not item.startswith(("READ_ONLY_API=", "TWS_READ_ONLY_API="))
+    ]
+    broker["Config"]["Env"].extend(f"{key}={value}" for key, value in environment.items())
+    broker["Config"]["Image"] = image
+    result = assess(container(), broker)
+    assert expected in {item["code"] for item in result["findings"]}
+
+
+def test_broker_read_only_case_shadowing_is_ambiguous():
+    broker = container()
+    broker["Config"]["Env"].append("read_only_api=no")
+    result = assess(container(), broker)
+    assert "broker_environment_ambiguous" in {item["code"] for item in result["findings"]}
 
 
 def test_missing_docker_log_policy_fails_closed_for_both_containers():
