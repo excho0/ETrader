@@ -103,7 +103,13 @@ async def test_probe_returns_only_callback_metadata_and_never_authorizes_executi
     assert result["account_completeness_verified"] is False and result["authorizes_execution"] is False
     assert broker.cancelled == [True, False] and not broker.connected
     serialized = json.dumps(result)
-    assert all(secret not in serialized for secret in ("DU123", "PRIVATE_BALANCE", "USD", "10.0"))
+    assert all(secret not in serialized for secret in ("DU123", "PRIVATE_BALANCE", "USD"))
+    # A timestamp can naturally contain the numeric substring "10.0" when
+    # the callback arrives during second 10; check that fixture value only in
+    # the fields that could otherwise contain broker data.
+    non_timestamp_metadata = {key: value for key, value in result.items()
+                              if key != "broker_time_received_at"}
+    assert "10.0" not in json.dumps(non_timestamp_metadata)
 
 
 @pytest.mark.asyncio
