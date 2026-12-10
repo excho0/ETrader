@@ -35,6 +35,8 @@ class AccountMultiObservation:
 
 
 class AccountMultiObserver:
+    _MESSAGE_ID = 73  # accountUpdateMulti
+
     def __init__(self, client):
         self.client = client
         self.ib = client.ib
@@ -45,15 +47,15 @@ class AccountMultiObserver:
         self.original_row = self.ib.wrapper.accountUpdateMulti
         self.original_end = self.ib.wrapper.accountUpdateMultiEnd
         self.decoder = self.ib.client.decoder
-        self.original_decoder = self.decoder.handlers[73]
-        self.decoder.handlers[73] = self._decode_row
+        self.original_decoder = self.decoder.handlers[self._MESSAGE_ID]
+        self.decoder.handlers[self._MESSAGE_ID] = self._decode_row
         self.ib.wrapper.accountUpdateMulti = self._on_row
         self.ib.wrapper.accountUpdateMultiEnd = self._on_end
 
     def _hooks_intact(self):
         return (self.client.ib is self.ib
                 and self.ib.client.decoder is self.decoder
-                and self.decoder.handlers.get(73) == self._decode_row
+                and self.decoder.handlers.get(self._MESSAGE_ID) == self._decode_row
                 and self.ib.wrapper.accountUpdateMulti == self._on_row
                 and self.ib.wrapper.accountUpdateMultiEnd == self._on_end)
 
