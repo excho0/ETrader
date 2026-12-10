@@ -981,6 +981,17 @@ class AccountRiskSnapshotResponse(BaseModel):
                    "Broker collections may be incomplete; FX valuation and continuous freshness are not established.")
 
 
+class PendingOrderFxQuoteEvidence(BaseModel):
+    currency: str
+    conversion_rate: float
+    contract_id: int
+    bid_received_at: datetime
+    ask_received_at: datetime
+    session_generation: int
+    inverse: bool
+    authorizes_execution: bool = False
+
+
 class SymbolExposureResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = InstrumentType.STOCK
     symbol: str
@@ -1001,6 +1012,7 @@ class SymbolExposureResponse(InstrumentTypeAwareModel):
     other_open_orders_unvalued: int = 0
     other_open_order_base_currency: str | None = None
     other_open_order_estimated_base_notional: float = 0
+    other_open_order_fx_quotes: list[PendingOrderFxQuoteEvidence] = []
     net_open_order_quantity: float
     has_position: bool
     has_open_orders: bool
@@ -1149,6 +1161,7 @@ class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
     fx_conversion_bid_received_at: datetime | None = None
     fx_conversion_ask_received_at: datetime | None = None
     fx_conversion_inverse: bool | None = None
+    other_open_order_fx_quotes: list[PendingOrderFxQuoteEvidence] = []
     account_summary_source: Literal["request_scoped", "unavailable"] = "unavailable"
     account_summary_observed_at: datetime | None = None
     estimated_notional_base: float | None = None
