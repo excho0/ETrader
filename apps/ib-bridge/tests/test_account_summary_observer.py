@@ -48,6 +48,12 @@ class FakeBroker:
             self.ib.wrapper.accountSummary(req_id, 'DUOTHER', 'NetLiquidation', 'private', 'USD')
             self.ib.wrapper.accountSummaryEnd(req_id)
             return
+        if self.scenario in ('aggregate_and_direct', 'aggregate_only'):
+            if self.scenario == 'aggregate_and_direct':
+                self.ib.wrapper.accountSummary(req_id, 'DUSECRET', 'NetLiquidation', 'private', 'USD')
+            self.ib.wrapper.accountSummary(req_id, 'All', '$LEDGER', 'aggregate', 'USD')
+            self.ib.wrapper.accountSummaryEnd(req_id)
+            return
         count = MAX_ROWS + 1 if self.scenario == 'overflow' else 1
         for _ in range(count):
             self.ib.wrapper.accountSummary(req_id, 'DUSECRET', 'NetLiquidation', 'private', 'USD')
@@ -92,6 +98,24 @@ async def test_all_account_summary_rejects_unknown_owned_account():
 
     with pytest.raises(TradingConnectionError, match='unknown account'):
         await fake.bridge.observe_account_summary(account=None)
+
+
+async def test_aggregate_all_rows_are_excluded_from_account_scoped_observation():
+    fake = FakeBroker('aggregate_and_direct')
+
+    rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
+
+    assert [(row.account, row.tag, row.value) for row in rows] == [
+        ('DUSECRET', 'NetLiquidation', 'private'),
+    ]
+
+
+async def test_aggregate_only_observation_contains_no_unattributed_rows():
+    fake = FakeBroker('aggregate_only')
+
+    rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
+
+    assert rows == []
 
 
 @pytest.mark.parametrize('malformed', ['missing_currency', 'invalid_request_id'])
