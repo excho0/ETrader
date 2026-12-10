@@ -63,6 +63,7 @@ jobs:
           severity-cutoff: high
           fail-build: true
           output-format: table
+          cache-db: true
       - name: Test isolated non-root container
         run: |
           args=(--rm --network none
