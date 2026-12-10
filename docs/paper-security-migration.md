@@ -127,3 +127,53 @@ before reconnecting. If the bridge cannot write its database or logs, keep
 submission disabled and follow the prepared rollback. Replacing an image does
 not cancel outstanding broker orders. This proposed change has not been applied
 to the running deployment.
+
+## Copying the existing bridge data to a new UID-owned directory
+
+The current host directory is owned by a different UID/GID from the candidate
+image. Do not change the original directory's ownership. Once an off-host backup
+has been restored in a drill and a maintenance window is approved, copy the
+stopped bridge data into a separate directory and validate the copy before
+changing the protected Compose environment file:
+
+1. Record the active source mount and choose a new, empty target on the same
+   host. Verify the target is on the intended filesystem and that Docker's user
+   namespace maps container UID/GID `10001:10001` as expected. Stop only the
+   bridge during the approved window and confirm no other process writes to the
+   source.
+2. Create the target with restrictive permissions, copy all data, and assign
+   ownership only on the new target. Substitute the reviewed absolute paths;
+   keep the source path unchanged:
+
+   ```sh
+   sudo install -d -m 0700 /path/to/new/etrader-ib-bridge-data
+   sudo cp -a /path/to/current/etrader-ib-bridge-data/. /path/to/new/etrader-ib-bridge-data/
+   sudo chown -R 10001:10001 /path/to/new/etrader-ib-bridge-data
+   sudo chmod 0700 /path/to/new/etrader-ib-bridge-data
+   ```
+
+   Confirm that the copy contains no symlinks, sockets, devices or other special
+   files. The comparison below intentionally rejects those entries.
+3. With the bridge still stopped, run the normal preflight command with
+   `--candidate-data-dir` set to the new target and add
+   `--migration-source-dir` with the exact active source path. The preflight
+   requires the bridge to be in Docker's `exited` state, mounts both directories
+   read-only into a disposable container with no network, compares the complete
+   relative path set and SHA-256 of every file, and probes the target using the
+   candidate UID/GID. Look for `data_migration_copy_verified` and the absence
+   of `candidate_data_dir_access_unsafe` or
+   `data_migration_copy_unverified`. Other blockers are expected while the
+   bridge is deliberately stopped and production settings remain unresolved;
+   this copy check does not approve deployment.
+4. Only after reviewing the report, update the protected environment file to
+   point `IB_BRIDGE_DATA_DIR` at the new target. Retain the untouched source and
+   verified backup through the rollback period. Start the bridge only within
+   the approved window, then run preflight again **without**
+   `--migration-source-dir` and complete the read-only Paper identity,
+   connectivity, restart and order-state checks above. If any check fails,
+   stop the bridge and follow the prepared rollback; do not enable submissions.
+
+The read-only comparison proves that the two directories matched at the time
+of inspection. It does not prove that the off-host backup is restorable, that
+the source remained unchanged during the copy, or that the candidate can safely
+start. The backup drill and post-start checks remain separate requirements.
