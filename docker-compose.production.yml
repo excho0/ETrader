@@ -17,7 +17,7 @@ services:
 
   ib-tws:
     # Exact image digest currently used by the running TWS container.
-    image: ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:320179192f78d259d16385a2d84d67581cd05428051b0a4805be10c3a75a6675
+    image: ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9
     environment:
       READ_ONLY_API: "yes"
     logging:
