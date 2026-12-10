@@ -139,8 +139,8 @@ the probe performs no writes to the host directory. Provision a service-owned
 mount for the candidate UID/GID before rollout if this check fails. It does not
 change ownership or permissions.
 
-The example candidate itself currently fails the live-runtime preflight and is
-not ready to deploy. A conservative Paper deployment also does not resolve
+The pinned candidate failed a fresh live-runtime preflight with 19 blockers,
+so it is not ready to deploy. A conservative Paper deployment also does not resolve
 account-value freshness or FX exposure and cannot authorize LIVE orders.
 
 - Bind the bridge, broker API and remote desktop ports to loopback or an explicitly
