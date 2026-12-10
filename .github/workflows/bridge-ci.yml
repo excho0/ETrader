@@ -56,6 +56,13 @@ jobs:
           retention-days: 14
       - name: Build container
         run: docker build --build-arg "SOURCE_REVISION=$GITHUB_SHA" -t etrader-bridge-ci .
+      - name: Scan container for high and critical vulnerabilities
+        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        with:
+          image: etrader-bridge-ci
+          severity-cutoff: high
+          fail-build: true
+          output-format: table
       - name: Test isolated non-root container
         run: |
           args=(--rm --network none
