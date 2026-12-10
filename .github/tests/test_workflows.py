@@ -61,7 +61,9 @@ def test_published_image_and_sbom_are_attested_by_registry_digest() -> None:
     assert download['with']['name'] == 'etrader-image-sbom'
     assert download['with']['run-id'] == '${{ github.run_id }}'
     publish = next(step for step in steps if step.get('id') == 'publish_image')
-    assert 'docker buildx imagetools inspect' in publish['run']
+    assert 'docker push "$image:$COMMIT_SHA" > "$push_log" 2>&1' in publish['run']
+    assert "sed -nE 's/.*digest: (sha256:[a-f0-9]{64})" in publish['run']
+    assert 'docker buildx imagetools inspect' not in publish['run']
     assert '[[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]' in publish['run']
     attestations = [step for step in steps if step.get('name', '').startswith('Attest published image')]
     assert [step['name'] for step in attestations] == [

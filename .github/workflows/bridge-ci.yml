@@ -219,8 +219,13 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}/ib-bridge"
           docker image tag etrader-bridge-ci:latest "$image:$COMMIT_SHA"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$image:$COMMIT_SHA"
-          digest="$(docker buildx imagetools inspect "$image:$COMMIT_SHA" | awk '$1 == "Digest:" {print $2; exit}')"
+          push_log="$RUNNER_TEMP/etrader-ghcr-push.log"
+          if ! docker push "$image:$COMMIT_SHA" > "$push_log" 2>&1; then
+            cat "$push_log"
+            exit 1
+          fi
+          cat "$push_log"
+          digest="$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64})([[:space:]]|$).*/\1/p' "$push_log" | tail -n 1)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
