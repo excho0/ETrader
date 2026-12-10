@@ -29,6 +29,8 @@ TAGS = (
 
 
 class AccountSummaryObserver:
+    _MESSAGE_ID = 63  # accountSummary
+
     def __init__(self, client):
         self.client = client
         self.ib = client.ib
@@ -37,8 +39,8 @@ class AccountSummaryObserver:
         self.original = self.ib.wrapper.accountSummary
         self.original_end = self.ib.wrapper.accountSummaryEnd
         self.decoder = self.ib.client.decoder
-        self.original_decoder = self.decoder.handlers[63]
-        self.decoder.handlers[63] = self._decode_summary
+        self.original_decoder = self.decoder.handlers[self._MESSAGE_ID]
+        self.decoder.handlers[self._MESSAGE_ID] = self._decode_summary
         self.ib.wrapper.accountSummary = self._on_summary
         self.ib.wrapper.accountSummaryEnd = self._on_end
         self.poisoned_generation = None
@@ -46,7 +48,7 @@ class AccountSummaryObserver:
     def _hooks_intact(self):
         return (self.client.ib is self.ib
                 and self.ib.client.decoder is self.decoder
-                and self.decoder.handlers.get(63) == self._decode_summary
+                and self.decoder.handlers.get(self._MESSAGE_ID) == self._decode_summary
                 and self.ib.wrapper.accountSummary == self._on_summary
                 and self.ib.wrapper.accountSummaryEnd == self._on_end)
 

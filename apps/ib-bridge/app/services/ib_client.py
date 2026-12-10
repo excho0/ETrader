@@ -32,14 +32,18 @@ _MAX_DEPTH_VENUE_FRAME_CHARS = 1_048_576
 _MAX_NEWS_PROVIDER_ROWS = 512
 _MAX_NEWS_PROVIDER_FRAME_CHARS = 262_144
 _MAX_NEWS_ARTICLE_CHARS = 1_048_576
+_CONTRACT_DETAILS_MESSAGE_IDS = (10, 18)  # contractDetails, bondContractDetails
+_SYMBOL_SAMPLES_MESSAGE_ID = 79  # symbolSamples
 
 
 class _NewsArticleDecoderGuard:
     """Bound article bodies before the pinned SDK materializes NewsArticle."""
 
+    _MESSAGE_ID = 83
+
     def __init__(self, decoder) -> None:
         self.decoder = decoder
-        self.original = decoder.handlers.get(83)
+        self.original = decoder.handlers.get(self._MESSAGE_ID)
         if not callable(self.original):
             raise TradingConnectionError("News-article decoder is unavailable")
         self.abandoned_req_ids: set[int] = set()
@@ -66,15 +70,17 @@ class _NewsArticleDecoderGuard:
             return None
 
     def intact(self) -> bool:
-        return self.decoder.handlers.get(83) == self.decode
+        return self.decoder.handlers.get(self._MESSAGE_ID) == self.decode
 
 
 class _MarketDepthVenueDecoderGuard:
     """Bound the uncorrelated market-depth venue list before SDK allocation."""
 
+    _MESSAGE_ID = 80
+
     def __init__(self, decoder) -> None:
         self.decoder = decoder
-        self.original = decoder.handlers.get(80)
+        self.original = decoder.handlers.get(self._MESSAGE_ID)
         if not callable(self.original):
             raise TradingConnectionError("Market-depth venue decoder is unavailable")
         self.failed = False
@@ -112,15 +118,17 @@ class _MarketDepthVenueDecoderGuard:
             return None
 
     def intact(self) -> bool:
-        return self.decoder.handlers.get(80) == self.decode
+        return self.decoder.handlers.get(self._MESSAGE_ID) == self.decode
 
 
 class _NewsProvidersDecoderGuard:
     """Bound the request-ID-less news-provider catalog before SDK allocation."""
 
+    _MESSAGE_ID = 85
+
     def __init__(self, decoder) -> None:
         self.decoder = decoder
-        self.original = decoder.handlers.get(85)
+        self.original = decoder.handlers.get(self._MESSAGE_ID)
         if not callable(self.original):
             raise TradingConnectionError("News-provider decoder is unavailable")
         self.failed = False
@@ -153,7 +161,7 @@ class _NewsProvidersDecoderGuard:
             return None
 
     def intact(self) -> bool:
-        return self.decoder.handlers.get(85) == self.decode
+        return self.decoder.handlers.get(self._MESSAGE_ID) == self.decode
 
 
 def _contract_details_frame_is_bounded(fields: object) -> bool:
@@ -972,9 +980,9 @@ class IBGatewayClient:
             if self._news_providers_decoder is not decoder:
                 previous = self._news_providers_decoder_guard
                 if previous is not None and previous.intact():
-                    previous.decoder.handlers[85] = previous.original
+                    previous.decoder.handlers[_NewsProvidersDecoderGuard._MESSAGE_ID] = previous.original
                 guard = _NewsProvidersDecoderGuard(decoder)
-                decoder.handlers[85] = guard.decode
+                decoder.handlers[_NewsProvidersDecoderGuard._MESSAGE_ID] = guard.decode
                 self._news_providers_decoder = decoder
                 self._news_providers_decoder_guard = guard
             guard = self._news_providers_decoder_guard
@@ -1116,9 +1124,9 @@ class IBGatewayClient:
             if self._news_article_decoder is not decoder:
                 previous = self._news_article_decoder_guard
                 if previous is not None and previous.intact():
-                    previous.decoder.handlers[83] = previous.original
+                    previous.decoder.handlers[_NewsArticleDecoderGuard._MESSAGE_ID] = previous.original
                 guard = _NewsArticleDecoderGuard(decoder)
-                decoder.handlers[83] = guard.decode
+                decoder.handlers[_NewsArticleDecoderGuard._MESSAGE_ID] = guard.decode
                 self._news_article_decoder, self._news_article_decoder_guard = decoder, guard
             guard = self._news_article_decoder_guard
             if guard is None or not guard.intact():
@@ -1229,7 +1237,7 @@ class IBGatewayClient:
 
             decoder = broker.client.decoder
             handlers = decoder.handlers
-            message_ids = (10, 18)  # contractDetails and bondContractDetails
+            message_ids = _CONTRACT_DETAILS_MESSAGE_IDS
             originals = {message_id: handlers.get(message_id) for message_id in message_ids}
             if any(not callable(handler) for handler in originals.values()):
                 raise TradingConnectionError("Contract details decoder is unavailable")
@@ -1367,9 +1375,9 @@ class IBGatewayClient:
             if self._depth_venues_decoder is not decoder:
                 previous = self._depth_venues_decoder_guard
                 if previous is not None and previous.intact():
-                    previous.decoder.handlers[80] = previous.original
+                    previous.decoder.handlers[_MarketDepthVenueDecoderGuard._MESSAGE_ID] = previous.original
                 guard = _MarketDepthVenueDecoderGuard(decoder)
-                decoder.handlers[80] = guard.decode
+                decoder.handlers[_MarketDepthVenueDecoderGuard._MESSAGE_ID] = guard.decode
                 self._depth_venues_decoder = decoder
                 self._depth_venues_decoder_guard = guard
             guard = self._depth_venues_decoder_guard
@@ -1458,15 +1466,21 @@ class IBGatewayClient:
                 self._symbol_search_wrapper = broker.wrapper
                 self._symbol_search_original = broker.wrapper.symbolSamples
                 self._symbol_search_decoder = broker.client.decoder
-                self._symbol_search_original_decoder = self._symbol_search_decoder.handlers.get(79)
+                self._symbol_search_original_decoder = self._symbol_search_decoder.handlers.get(
+                    _SYMBOL_SAMPLES_MESSAGE_ID
+                )
                 if not callable(self._symbol_search_original_decoder):
                     raise TradingConnectionError("Symbol search decoder is unavailable")
-                self._symbol_search_decoder.handlers[79] = self._decode_symbol_samples_frame
+                self._symbol_search_decoder.handlers[
+                    _SYMBOL_SAMPLES_MESSAGE_ID
+                ] = self._decode_symbol_samples_frame
                 broker.wrapper.symbolSamples = self._on_symbol_samples
             elif (self._symbol_search_broker is not broker or self._symbol_search_wrapper is not broker.wrapper
                     or broker.wrapper.symbolSamples != self._on_symbol_samples
                     or broker.client.decoder is not self._symbol_search_decoder
-                    or self._symbol_search_decoder.handlers.get(79) != self._decode_symbol_samples_frame):
+                    or self._symbol_search_decoder.handlers.get(
+                        _SYMBOL_SAMPLES_MESSAGE_ID
+                    ) != self._decode_symbol_samples_frame):
                 raise TradingValidationError("Symbol search client changed; create a new client")
             wrapper = broker.wrapper
             if self._symbol_search_generation != generation:
@@ -1493,7 +1507,9 @@ class IBGatewayClient:
             if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
                     or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples
                     or broker.client.decoder is not self._symbol_search_decoder
-                    or self._symbol_search_decoder.handlers.get(79) != self._decode_symbol_samples_frame):
+                    or self._symbol_search_decoder.handlers.get(
+                        _SYMBOL_SAMPLES_MESSAGE_ID
+                    ) != self._decode_symbol_samples_frame):
                 raise TradingValidationError("Broker session changed during symbol search")
             req_id = broker.client.getReqId()
             if (not isinstance(req_id, int) or isinstance(req_id, bool) or not 0 < req_id < 2_147_483_647
@@ -1529,7 +1545,9 @@ class IBGatewayClient:
             if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
                     or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples
                     or broker.client.decoder is not self._symbol_search_decoder
-                    or self._symbol_search_decoder.handlers.get(79) != self._decode_symbol_samples_frame):
+                    or self._symbol_search_decoder.handlers.get(
+                        _SYMBOL_SAMPLES_MESSAGE_ID
+                    ) != self._decode_symbol_samples_frame):
                 raise TradingValidationError("Broker session changed during symbol search")
             if result is None:
                 raise TradingConnectionError("Broker symbol search returned no response")
