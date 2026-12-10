@@ -28,6 +28,7 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
     ib = client.ib
     request_id = None
     original_callback = None
+    original_end = None
     listener = None
     sent = False
     try:
@@ -39,6 +40,7 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
             raise TradingValidationError('A sole matching Paper account is required')
         generation = client._session_generation
         original_callback = ib.wrapper.accountUpdateMulti
+        original_end = ib.wrapper.accountUpdateMultiEnd
         categories = {'selected': 0, 'aggregate': 0, 'other': 0}
         tag_counts = {tag: 0 for tag in TAGS}
         model_rows = {'empty': 0, 'nonempty': 0}
@@ -47,10 +49,11 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
         request_failed = False
         finished = False
         not_ready = False
-        ready_marker_seen = False
+        account_ready_key_seen = False
+        end_marker_seen = False
 
         def capture(callback_id, account, model, tag, value, currency):
-            nonlocal rows, overflow, not_ready, ready_marker_seen
+            nonlocal rows, overflow, not_ready, account_ready_key_seen
             if callback_id != request_id:
                 original_callback(callback_id, account, model, tag, value, currency)
                 return
@@ -67,7 +70,7 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
                 if tag in tag_counts and currency not in ('', 'BASE'):
                     tag_counts[tag] += 1
                 if tag == 'accountReady':
-                    ready_marker_seen = True
+                    account_ready_key_seen = True
                     if str(value).strip().lower() in ('false', '0'):
                         not_ready = True
 
@@ -76,8 +79,15 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
             if callback_id == request_id:
                 request_failed = True
 
+        def capture_end(callback_id):
+            nonlocal end_marker_seen
+            if callback_id == request_id:
+                end_marker_seen = True
+            original_end(callback_id)
+
         listener = on_error
         ib.wrapper.accountUpdateMulti = capture
+        ib.wrapper.accountUpdateMultiEnd = capture_end
         ib.errorEvent.connect(listener)
         request_id = ib.client.getReqId()
         if not isinstance(request_id, int) or isinstance(request_id, bool) or request_id <= 0:
@@ -87,7 +97,7 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
         ib.client.reqAccountUpdatesMulti(request_id, accounts[0], '', ledger_only)
         await asyncio.wait_for(future, timeout=settings.ib_request_timeout_seconds)
         finished = True
-        if request_failed or overflow:
+        if request_failed or overflow or not end_marker_seen:
             raise TradingValidationError('Account observation failed or exceeded the row limit')
         if (not client.is_connected() or client._session_generation != generation or client.connected_mode != 'paper'
                 or list(await client.managed_accounts()) != accounts or not client.is_connected()
@@ -95,7 +105,8 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
             raise TradingValidationError('Paper session changed during account observation')
         return {'status': 'observed', 'ledger_only': ledger_only, 'row_count': rows,
                 'account_scope_counts': categories, 'selected_model_counts': model_rows,
-                'selected_per_currency_tag_counts': tag_counts, 'ready_marker_seen': ready_marker_seen,
+                'selected_per_currency_tag_counts': tag_counts, 'account_ready_key_seen': account_ready_key_seen,
+                'end_marker_seen': end_marker_seen,
                 'not_ready_reported': not_ready,
                 'coverage_verified': False, 'value_freshness_verified': False, 'authorizes_execution': False,
                 'notice': 'Callback counts do not prove completeness, valuation freshness, or trading readiness.'}
@@ -113,6 +124,8 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
                 finally:
                     if original_callback is not None:
                         ib.wrapper.accountUpdateMulti = original_callback
+                    if original_end is not None:
+                        ib.wrapper.accountUpdateMultiEnd = original_end
 
 
 async def inspect_paper_account_multi_observer(settings: Settings, *, explicit_client_id: str | None,
@@ -136,7 +149,8 @@ async def inspect_paper_account_multi_observer(settings: Settings, *, explicit_c
                 counts[row.tag] += 1
         return {'status': 'observed', 'source': 'isolated_observer', 'ledger_only': ledger_only,
                 'row_count': len(observation.rows), 'selected_per_currency_tag_counts': counts,
-                'ready_marker_seen': observation.ready_marker_seen,
+                'account_ready_key_seen': observation.account_ready_key_seen,
+                'end_marker_seen': observation.end_marker_seen,
                 'coverage_verified': observation.completeness_verified,
                 'value_freshness_verified': observation.broker_value_freshness_verified,
                 'authorizes_execution': observation.authorizes_execution,
@@ -171,8 +185,10 @@ async def compare_paper_account_multi_modes(settings: Settings, *, explicit_clie
                                          max_age_seconds=settings.risk_account_observation_max_age_seconds,
                                          max_separation_seconds=10.0)
         return {'status': 'observed', 'counts_by_tag': result.counts,
-                'ledger_ready_marker_seen': result.ledger_ready_marker_seen,
-                'full_ready_marker_seen': result.full_ready_marker_seen,
+                'ledger_account_ready_key_seen': result.ledger_account_ready_key_seen,
+                'full_account_ready_key_seen': result.full_account_ready_key_seen,
+                'ledger_end_marker_seen': result.ledger_end_marker_seen,
+                'full_end_marker_seen': result.full_end_marker_seen,
                 'coverage_verified': result.completeness_verified,
                 'value_freshness_verified': result.broker_value_freshness_verified,
                 'independently_corroborated': result.independently_corroborated,

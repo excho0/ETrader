@@ -17,8 +17,10 @@ TAGS = ('CashBalance', 'TotalCashBalance', 'ExchangeRate')
 class FxObservationComparison:
     # Tags and counts only: no account, currency, balance or exchange-rate values.
     counts: dict[str, dict[str, int]]
-    ledger_ready_marker_seen: bool
-    full_ready_marker_seen: bool
+    ledger_account_ready_key_seen: bool
+    full_account_ready_key_seen: bool
+    ledger_end_marker_seen: bool = False
+    full_end_marker_seen: bool = False
     completeness_verified: bool = False
     broker_value_freshness_verified: bool = False
     independently_corroborated: bool = False
@@ -70,9 +72,10 @@ def compare_fx_observations(ledger: AccountMultiObservation, full: AccountMultiO
             or not re.fullmatch(r"[0-9a-f]{32}", ledger.observer_session_id)
             or full.observer_session_id != ledger.observer_session_id
             or ledger.ledger_only is not True or full.ledger_only is not False
+            or ledger.end_marker_seen is not True or full.end_marker_seen is not True
             or type(ledger.request_id) is not int or type(full.request_id) is not int
             or ledger.request_id <= 0 or full.request_id <= 0 or ledger.request_id == full.request_id):
-        raise TradingValidationError('FX account observations have ambiguous identity, mode, or session')
+        raise TradingValidationError('FX account observations have ambiguous identity, mode, session, or completion')
     try:
         invalid_limits = (not isinstance(max_age_seconds, (int, float)) or isinstance(max_age_seconds, bool)
                           or not isinstance(max_separation_seconds, (int, float)) or isinstance(max_separation_seconds, bool)
@@ -96,8 +99,10 @@ def compare_fx_observations(ledger: AccountMultiObservation, full: AccountMultiO
             or not math.isfinite(separation) or separation < 0 or separation > max_separation_seconds):
         raise TradingValidationError('FX account observations are stale, reversed, or too far apart')
     counts = compare_account_value_rows(ledger.rows, account, full.rows, account)
-    return FxObservationComparison(counts=counts, ledger_ready_marker_seen=ledger.ready_marker_seen,
-                                   full_ready_marker_seen=full.ready_marker_seen)
+    return FxObservationComparison(counts=counts, ledger_account_ready_key_seen=ledger.account_ready_key_seen,
+                                   full_account_ready_key_seen=full.account_ready_key_seen,
+                                   ledger_end_marker_seen=ledger.end_marker_seen,
+                                   full_end_marker_seen=full.end_marker_seen)
 
 
 def compare_account_value_rows(left_rows: tuple[AccountValue, ...], left_account: str,
