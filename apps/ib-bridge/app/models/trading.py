@@ -1069,6 +1069,9 @@ class PortfolioRiskItem(BaseModel):
     option_downside_estimate: float | None = Field(default=None, description=(
         "Scenario amount in the contract currency. For long options this is current mark value; for short puts it is strike notional."
     ))
+    futures_pnl_per_price_point: float | None = Field(default=None, description=(
+        "Signed P&L sensitivity for a one-price-point move, in the contract currency; not total futures risk or margin."
+    ))
     notional_base_currency: float | None = None
     concentration_percent: float | None = None
     fx_conversion_source: Literal["same_currency", "live_paper_quote"] | None = None
