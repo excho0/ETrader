@@ -321,11 +321,24 @@ class ComboQuoteRequest(BaseModel):
     legs: list[ContractComboLeg] = Field(min_length=2, max_length=8)
 
 
+class QualifiedComboQuoteLeg(ContractComboLeg):
+    """A submitted combo leg plus identity returned by IBKR contract details."""
+    sec_type: str = Field(min_length=1, max_length=24)
+    symbol: str = Field(max_length=128)
+    currency: str = Field(max_length=12)
+    local_symbol: str = Field(default="", max_length=128)
+    trading_class: str = Field(default="", max_length=64)
+    expiry: str = Field(default="", max_length=8)
+    strike: float = Field(default=0, allow_inf_nan=False)
+    right: str = Field(default="", max_length=4)
+    multiplier: str = Field(default="", max_length=24)
+
+
 class ComboQuoteResponse(BaseModel):
     symbol: str
     currency: str
     exchange: str
-    legs: list[ContractComboLeg]
+    legs: list[QualifiedComboQuoteLeg]
     data_mode: str
     bid: float | None = None
     bid_size: float | None = None
@@ -334,7 +347,7 @@ class ComboQuoteResponse(BaseModel):
     quote_time: str | None = None
     quote_available: bool
     availability_note: str | None = None
-    notice: str = ("Broker-reported combination quote for the supplied legs; quote freshness, "
+    notice: str = ("Broker-reported combination quote for broker-qualified legs; quote freshness, "
                    "leg entitlements and execution or risk support are not established.")
 
 

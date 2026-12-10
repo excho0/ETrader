@@ -1,11 +1,25 @@
+import ast
+import inspect
+import textwrap
+
 import pytest
-from ib_async import Ticker
+from ib_async import Contract, ContractDetails, Ticker
 from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.models.trading import ComboQuoteRequest
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
+
+
+def ib_async_factory_types():
+    tree = ast.parse(textwrap.dedent(inspect.getsource(Contract.create)))
+    factory_maps = [node.func.value for node in ast.walk(tree)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == 'get' and isinstance(node.func.value, ast.Dict)]
+    assert len(factory_maps) == 1, 'ib_async Contract.create mapping changed; review combo quote coverage'
+    return {key.value for key in factory_maps[0].keys
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value}
 
 
 def request():
@@ -15,12 +29,20 @@ def request():
     ])
 
 
+def qualify(client):
+    async def discover(query):
+        return [ContractDetails(contract=Contract(
+            conId=query.con_id, secType='STK', symbol=f'LEG{query.con_id}', currency='USD', exchange='SMART'))]
+    client.discover_contracts = discover
+
+
 @pytest.mark.asyncio
 async def test_combo_quote_preserves_leg_identity_and_signed_sized_prices():
     client = IBGatewayClient(Settings(env='test'))
     async def connected(): pass
     client.ensure_connected = connected
     client.is_connected = lambda: True
+    qualify(client)
     calls = []
     async def data(contract, *, market_data_type, signed_quotes, require_sized_sides):
         calls.append((contract, market_data_type, signed_quotes, require_sized_sides))
@@ -38,6 +60,8 @@ async def test_combo_quote_preserves_leg_identity_and_signed_sized_prices():
     assert [(leg.conId, leg.ratio, leg.action, leg.exchange) for leg in contract.comboLegs] == [
         (10, 1, 'BUY', 'SMART'), (20, 2, 'SELL', 'SMART')]
     assert [leg.con_id for leg in result.legs] == [10, 20]
+    assert [leg.sec_type for leg in result.legs] == ['STK', 'STK']
+    assert [leg.symbol for leg in result.legs] == ['LEG10', 'LEG20']
     assert 'freshness' in result.notice
 
 
@@ -47,6 +71,7 @@ async def test_combo_quote_fallback_and_unsized_sentinel():
     async def connected(): pass
     client.ensure_connected = connected
     client.is_connected = lambda: True
+    qualify(client)
     calls = []
     async def data(contract, *, market_data_type, signed_quotes, require_sized_sides):
         calls.append(market_data_type)
@@ -81,9 +106,52 @@ async def test_combo_quote_rejects_reconnect():
         return Ticker()
     client.ensure_connected = connected
     client.is_connected = lambda: True
+    qualify(client)
     client.request_market_data = data
     with pytest.raises(TradingValidationError, match='session changed'):
         await client.combo_contract_quote(request())
+
+
+@pytest.mark.parametrize('sec_type', sorted(ib_async_factory_types() - {'BAG', 'CONTFUT', 'NEWS'}))
+@pytest.mark.asyncio
+async def test_combo_quote_keeps_open_world_support_for_individual_factory_types(sec_type):
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    async def discover(query):
+        return [ContractDetails(contract=Contract(conId=query.con_id, secType=sec_type,
+                                                   symbol='ABC', currency='USD', exchange='SMART'))]
+    client.discover_contracts = discover
+    async def data(*args, **kwargs):
+        ticker = Ticker()
+        ticker.bid, ticker.bidSize = 1, 1
+        return ticker
+    client.request_market_data = data
+
+    _, _, _, _, resolved = await client.combo_contract_quote(request())
+    assert [leg.secType for leg in resolved] == [sec_type, sec_type]
+
+
+@pytest.mark.parametrize('sec_type', ['BAG', 'CONTFUT', 'FUT+CONTFUT', 'NEWS'])
+@pytest.mark.asyncio
+async def test_combo_quote_rejects_non_individual_leg_types_before_market_data(sec_type):
+    from app.core.errors import TradingValidationError
+
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    async def discover(query):
+        return [ContractDetails(contract=Contract(conId=query.con_id, secType=sec_type,
+                                                   symbol='ABC', currency='USD'))]
+    client.discover_contracts = discover
+    calls = []
+    async def data(*args, **kwargs): calls.append(True)
+    client.request_market_data = data
+    with pytest.raises(TradingValidationError, match='not an individual'):
+        await client.combo_contract_quote(request())
+    assert not calls
 
 
 @pytest.mark.asyncio
@@ -128,7 +196,9 @@ def test_combo_quote_api_requires_read_scope():
     async def quote(query):
         ticker = Ticker()
         ticker.bid, ticker.bidSize = -1, 2
-        return contract, ticker, 'delayed', None
+        legs = [Contract(secType='STK', conId=leg.con_id, symbol=f'LEG{leg.con_id}', currency='USD')
+                for leg in query.legs]
+        return contract, ticker, 'delayed', None, legs
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(combo_contract_quote=quote)
     app = FastAPI()
