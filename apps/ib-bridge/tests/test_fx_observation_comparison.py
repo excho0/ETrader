@@ -18,7 +18,7 @@ def observations():
     left = AccountMultiObservation(account='DU123', rows=(row('CashBalance', '1.00', 'EUR'),
         row('TotalCashBalance', '-10', 'USD'), row('ExchangeRate', '1.25', 'EUR')),
         session_generation=1, observer_session_id='a' * 32, request_id=123, ledger_only=True,
-        observed_at=now - timedelta(seconds=2), ready_marker_seen=False)
+        observed_at=now - timedelta(seconds=2), account_ready_key_seen=False, end_marker_seen=True)
     right = replace(left, rows=(row('CashBalance', '1.0', 'EUR'), row('TotalCashBalance', '-11', 'USD'),
         row('ExchangeRate', '1.250', 'EUR')), request_id=124, ledger_only=False,
         observed_at=now - timedelta(seconds=1))
@@ -38,6 +38,7 @@ def test_exact_decimal_comparison_reports_counts_only_without_authority():
     assert result.counts['TotalCashBalance']['different'] == 1
     assert result.counts['ExchangeRate']['matched'] == 1
     assert not result.completeness_verified and not result.broker_value_freshness_verified
+    assert result.ledger_end_marker_seen and result.full_end_marker_seen
     assert not result.independently_corroborated and not result.authorizes_execution
     assert all(secret not in repr(result) for secret in ('DU123', 'EUR', 'USD', '1.25', '-10'))
 
@@ -92,3 +93,9 @@ def test_sequential_receipt_bound_does_not_claim_broker_freshness():
     with pytest.raises(TradingValidationError):
         compare(left, right, max_age_seconds=10 ** 1000)
     assert not compare(left, right).broker_value_freshness_verified
+
+
+def test_incomplete_stream_without_account_update_end_marker_is_rejected():
+    left, right = observations()
+    with pytest.raises(TradingValidationError, match='completion'):
+        compare(left, replace(right, end_marker_seen=False))

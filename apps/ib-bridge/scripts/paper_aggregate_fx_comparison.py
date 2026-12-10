@@ -114,7 +114,8 @@ async def inspect_paper_aggregate_fx_comparison(settings: Settings, *, explicit_
                         'selected_only': item['ledger_only'], 'aggregate_only': item['full_only'],
                         'ambiguous': item['ambiguous']} for tag, item in raw_counts.items()}
         return {'status': 'observed', 'full_account_values': full_account_values, 'counts_by_tag': counts,
-                'selected_ready_marker_seen': selected.ready_marker_seen,
+                'selected_account_ready_key_seen': selected.account_ready_key_seen,
+                'selected_end_marker_seen': selected.end_marker_seen,
                 'aggregate_attributed_to_selected': False, 'coverage_verified': False,
                 'value_freshness_verified': False, 'independently_corroborated': False,
                 'authorizes_execution': False,
