@@ -1,5 +1,7 @@
 services:
   ib-gateway:
+    environment:
+      TWS_READ_ONLY_API: "yes"
     logging:
       driver: local
       options:
@@ -11,6 +13,8 @@ services:
       - "127.0.0.1:5900:5900"
 
   ib-tws:
+    environment:
+      READ_ONLY_API: "yes"
     logging:
       driver: local
       options:
