@@ -37,7 +37,7 @@ def test_published_image_changes_only_for_runtime_or_build_inputs() -> None:
           }
         }}};
         const context = {repo: {owner: 'owner', repo: 'repo'},
-          payload: {workflow_run: {head_sha: 'head'}}};
+          sha: 'head'};
         const core = {setOutput: (key, value) => outputs[key] = value, info: () => {}, warning: () => {}};
         await run(github, context, core);
         if (outputs.publish !== expected) throw Error(`expected ${expected}, got ${outputs.publish}`);
@@ -50,6 +50,33 @@ def test_published_image_changes_only_for_runtime_or_build_inputs() -> None:
       })().catch(e => { console.error(e); process.exit(1); });
     """
     subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
+
+
+def test_published_image_and_sbom_are_attested_by_registry_digest() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'publish-image.yml').read_text())
+    assert workflow['permissions']['id-token'] == 'write'
+    assert workflow['permissions']['attestations'] == 'write'
+    steps = workflow['jobs']['publish']['steps']
+    download = next(step for step in steps if step.get('name') == 'Download SBOM for the tested image')
+    assert download['if'] == "steps.release_inputs.outputs.publish == 'true'"
+    assert download['with']['name'] == 'etrader-image-sbom'
+    assert download['with']['run-id'] == '${{ github.run_id }}'
+    publish = next(step for step in steps if step.get('id') == 'publish_image')
+    assert 'docker buildx imagetools inspect' in publish['run']
+    assert '[[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]' in publish['run']
+    attestations = [step for step in steps if step.get('name', '').startswith('Attest published image')]
+    assert [step['name'] for step in attestations] == [
+        'Attest published image provenance', 'Attest published image SBOM',
+    ]
+    for step in attestations:
+        assert step['with']['subject-name'] == '${{ steps.publish_image.outputs.image }}'
+        assert step['with']['subject-digest'] == '${{ steps.publish_image.outputs.digest }}'
+        assert step['with']['push-to-registry'] is True
+    assert 'sbom-path' not in attestations[0]['with']
+    assert attestations[1]['with']['sbom-path'] == '${{ runner.temp }}/etrader-image-sbom/etrader-image.spdx.json'
+    ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
+    assert any(step.get('with', {}).get('name') == 'etrader-image-sbom'
+               for step in ci['jobs']['test']['steps'])
 
 
 def test_pr_template_explains_default_and_stacked_targets() -> None:
