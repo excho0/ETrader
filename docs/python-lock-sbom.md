@@ -7,14 +7,35 @@ The export can include platform-conditional packages and omits operating-system
 packages, the Python base image, and other container contents. The `uv` SBOM
 export format is experimental; review output when upgrading `uv`.
 
-CI also scans its locally built image with a pinned Syft version and publishes a
-separate `etrader-image-sbom` SPDX artifact. It describes the image built in that
-CI run. For successful pushes to `dev`, that same tested image is transferred
-to the publish workflow and pushed to GHCR; the transfer uses an unsigned
-manifest and SHA-256 checksum, not a provenance attestation. The SBOM is not
-automatically tied to any image later deployed. Inspect its scope and associate
-the deployment with a reviewed image digest. For a release,
-separately scan for vulnerabilities and produce and verify release provenance.
-Do not treat either inventory alone as proof of a vulnerability-free or
-reproducible image. Track that work in
+CI also scans its locally built image with a pinned Syft version and uploads an
+`etrader-image-sbom` SPDX artifact. On successful pushes to `dev`, the Bridge CI
+publish job downloads the tested image and SBOM from that same run, verifies the
+image transfer, pushes the image to GHCR, then publishes GitHub artifact
+attestations for the image provenance and SPDX SBOM. Both
+attestations bind to the digest read back from GHCR after the push. The
+attestation action is pinned to a verified release commit.
+
+Verify the published image with GitHub CLI:
+
+```sh
+gh attestation verify oci://ghcr.io/excho0/etrader/ib-bridge@sha256:<digest> \
+  -R excho0/ETrader
+```
+
+The Dockerfile pins the official Python 3.13 slim base by manifest digest.
+Bridge CI currently builds and tests the final image on `linux/amd64`; no
+multi-platform release is claimed. A deliberate base-image update means
+reviewing the official Python image's supported tags and digest, updating the
+pin, then passing the full build, scan and isolated smoke checks before
+publication. Debian packages are upgraded from the current Debian repositories
+at build time and the resulting image is scanned for fixed high and critical
+vulnerabilities. This favors timely OS security fixes over bit-for-bit rebuilds;
+APT repository state and package contents remain variable inputs and are not
+snapshot-pinned.
+
+The Python dependency SBOM is lock-derived; the image SBOM includes the built
+container. Neither an SBOM nor a provenance attestation proves the image is
+vulnerability-free, safe to deploy, or bit-for-bit reproducible. Consumers
+must verify the attestation and review the exact image digest they deploy.
+Track remaining base-image, OS-package and rebuild variability work in
 [issue #256](https://github.com/excho0/ETrader/issues/256).
