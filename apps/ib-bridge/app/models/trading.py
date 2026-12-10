@@ -10,7 +10,9 @@ from app.core.instrument_types import InstrumentType, ensure_supported_instrumen
 class InstrumentTypeAwareModel(BaseModel):
     @field_validator("instrument_type", check_fields=False)
     @classmethod
-    def validate_instrument_type(cls, value: str | InstrumentType) -> InstrumentType:
+    def validate_instrument_type(cls, value: str | InstrumentType | None) -> InstrumentType | None:
+        if value is None:
+            return None
         return ensure_supported_instrument_type(value)
 
     @model_validator(mode="after")
@@ -551,12 +553,19 @@ class QualifiedContractResponse(InstrumentTypeAwareModel):
 
 
 class PositionResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+    instrument_type: InstrumentType | None = None
+    sec_type: str = ""
     account: str
     con_id: int | None = Field(default=None, gt=0)
     symbol: str
     exchange: str
     primary_exchange: str | None = None
+    local_symbol: str = ""
+    trading_class: str = ""
+    expiry: str = ""
+    strike: float | None = None
+    right: str = ""
+    multiplier: str = ""
     currency: str
     position: float
     average_cost: float
@@ -1731,7 +1740,15 @@ class PositionActionPlanResponse(BaseModel):
 
 
 class OpenOrderResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+    instrument_type: InstrumentType | None = None
+    sec_type: str = ""
+    con_id: int | None = Field(default=None, gt=0)
+    local_symbol: str = ""
+    trading_class: str = ""
+    expiry: str = ""
+    strike: float | None = None
+    right: str = ""
+    multiplier: str = ""
     order_id: str
     perm_id: str
     client_id: int
