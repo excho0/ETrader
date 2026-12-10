@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install uv
-        run: python -m pip install uv==0.11.22
+        run: python -m pip install uv==0.13.13
       - name: Install dependencies
         run: uv sync --frozen
       - name: Lint
@@ -56,6 +56,15 @@ jobs:
           retention-days: 14
       - name: Build container
         run: docker build --build-arg "SOURCE_REVISION=$GITHUB_SHA" -t etrader-bridge-ci .
+      - name: Scan container for high and critical vulnerabilities
+        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        with:
+          image: etrader-bridge-ci
+          severity-cutoff: high
+          fail-build: true
+          output-format: table
+          cache-db: true
+          only-fixed: true
       - name: Test isolated non-root container
         run: |
           args=(--rm --network none

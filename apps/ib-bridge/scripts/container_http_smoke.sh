@@ -15,12 +15,28 @@ set -eu
 [ "${ENABLE_PAPER_MARGIN_PREVIEW:-}" = false ]
 [ "${MCP_HTTP_LOCALHOST_AUTH_BYPASS:-}" = false ]
 [ "${MCP_STDIO_AUTH_BYPASS:-}" = false ]
+http_status() {
+    python - "$1" "${2:-GET}" "${3:-}" <<'PYHTTP'
+import sys
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+request = Request(sys.argv[1], method=sys.argv[2])
+if sys.argv[3]:
+    request.add_header("Authorization", f"Bearer {sys.argv[3]}")
+try:
+    with urlopen(request, timeout=2) as response:
+        print(response.status)
+except HTTPError as error:
+    print(error.code)
+PYHTTP
+}
 uvicorn app.main:app --host 0.0.0.0 --port 8040 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 ready=false
 for attempt in $(seq 1 30); do
-    if curl --fail --silent --output /dev/null http://127.0.0.1:8040/api/v1/health; then
+    if [ "$(http_status http://127.0.0.1:8040/api/v1/health)" = 200 ]; then
         ready=true
         break
     fi
@@ -28,7 +44,7 @@ for attempt in $(seq 1 30); do
 done
 [ "$ready" = true ]
 base=http://127.0.0.1:8040/api/v1/trading
-[ "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/instruments/supported")" = 401 ]
-[ "$(curl --silent --output /dev/null --write-out '%{http_code}' -H "Authorization: Bearer $AUTH_AGENT_TOKEN" "$base/instruments/supported")" = 200 ]
-[ "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST -H "Authorization: Bearer $AUTH_AGENT_TOKEN" "$base/orders/cancel-all")" = 403 ]
+[ "$(http_status "$base/instruments/supported")" = 401 ]
+[ "$(http_status "$base/instruments/supported" GET "$AUTH_AGENT_TOKEN")" = 200 ]
+[ "$(http_status "$base/orders/cancel-all" POST "$AUTH_AGENT_TOKEN")" = 403 ]
 printf '%s\n' 'Isolated non-root HTTP smoke passed'
