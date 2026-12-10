@@ -36,7 +36,7 @@ _RELEVANT_ENV = frozenset({
     "ALLOW_LIVE_ORDERS", "ENABLE_PAPER_MARGIN_PREVIEW", "AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN",
     "ENV", "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
     "RISK_BLOCK_DELAYED_MARKET_ORDERS", "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD",
-    "RISK_LIVE_REQUIRE_APPROVAL",
+    "RISK_LIVE_REQUIRE_APPROVAL", "READ_ONLY_API", "TWS_READ_ONLY_API",
 })
 _REVISION = re.compile(r"^[0-9a-f]{40}$")
 _IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
@@ -126,6 +126,37 @@ def _logging(container: dict[str, Any], name: str,
             f"{name}: bounded local log rotation must match the production policy.")
 
 
+def _broker_api_read_only(container: dict[str, Any], add: Callable[[str, str, str], None]) -> None:
+    """Require the matching broker image's explicit read-only API setting."""
+    config = container.get("Config")
+    image = config.get("Image") if isinstance(config, dict) else None
+    if not isinstance(image, str):
+        add("blocker", "broker_api_read_only_unknown",
+            "Broker image identity is unavailable; broker API read-only setting cannot be selected.")
+        return
+    image = image.lower()
+    if "gateway" in image:
+        key, other = "TWS_READ_ONLY_API", "READ_ONLY_API"
+    elif "tws" in image:
+        key, other = "READ_ONLY_API", "TWS_READ_ONLY_API"
+    else:
+        add("blocker", "broker_api_read_only_unknown",
+            "Broker image type is unknown; broker API read-only setting cannot be selected.")
+        return
+    values, ambiguous = _env(container)
+    if ambiguous:
+        add("blocker", "broker_environment_ambiguous",
+            "Broker environment has malformed records or ambiguous security-setting names.")
+        return
+    observed = _bool(values.get(key))
+    if observed is None:
+        add("blocker", "broker_api_read_only_unknown",
+            f"{key}: explicit broker-side API read-only setting is unavailable or invalid.")
+    elif observed is not True or (values.get(other) is not None and _bool(values.get(other)) is not True):
+        add("blocker", "broker_api_read_only_unsafe",
+            f"{key}: broker-side API read-only must be explicitly enabled.")
+
+
 def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
            expected_revision: str | None = None) -> dict[str, Any]:
     findings: list[dict[str, str]] = []
@@ -161,6 +192,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
     if broker is not None:
         ports(broker, "broker")
         _logging(broker, "broker", add)
+        _broker_api_read_only(broker, add)
     else:
         add("blocker", "broker_not_inspected", "Broker container not inspected; verify broker desktop and API access separately.")
 
@@ -206,7 +238,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
         add("blocker", "target_not_explicit", "IB_TARGET_MODE must explicitly select paper or live.")
     return {"blocker_count": sum(item["severity"] == "blocker" for item in findings),
             "findings": findings,
-            "notice": "Configuration inspection only; the image revision label is self-reported metadata, not cryptographic provenance. This does not verify firewall rules, access from container networks, token strength, broker identity, broker-side read-only enforcement, host journal retention/access, order safety, artifact signatures, or production readiness."}
+            "notice": "Configuration inspection only; the image revision label is self-reported metadata, not cryptographic provenance. Broker read-only is checked from the container environment, not independently from the TWS/Gateway UI or broker behavior. This does not verify firewall rules, access from container networks, token strength, broker identity, host journal retention/access, order safety, artifact signatures, or production readiness."}
 
 
 def _active_data_mount(container: dict[str, Any]) -> str | None:

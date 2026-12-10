@@ -74,6 +74,7 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
         ("127.0.0.1", "8040")
     ]
     assert all(port["host_ip"] == "127.0.0.1" for port in tws["ports"])
+    assert tws["environment"]["READ_ONLY_API"] == "yes"
 
     environment = bridge["environment"]
     assert {key: environment[key] for key in (
@@ -97,3 +98,4 @@ def test_gateway_production_ports_are_also_loopback_only():
     config = _resolved_config("gw")
     gateway = config["services"]["ib-gateway"]
     assert all(port["host_ip"] == "127.0.0.1" for port in gateway["ports"])
+    assert gateway["environment"]["TWS_READ_ONLY_API"] == "yes"

@@ -23,8 +23,12 @@ Use [`docker-compose.production.yml`](../docker-compose.production.yml) as an
 explicit production overlay. It requires a CI-published, digest-pinned bridge
 image and a protected bridge env file, removes the local build path, replaces
 host port bindings with loopback-only bindings, sets `ENV=prod`, forces auth on
-and both bypasses off, and keeps the broker read-only with Paper and LIVE order
-submission disabled. Supply its interpolation values from a separate owner-only
+and both bypasses off, configures the broker API as read-only, and disables
+Paper and LIVE order submission. It overrides the TWS `READ_ONLY_API` or Gateway
+`TWS_READ_ONLY_API` setting to `yes`, and the deployment preflight rejects a
+missing, disabled or ambiguous broker setting. After startup, independently
+confirm the read-only API checkbox in the broker UI; the preflight cannot verify
+the broker's actual runtime behavior. Supply interpolation values from a separate owner-only
 file based on [`.env.production.example`](../.env.production.example). That
 example pins the latest verified CI candidate by digest and pairs it with the
 source revision; it is not deployment approval. Its bearer values remain
