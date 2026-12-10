@@ -16,7 +16,8 @@ services:
       - "127.0.0.1:5900:5900"
 
   ib-tws:
-    # Exact image digest currently used by the running TWS container.
+    # Pinned stable-channel candidate for a supervised upgrade; the running
+    # TWS container remains on its existing digest until explicitly recreated.
     image: ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9
     environment:
       READ_ONLY_API: "yes"
