@@ -1,10 +1,12 @@
 import json
+import os
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
-from scripts.deployment_preflight import (_active_data_mount, _candidate_findings, _inspect,
+from scripts.deployment_preflight import (_DATA_COPY_CHECK, _active_data_mount, _candidate_findings, _inspect,
                                           _inspect_candidate, assess as _assess)
 
 
@@ -198,6 +200,73 @@ def test_candidate_identity_is_checked_against_active_mount_too(monkeypatch):
     assert "type=bind,source=/srv/staged-data,target=/candidate" in calls[0]
     assert "type=bind,source=/srv/active-data,target=/candidate" in calls[1]
     assert "/srv/active-data" not in json.dumps(findings)
+
+
+def test_migration_copy_is_verified_read_only_and_skips_candidate_access_to_source(tmp_path, monkeypatch):
+    source = tmp_path / "active"
+    target = tmp_path / "candidate"
+    (source / "state").mkdir(parents=True)
+    (target / "state").mkdir(parents=True)
+    (source / "state" / "ledger.sqlite3").write_bytes(b"consistent database copy")
+    (target / "state" / "ledger.sqlite3").write_bytes(b"consistent database copy")
+    calls = []
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate",
+                        lambda _image: ("10001:10001", EXPECTED_REVISION))
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    findings = _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, str(target), EXPECTED_REVISION,
+        active_data_dir=str(source), migration_source_dir=str(source), bridge_stopped=True)
+    codes = {item["code"] for item in findings}
+    assert "data_migration_copy_verified" in codes
+    assert "active_data_mount_access_unsafe" not in codes
+    assert len(calls) == 2
+    copy_args = calls[1][0]
+    assert "--read-only" in copy_args and "--network" in copy_args and "none" in copy_args
+    assert "--user" in copy_args and copy_args[copy_args.index("--user") + 1] == "0:0"
+    assert any("source=" + str(source) + ",target=/source,readonly" in item for item in copy_args)
+    assert any("source=" + str(target) + ",target=/candidate,readonly" in item for item in copy_args)
+    assert str(source) not in json.dumps(findings) and str(target) not in json.dumps(findings)
+
+
+def test_migration_copy_requires_a_stopped_bridge_and_active_source(tmp_path, monkeypatch):
+    source = tmp_path / "active"
+    target = tmp_path / "candidate"
+    source.mkdir()
+    target.mkdir()
+    calls = []
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate",
+                        lambda _image: ("10001:10001", EXPECTED_REVISION))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0))
+
+    findings = _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, str(target), EXPECTED_REVISION,
+        active_data_dir=str(source), migration_source_dir=str(source), bridge_stopped=False)
+    assert "data_migration_source_running" in {item["code"] for item in findings}
+    assert len(calls) == 2
+
+    findings = _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, str(target), EXPECTED_REVISION,
+        active_data_dir=str(source), migration_source_dir=str(tmp_path / "other"), bridge_stopped=True)
+    assert "data_migration_source_not_active" in {item["code"] for item in findings}
+
+
+@pytest.mark.parametrize("different", [False, True])
+def test_data_copy_comparator_checks_full_tree_without_printing_contents(tmp_path, different):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    (source / "private.sqlite3").write_bytes(b"sensitive source bytes")
+    (target / "private.sqlite3").write_bytes(b"changed bytes" if different else b"sensitive source bytes")
+    env = os.environ | {"ETRADER_SOURCE_DIR": str(source), "ETRADER_CANDIDATE_DIR": str(target)}
+    result = subprocess.run([sys.executable, "-c", _DATA_COPY_CHECK], capture_output=True, text=True, env=env)
+    assert (result.returncode != 0) is different
+    assert "sensitive source bytes" not in result.stdout + result.stderr
 
 
 def test_docker_errors_never_include_raw_output(monkeypatch):
