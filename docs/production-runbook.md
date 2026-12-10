@@ -178,8 +178,8 @@ and cannot authorize LIVE orders.
 - Record the CI-published image digest and approved source commit. Before rollout, verify the exact
   image with `gh attestation verify oci://ghcr.io/excho0/etrader/ib-bridge@sha256:<digest> -R excho0/ETrader`
   and confirm its provenance identifies the approved source revision. The candidate
-  currently documented in `ROADMAP.md` predates the attestation pipeline; publish a
-  new image through Bridge CI before using it for production. Maintain a rollback procedure, and
+  in `ROADMAP.md` has verified provenance and SBOM attestations but has not had a
+  fresh host preflight. Maintain a rollback procedure, and
   validate backups and restore of the paper and live databases separately. SQLite
   backups must be consistent, including any WAL data; use SQLite's backup API or
   stop the writer before copying. Keep backups encrypted and access-controlled.
