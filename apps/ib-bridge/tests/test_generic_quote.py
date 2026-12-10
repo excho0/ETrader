@@ -119,6 +119,51 @@ async def test_generic_quote_rejects_reconnect_between_resolution_and_data():
         await client.generic_contract_quote(con_id=123, exchange='SMART')
 
 
+@pytest.mark.asyncio
+async def test_generic_quote_exposes_sizes_for_signed_and_zero_prices():
+    from types import SimpleNamespace
+
+    ticker = Ticker()
+    ticker.bid, ticker.bidSize = -1, 2
+    ticker.ask, ticker.askSize = 0, 5
+    ticker.last, ticker.lastSize = -3, 4
+    ticker.close = -1
+    contract = Contract(secType='BOND', conId=123, symbol='BOND', currency='USD', exchange='SMART')
+    service = TradingService(Settings(env='test'))
+    async def quote(**kwargs):
+        return contract, ticker, 'delayed'
+    service._client = SimpleNamespace(generic_contract_quote=quote)
+
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))
+
+    assert (result.bid, result.bid_size) == (-1, 2)
+    assert (result.ask, result.ask_size) == (0, 5)
+    assert (result.last, result.last_size) == (-3, 4)
+    assert result.close is None
+    assert result.quote_available
+
+
+@pytest.mark.asyncio
+async def test_generic_quote_omits_size_when_price_or_size_is_ambiguous():
+    from types import SimpleNamespace
+
+    ticker = Ticker()
+    ticker.bid, ticker.bidSize = -1, 0
+    ticker.ask, ticker.askSize = 5, -1
+    ticker.last, ticker.lastSize = 2, 3
+    contract = Contract(secType='STK', conId=123, symbol='XYZ', currency='USD', exchange='SMART')
+    service = TradingService(Settings(env='test'))
+    async def quote(**kwargs):
+        return contract, ticker, 'live'
+    service._client = SimpleNamespace(generic_contract_quote=quote)
+
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))
+
+    assert result.bid is None and result.bid_size is None
+    assert result.ask == 5 and result.ask_size is None
+    assert result.last == 2 and result.last_size == 3
+
+
 @pytest.mark.parametrize(('sec_type', 'multiplier', 'delta', 'mode', 'expected'), [
     ('OPT', '100', 0.4, 'live', 40),
     ('OPT', '100', -0.6, 'delayed', -60),
