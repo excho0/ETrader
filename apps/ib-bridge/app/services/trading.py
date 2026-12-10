@@ -2901,6 +2901,7 @@ class TradingService:
                 warnings.append("Broker market price is invalid.")
             option_downside_scenario = None
             option_downside_estimate = None
+            futures_pnl_per_price_point = None
             if sec_type == 'OPT' and broker_item is not None:
                 option_right = str(getattr(position.contract, 'right', '') or '').strip().upper()
                 option_strike = contract_number(getattr(position.contract, 'strike', None))
@@ -2921,6 +2922,15 @@ class TradingService:
                     option_downside_scenario = None
                     option_downside_estimate = None
                     warnings.append(f"Option downside scenario exceeds the supported numeric range for {position.contract.symbol}.")
+            if sec_type == 'FUT' and broker_item is not None:
+                futures_multiplier = contract_number(getattr(position.contract, 'multiplier', None))
+                if futures_multiplier is None or futures_multiplier <= 0:
+                    warnings.append(f"Futures price sensitivity is unavailable for {position.contract.symbol}: multiplier is invalid.")
+                else:
+                    futures_pnl_per_price_point = quantity * futures_multiplier
+                    if not math.isfinite(futures_pnl_per_price_point):
+                        futures_pnl_per_price_point = None
+                        warnings.append(f"Futures price sensitivity exceeds the supported numeric range for {position.contract.symbol}.")
             # Broker market value is not a product-independent gross exposure:
             # e.g. option premium and futures market value do not bound risk.
             basic_type = sec_type == 'STK'
@@ -2966,6 +2976,7 @@ class TradingService:
                     estimated_notional=estimated_notional,
                     option_downside_scenario=option_downside_scenario,
                     option_downside_estimate=option_downside_estimate,
+                    futures_pnl_per_price_point=futures_pnl_per_price_point,
                     notional_base_currency=base_notional,
                     concentration_percent=concentration_percent,
                     fx_conversion_source=("same_currency" if currency == base_currency else
