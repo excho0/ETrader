@@ -1144,6 +1144,11 @@ class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
     account: str | None = None
     base_currency: str | None = None
     exchange_rate_to_base: float | None = None
+    fx_conversion_source: Literal["same_currency", "live_paper_quote"] | None = None
+    fx_conversion_contract_id: int | None = None
+    fx_conversion_bid_received_at: datetime | None = None
+    fx_conversion_ask_received_at: datetime | None = None
+    fx_conversion_inverse: bool | None = None
     account_summary_source: Literal["request_scoped", "unavailable"] = "unavailable"
     account_summary_observed_at: datetime | None = None
     estimated_notional_base: float | None = None

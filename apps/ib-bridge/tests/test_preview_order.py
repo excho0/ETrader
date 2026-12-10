@@ -393,7 +393,7 @@ async def test_policy_limits_do_not_compare_foreign_notional_as_base() -> None:
         OrderPreviewRequest(symbol="XYZ", currency="ILS", action="BUY", quantity=30, order_type="LMT", limit_price=100))
     assert result.estimated_notional == pytest.approx(3003)
     assert result.estimated_notional_base is None and not result.allowed
-    assert any("verified current FX" in blocker for blocker in result.blockers)
+    assert any("available live Paper FX quote" in blocker for blocker in result.blockers)
 
 
 @pytest.mark.asyncio
@@ -417,7 +417,7 @@ async def test_policy_limits_and_approval_use_account_base_currency() -> None:
     assert result.notional_currency == "USD" and result.base_currency == "ILS"
     assert result.estimated_notional_base is None
     assert result.estimated_resulting_position_notional_base is None
-    assert not result.allowed and any("verified current FX" in item for item in result.blockers)
+    assert not result.allowed and any("available live Paper FX quote" in item for item in result.blockers)
 
 
 @pytest.mark.asyncio
@@ -465,7 +465,7 @@ async def test_guardrails_convert_exposure_and_fail_closed_without_fx() -> None:
     request = OrderPreviewRequest(symbol="AAPL", action="BUY", quantity=10, order_type="LMT", limit_price=100)
     guardrails = await service.get_execution_guardrails(request)
     assert guardrails.concentration_after_trade_percent is None
-    assert not guardrails.allowed and any("verified current FX" in item for item in guardrails.blockers)
+    assert not guardrails.allowed and any("available live Paper FX quote" in item for item in guardrails.blockers)
 
     async def missing_summary():
         return []
@@ -1049,19 +1049,32 @@ async def test_guardrails_show_invalid_account_receipt_as_blocked(source, timest
     assert guardrails.account_summary_source == source and guardrails.account_summary_observed_at == timestamp
 
 
-async def test_cross_currency_guardrails_never_read_shared_fx_cache():
+async def test_cross_currency_guardrails_use_live_fx_quote_without_authorizing_order(monkeypatch):
     service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
+    service._client._session_generation = 1
     async def forbidden():
         raise AssertionError('execution risk must not read the uncorrelated FX cache')
     service._client.account_summary = forbidden
+    async def fx_quote(client, *, account, from_currency, to_currency):
+        assert (account, from_currency, to_currency) == ('DU123', 'EUR', 'USD')
+        now = datetime.now(UTC)
+        return SimpleNamespace(session_generation=client._session_generation, estimated_conversion_rate=1.2,
+                               con_id=84001, bid_received_at=now, ask_received_at=now, inverse=False)
+    async def verify(*_args, **_kwargs): return None
+    monkeypatch.setattr('app.services.trading.observe_fx_quote', fx_quote)
+    monkeypatch.setattr(service, '_verify_risk_session', verify)
     guard = await service.get_execution_guardrails(
         OrderPreviewRequest(symbol='ABC', currency='EUR', action='BUY', quantity=1, order_type='LMT', limit_price=100))
-    assert not guard.allowed and guard.exchange_rate_to_base is None and guard.estimated_notional_base is None
-    assert any('verified current FX' in blocker for blocker in guard.blockers)
+    assert not guard.allowed and guard.exchange_rate_to_base == pytest.approx(1.2)
+    assert guard.estimated_notional_base == pytest.approx(120.12)
+    assert guard.fx_conversion_source == 'live_paper_quote' and guard.fx_conversion_contract_id == 84001
+    assert guard.fx_conversion_inverse is False
+    assert any('revalidation at send time' in blocker for blocker in guard.blockers)
 
 
-async def test_cross_currency_order_never_reaches_submission_with_cached_rate():
+async def test_cross_currency_order_never_reaches_submission_without_live_quote(monkeypatch):
     service = StubTradingService(Settings(env='test', allow_paper_orders=True, ib_read_only=False))
+    service._client._session_generation = 1
     sent = []
     async def submit(*args, **kwargs): sent.append(True)
     service._submit_normalized_order = submit
@@ -1069,7 +1082,12 @@ async def test_cross_currency_order_never_reaches_submission_with_cached_rate():
         return [SimpleNamespace(account='DU123', tag='NetLiquidation', currency='USD', value='10000'),
                 SimpleNamespace(account='DU123', tag='ExchangeRate', currency='EUR', value='0.01')]
     service._client.account_summary = summary
-    with pytest.raises(TradingValidationError, match='verified current FX'):
+    async def no_quote(*_args, **_kwargs):
+        raise TradingValidationError('FX quote unavailable')
+    async def verify(*_args, **_kwargs): return None
+    monkeypatch.setattr('app.services.trading.observe_fx_quote', no_quote)
+    monkeypatch.setattr(service, '_verify_risk_session', verify)
+    with pytest.raises(TradingValidationError, match='live Paper FX quote'):
         await service.submit_order(OrderPreviewRequest(symbol='ABC', currency='EUR', action='BUY', quantity=1,
                                                        order_type='LMT', limit_price=100, client_request_id='fx-risk'))
     from app.db import SubmissionIntent
@@ -1128,7 +1146,10 @@ async def test_currency_mismatch_does_not_claim_notional_checks_pass(monkeypatch
     async def risk():
         return (await original_risk()).model_copy(update={'base_currency': 'EUR'})
     monkeypatch.setattr(service, 'get_account_risk_snapshot', risk)
+    async def no_quote(*_args, **_kwargs):
+        raise TradingValidationError('FX quote unavailable')
+    monkeypatch.setattr('app.services.trading.observe_fx_quote', no_quote)
     result = await service.get_execution_guardrails(OrderPreviewRequest(symbol='AAPL', action='BUY', quantity=1,
                                                                          order_type='LMT', limit_price=100))
-    assert any('Cross-currency risk requires' in blocker for blocker in result.blockers)
+    assert any('available live Paper FX quote' in blocker for blocker in result.blockers)
     assert not any('notional is within' in check for check in result.checks)
