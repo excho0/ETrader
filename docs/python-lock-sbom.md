@@ -8,8 +8,8 @@ packages, the Python base image, and other container contents. The `uv` SBOM
 export format is experimental; review output when upgrading `uv`.
 
 CI also scans its locally built image with a pinned Syft version and uploads an
-`etrader-image-sbom` SPDX artifact. For successful pushes to `dev`, a pinned reusable publish workflow runs inside the same Bridge CI run and
-downloads both the tested image and that SBOM, verifies the image transfer, pushes the image to GHCR, then publishes
+`etrader-image-sbom` SPDX artifact. For successful pushes to `dev`, the Bridge CI publish job downloads both the tested image and that SBOM from
+the same run, verifies the image transfer, pushes the image to GHCR, then publishes
 GitHub artifact attestations for the image provenance and SPDX SBOM. Both
 attestations bind to the digest read back from GHCR after the push. The
 attestation action is pinned to a verified release commit.
