@@ -152,8 +152,16 @@ async def test_request_scoped_market_data_errors_are_not_accepted_with_ticks():
         ticker._etrader_market_data_errors = [(354, 'not entitled')]
         return ticker
     client.change_ticker = change
-    with pytest.raises(TradingValidationError, match='feed mode'):
+    with pytest.raises(TradingValidationError, match='request was rejected'):
         await observe_fx_quote(client, account='DU123', from_currency='EUR', to_currency='USD')
+
+
+def test_probe_error_categories_are_specific_and_never_echo_messages():
+    from scripts.paper_fx_quote_probe import safe_error_category
+
+    assert safe_error_category(TradingValidationError('FX quote market data request was rejected')) == 'market_data_request_rejected'
+    assert safe_error_category(TradingValidationError('A live FX quote feed was not received')) == 'live_feed_unavailable'
+    assert safe_error_category(TradingValidationError('secret account DU123 quote 1.2345')) == 'paper_fx_observation_rejected'
 
 
 @pytest.mark.parametrize('generation', [0, True, -1, None])
