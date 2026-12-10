@@ -19,7 +19,7 @@ COPY . /app
 RUN python -m pip install --no-cache-dir uv==0.13.13 && \
     rm -rf /app/.venv /app/.pytest_cache /app/.ruff_cache /app/.mypy_cache && \
     uv sync --frozen --no-dev && \
-    python -m pip uninstall -y uv && \
+    /usr/local/bin/python -m pip uninstall -y uv && \
     rm -rf /root/.cache/uv
 
 # Image-local paths are writable without making code or dependencies writable.
