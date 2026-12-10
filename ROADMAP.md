@@ -6,9 +6,9 @@ ETrader is a self-hosted Interactive Brokers bridge with REST and MCP interfaces
 
 > **Production and LIVE trading are not ready.** The running bridge is restarting and its effective settings are not production-safe. Keep real orders disabled.
 
-The latest CI-published candidate is [`ghcr.io/excho0/etrader/ib-bridge@sha256:f3372a04e2200949c86484f93d5c86e00fe688601c3210deb0ec077b722daec6`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), with OCI revision [`fca4000`](https://github.com/excho0/ETrader/commit/fca40006244d523aa82c23fb94e9631f2370912c) and numeric UID/GID `10001:10001`. It includes the merged opt-in Paper `what-if` feature from #585, bounded read-only execution observations from #458, the portfolio-risk market-value correction from #608, and the startup managed-account callback guard from #611. I pulled it by digest and verified its image metadata. It has **not** replaced the running container.
+The latest CI-published candidate is [`ghcr.io/excho0/etrader/ib-bridge@sha256:ce1879ae0ef0eac70478418c567597ef4c64d7759ecc2ee9ead965249f776ead`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), with OCI revision [`dd2bdb0`](https://github.com/excho0/ETrader/commit/dd2bdb0dfc713d87b27192014a05f0ef839db76f) and numeric UID/GID `10001:10001`. It includes the 18-security-type read-model coverage from #613 and correlated account-summary portfolio risk from #614, as well as the previously merged Paper `what-if`, execution observations, and startup guards. I pulled it by digest and verified its image metadata. It has **not** replaced the running container.
 
-The read-only preflight of the live containers against this candidate was rerun on 2026-12-10 and found **18 blockers**. The bridge is still restarting; the active data mount is mode `0700` and owned by host UID/GID `1000:100`, so the candidate UID/GID `10001:10001` cannot access it. Other blockers include unbounded journald logging, unsafe or missing auth and risk settings, an unknown running image revision, and the non-production environment. This refreshed preflight used an isolated disposable container for the candidate mount-access check; it did not write to the data mount or contact the broker. Sanitized findings are tracked in [issue #12](https://github.com/excho0/ETrader/issues/12); the restart and mount checks were added in [#598](https://github.com/excho0/ETrader/pull/598).
+The read-only preflight of the live containers against this candidate was rerun on 2026-12-10 and found **18 blockers**. The bridge is still restarting; the active data mount is mode `0700` and owned by host UID/GID `1000:100`, so the candidate UID/GID `10001:10001` cannot access it. Other blockers include unsafe Docker log-driver settings, unsafe or missing auth and risk settings, an unknown running image revision, and the non-production environment. The preflight used an isolated disposable container for the candidate mount-access check; it did not write to the data mount or contact the broker. Sanitized findings are tracked in [issue #12](https://github.com/excho0/ETrader/issues/12); the restart and mount checks were added in [#598](https://github.com/excho0/ETrader/pull/598).
 
 PR #458 is merged. Its separate Paper execution observer returned an empty seven-day UTC snapshot (`requested_since` present, not truncated) and explicitly reports incomplete history and no trading authorization. This does not establish nonempty-history parsing or completeness/recovery; continue tracking that evidence in [issue #8](https://github.com/excho0/ETrader/issues/8). No Paper trades were created to produce evidence.
 
@@ -46,9 +46,9 @@ The stock portfolio-risk snapshot matches position and broker portfolio rows by 
 
 ## Work currently in review
 
-No source PR was open when this snapshot was prepared. Review current PR state on [GitHub](https://github.com/excho0/ETrader/pulls).
+This roadmap refresh is being prepared after #613 and #614 merged. Review current PR state on [GitHub](https://github.com/excho0/ETrader/pulls).
 
-[#585](https://github.com/excho0/ETrader/pull/585) is merged. Its supervised Paper what-if preview did not create an executable order. Do not create a Paper trade solely to satisfy a review gate. The connected runtime must be migrated and checked separately from these source changes.
+[#585](https://github.com/excho0/ETrader/pull/585), [#613](https://github.com/excho0/ETrader/pull/613), and [#614](https://github.com/excho0/ETrader/pull/614) are merged. The supervised Paper what-if preview did not create an executable order. Do not create a Paper trade solely to satisfy a review gate. The connected runtime must be migrated and checked separately from these source changes.
 
 ## Repository operations
 
