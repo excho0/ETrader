@@ -2773,6 +2773,39 @@ class TradingService:
             # bool is a subclass of int, but it is not a broker quantity or valuation.
             return None if isinstance(value, bool) else self._normalize_optional_float(value)
 
+        # Cached account-summary ExchangeRate rows do not prove source freshness.
+        # Use one live, account-bound Paper observation per stock currency; a
+        # missing quote leaves this advisory snapshot incomplete, with no cache
+        # or delayed-data fallback.
+        fx_observations: dict[str, FxQuoteObservation | None] = {}
+        if account is not None and base_currency is not None:
+            for position in positions:
+                if position.account != account or str(getattr(position.contract, 'secType', '') or '').upper() != 'STK':
+                    continue
+                if risk_number(position.position) in (None, 0):
+                    continue
+                currency = getattr(position.contract, 'currency', None)
+                if not isinstance(currency, str) or currency == base_currency or currency in fx_observations:
+                    continue
+                try:
+                    observation = await observe_fx_quote(
+                        self._client, account=account, from_currency=currency, to_currency=base_currency,
+                    )
+                    if observation.session_generation != generation:
+                        raise TradingValidationError("Broker session changed during portfolio FX observation")
+                    await self._verify_risk_session(
+                        generation, accounts, "Broker session changed during portfolio FX observation",
+                    )
+                    fx_observations[currency] = observation
+                except TradingValidationError:
+                    # Preserve session-change failures as failures; quote/data
+                    # failures with a stable session only make valuation partial.
+                    await self._verify_risk_session(
+                        generation, accounts, "Broker session changed during portfolio FX observation",
+                    )
+                    fx_observations[currency] = None
+                    warnings.append("A live account-bound Paper FX quote is unavailable for a stock position.")
+
         # Neither broker collection alone proves that the other is complete.
         # Detect unmatched and ambiguous rows before reporting an aggregate.
         position_counts: dict[int, int] = {}
@@ -2835,12 +2868,14 @@ class TradingService:
             if not basic_type:
                 warnings.append(f"Gross exposure for broker security type {sec_type or '<missing>'} is not established.")
             currency = position.contract.currency
-            rate = 1.0 if currency == base_currency else self._exchange_rate_to_base(summary, account, currency)
+            fx_observation = fx_observations.get(currency) if isinstance(currency, str) else None
+            rate = (1.0 if currency == base_currency else
+                    fx_observation.estimated_conversion_rate if fx_observation is not None else None)
             base_notional = estimated_notional * rate if estimated_notional is not None and rate is not None and rate > 0 else None
             if base_notional is not None and not math.isfinite(base_notional):
                 base_notional = None
             if base_notional is None and (basic_type or broker_item is None):
-                warnings.append(f"No matching broker valuation or base-currency exchange rate for {position.contract.symbol} ({currency}).")
+                warnings.append(f"No matching broker valuation or live FX quote for {position.contract.symbol} ({currency}).")
             total_gross_notional += base_notional or 0.0
             if not math.isfinite(total_gross_notional):
                 warnings.append("Aggregate broker valuation exceeds the supported numeric range.")
@@ -2871,6 +2906,13 @@ class TradingService:
                     estimated_notional=estimated_notional,
                     notional_base_currency=base_notional,
                     concentration_percent=concentration_percent,
+                    fx_conversion_source=("same_currency" if currency == base_currency else
+                                          "live_paper_quote" if fx_observation is not None else None),
+                    fx_conversion_rate=rate,
+                    fx_conversion_contract_id=fx_observation.con_id if fx_observation else None,
+                    fx_conversion_bid_received_at=fx_observation.bid_received_at if fx_observation else None,
+                    fx_conversion_ask_received_at=fx_observation.ask_received_at if fx_observation else None,
+                    fx_conversion_inverse=fx_observation.inverse if fx_observation else None,
                 )
             )
 
