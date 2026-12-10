@@ -32,7 +32,9 @@ With the same disposable read-only configuration and an unused client ID, compar
 uv run --locked python -m scripts.paper_account_multi_probe --compare-modes
 ```
 
-The output reports only counts of matching, different, missing, or ambiguous same-tag and same-currency records for `CashBalance`, `TotalCashBalance`, and `ExchangeRate`. It never prints the account, currencies, values, or request identity. Exact decimal comparison does not merge duplicate records; a duplicate is ambiguous even when its values match. `CashBalance` and `TotalCashBalance` are compared only with the same tag in the other request, never with each other.
+The output reports only counts of matching, different, missing, or ambiguous same-tag and same-currency records for `CashBalance`, `TotalCashBalance`, and `ExchangeRate`, including their exact `$LEDGER-`-prefixed variants when returned. It never prints the account, currencies, values, or request identity. Exact decimal comparison does not merge duplicate records; a duplicate is ambiguous even when its values match. Plain and `$LEDGER-`-prefixed keys remain distinct and are never conflated. `CashBalance` and `TotalCashBalance` are compared only with the same exact tag in the other request, never with each other.
+
+IBKR's 2026 API settings can prepend `$LEDGER-` to per-currency account-value keys so they can be distinguished from same-named account-level keys. The observer preserves that prefix as part of key identity; it does not infer currency coverage or account ownership from the prefix. See the [IBKR 2026 TWS API release notes](https://www.ibkrguides.com/releasenotes/prod-2026.htm).
 
 The requests are sequential observations from the same broker, not independent sources or an atomic snapshot. Matches do not verify complete currency coverage, broker-value freshness, account readiness, or trading safety. Differences can also reflect an update between requests. The comparison never authorizes execution; cross-currency risk remains blocked pending #311 and #344.
 

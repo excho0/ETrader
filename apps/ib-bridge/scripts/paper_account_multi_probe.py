@@ -16,7 +16,11 @@ from app.services.risk.fx_observation_comparison import compare_fx_observations
 from scripts.paper_ledger_observation_smoke import _validate_settings
 
 MAX_ROWS = 2048
-TAGS = ('CashBalance', 'TotalCashBalance', 'TotalCashValue', 'SettledCash', 'ExchangeRate')
+TAGS = (
+    'CashBalance', 'TotalCashBalance', 'TotalCashValue', 'SettledCash', 'ExchangeRate',
+    '$LEDGER-CashBalance', '$LEDGER-TotalCashBalance', '$LEDGER-ExchangeRate',
+    '$LEDGER-TotalCashValue', '$LEDGER-SettledCash',
+)
 
 
 async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id: str | None,
