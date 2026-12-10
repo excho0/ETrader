@@ -13,7 +13,9 @@ publish job downloads the tested image and SBOM from that same run, verifies the
 image transfer, pushes the image to GHCR, then publishes GitHub artifact
 attestations for the image provenance and SPDX SBOM. Both
 attestations bind to the digest read back from GHCR after the push. The
-attestation action is pinned to a verified release commit.
+attestation action is pinned to a verified release commit, and the repository
+allowlist permits that exact commit only. Update the allowlist whenever the pin
+changes; an unapproved action prevents the workflow from starting.
 
 Verify the published image with GitHub CLI:
 
@@ -37,5 +39,5 @@ The Python dependency SBOM is lock-derived; the image SBOM includes the built
 container. Neither an SBOM nor a provenance attestation proves the image is
 vulnerability-free, safe to deploy, or bit-for-bit reproducible. Consumers
 must verify the attestation and review the exact image digest they deploy.
-Track remaining base-image, OS-package and rebuild variability work in
-[issue #256](https://github.com/excho0/ETrader/issues/256).
+Base-image digest updates, OS-package inventory, and bit-for-bit rebuildability
+remain separate maintenance concerns; the SBOM and attestation do not close them.
