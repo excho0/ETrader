@@ -85,15 +85,34 @@ jobs:
           retention-days: 14
       - name: Smoke test isolated container
         run: |
+          data_root="${RUNNER_TEMP:-/tmp}"
+          data_dir="$(mktemp -d "$data_root/etrader-volume-smoke.XXXXXX")"
+          cleanup() {
+            sudo python - "$data_root" "$data_dir" <<'PY'
+          from pathlib import Path
+          import shutil
+          import sys
+          root, target = (Path(value).resolve(strict=True) for value in sys.argv[1:])
+          if target.parent != root or not target.name.startswith("etrader-volume-smoke."):
+              raise SystemExit("Refusing to remove an unexpected smoke-test path")
+          shutil.rmtree(target)
+          PY
+          }
+          trap cleanup EXIT
+          sudo chown 10001:10001 "$data_dir"
+          chmod 700 "$data_dir"
           docker run --rm --network none \
+            -v "$data_dir:/data/ib-bridge" \
             -e ENV=test -e AUTH_ENABLED=true \
             -e AUTH_AGENT_TOKEN=synthetic-agent-token-0123456789 \
             -e AUTH_EXECUTE_TOKEN=synthetic-execute-token-0123456789 \
             -e MCP_HTTP_LOCALHOST_AUTH_BYPASS=false -e MCP_STDIO_AUTH_BYPASS=false \
             -e AUTO_CONNECT_ON_STARTUP=false -e IB_AUTO_RECONNECT=false \
-            -e IB_TARGET_MODE=paper -e IB_READ_ONLY=true \
+            -e DATA_DIR=/data/ib-bridge -e IB_TARGET_MODE=paper -e IB_READ_ONLY=true \
             -e ALLOW_PAPER_ORDERS=false -e ALLOW_LIVE_ORDERS=false \
             etrader-bridge-ci python -m scripts.container_release_smoke
+          docker run --rm --user 0:0 -v "$data_dir:/target:ro" etrader-bridge-ci python -c \
+            'import os, stat; log_dir=os.stat("/target/logs"); log_file=os.stat("/target/logs/ib-bridge.log"); assert (log_dir.st_uid, log_dir.st_gid, stat.S_IMODE(log_dir.st_mode)) == (10001, 10001, 0o700); assert (log_file.st_uid, log_file.st_gid, stat.S_IMODE(log_file.st_mode)) == (10001, 10001, 0o600)'
       - name: Package the tested image for publication
         if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
         run: python scripts/image_artifact.py create --directory "$RUNNER_TEMP/etrader-tested-image" --commit "$GITHUB_SHA" --image etrader-bridge-ci:latest
