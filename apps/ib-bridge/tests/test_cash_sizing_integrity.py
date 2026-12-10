@@ -47,7 +47,7 @@ async def test_percentage_sizing_rejects_changed_session(change):
 async def test_percentage_sizing_rejects_partial_multiple_accounts():
     service = TradingService(Settings(env='test'))
     async def accounts(): return ['DU123', 'DU456']
-    service._client = SimpleNamespace(managed_accounts=accounts)
+    service._client = SimpleNamespace(managed_accounts=accounts, _session_generation=1, is_connected=lambda: True)
     with pytest.raises(TradingValidationError, match='exactly one managed account'):
         await service.get_cash_sizing(request(budget_type='net_liquidation_percent'))
 

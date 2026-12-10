@@ -777,7 +777,7 @@ class TradingService:
 
     async def get_generic_portfolio(self, requested_account: str | None = None) -> GenericPortfolioResponse:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if requested_account:
@@ -788,7 +788,6 @@ class TradingService:
                 account = accounts[0]
             else:
                 raise TradingValidationError("Select an account when the broker session does not expose exactly one")
-            generation = self._client._session_generation
             portfolio = await self._client.portfolio()
             positions = await self._client.positions()
             await self._verify_risk_session(generation, accounts, "Broker session changed during portfolio observation")
@@ -839,7 +838,7 @@ class TradingService:
 
     async def get_generic_open_orders(self, requested_account: str | None = None) -> GenericOpenOrdersResponse:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if requested_account:
@@ -850,7 +849,6 @@ class TradingService:
                 account = accounts[0]
             else:
                 raise TradingValidationError("Select an account when the broker session does not expose exactly one")
-            generation = self._client._session_generation
             trades = await self._client.open_trades()
             await self._verify_risk_session(generation, accounts, "Broker session changed during open-order observation")
         warnings: list[str] = []
@@ -1149,13 +1147,12 @@ class TradingService:
 
     async def get_account_pnl(self, *, account: str | None = None, model_code: str = "") -> AccountPnLResponse:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             resolved_account = account or (accounts[0] if len(accounts) == 1 else None)
             if not resolved_account or resolved_account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
-            generation = self._client._session_generation
             pnl, observed_at = await self._client.account_pnl(account=resolved_account, model_code=model_code)
             await self._verify_risk_session(generation, accounts, "Broker session changed during P&L observation")
             if (pnl is None) != (observed_at is None):
@@ -1181,13 +1178,12 @@ class TradingService:
         model_code: str = "",
     ) -> SymbolPnLResponse:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             resolved_account = account or (accounts[0] if len(accounts) == 1 else None)
             if not resolved_account or resolved_account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
-            generation = self._client._session_generation
             contract = await self._client.qualify_contract(spec)
             await self._verify_risk_session(generation, accounts, "Broker session changed during P&L observation")
             if not contract.conId or contract.conId <= 0:
@@ -1224,13 +1220,12 @@ class TradingService:
 
     async def get_generic_contract_pnl(self, query: GenericContractPnLRequest) -> GenericContractPnLResponse:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             account = query.account or (accounts[0] if len(accounts) == 1 else None)
             if not account or account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
-            generation = self._client._session_generation
             details = await self._client.discover_contracts(ContractDiscoveryRequest(
                 con_id=query.con_id, exchange=query.exchange))
             matches = [item.contract for item in details if item.contract is not None
@@ -1287,12 +1282,11 @@ class TradingService:
 
     async def cancel_pnl_subscription(self, request: CancelPnLSubscriptionRequest) -> CancelPnLSubscriptionResponse:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if request.account not in accounts:
                 raise TradingValidationError("Select a managed broker account for P&L")
-            generation = self._client._session_generation
             await self._verify_risk_session(generation, accounts, "Broker session changed before P&L cancellation")
             requested = await self._client.cancel_pnl_subscription(account=request.account,
                 model_code=request.model_code, con_id=request.con_id, expected_generation=generation, expected_accounts=accounts)
@@ -1440,13 +1434,12 @@ class TradingService:
 
     async def get_broker_execution_snapshot(self, requested_account: str | None = None) -> BrokerExecutionSnapshot:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             account = requested_account or (accounts[0] if len(accounts) == 1 else None)
             if not account or account not in accounts:
                 raise TradingValidationError("Select an available broker account")
-            generation = self._client._session_generation
             broker = self._client.ib
             broker_mode = getattr(self._client, "connected_mode", None)
             if broker_mode not in ("paper", "live"):
@@ -1563,7 +1556,7 @@ class TradingService:
 
     async def get_recent_executions(self, requested_account: str | None = None) -> list[ExecutionReportResponse]:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if requested_account:
@@ -1574,7 +1567,6 @@ class TradingService:
                 account = accounts[0]
             else:
                 raise TradingValidationError("Select an account when the broker session does not expose exactly one")
-            generation = self._client._session_generation
             fills = await self._client.fills()
             await self._verify_risk_session(generation, accounts, "Broker session changed while reading executions")
         if any(not isinstance(getattr(fill.execution, "acctNumber", None), str) or not fill.execution.acctNumber.strip() for fill in fills):
@@ -1672,7 +1664,7 @@ class TradingService:
         if requested_account is not None and not requested_account.strip():
             raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if requested_account:
@@ -1683,7 +1675,6 @@ class TradingService:
                 account = accounts[0]
             else:
                 raise TradingValidationError("Select an account when the broker session does not expose exactly one")
-            generation = self._client._session_generation
             fills = await self._client.fills()
             await self._verify_risk_session(generation, accounts, "Broker session changed while reading executions")
             if getattr(self._client, "execution_price_revision_supported", False) is not True:
@@ -2049,7 +2040,7 @@ class TradingService:
         if requested_account is not None and not requested_account.strip():
             raise TradingValidationError("Account must not be blank")
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if requested_account:
@@ -2060,7 +2051,6 @@ class TradingService:
                 account = accounts[0]
             else:
                 raise TradingValidationError("Select an account when the broker session does not expose exactly one")
-            generation = self._client._session_generation
             trades = await self._client.open_trades()
             fills = await self._client.fills()
             await self._verify_risk_session(generation, accounts, "Broker session changed while reading order status")
@@ -2702,6 +2692,23 @@ class TradingService:
         self._assert_historical_session(generation)
         return result
 
+    async def _capture_risk_accounts(self) -> tuple[int, list[str]]:
+        """Read managed accounts without crossing broker-session generations."""
+        if not self._client.is_connected():
+            ensure_connected = getattr(self._client, "ensure_connected", None)
+            if callable(ensure_connected):
+                await ensure_connected()
+        if not self._client.is_connected():
+            raise TradingValidationError("Broker session is unavailable before account verification")
+        generation = getattr(self._client, "_session_generation", None)
+        if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
+            raise TradingValidationError("Broker session generation is unavailable before account verification")
+        accounts = list(await self._client.managed_accounts())
+        if (not self._client.is_connected()
+                or getattr(self._client, "_session_generation", None) != generation):
+            raise TradingValidationError("Broker session changed during managed-account verification")
+        return generation, accounts
+
     async def _verify_risk_session(self, generation: int, accounts: list[str], message: str) -> None:
         if not self._client.is_connected() or self._client._session_generation != generation:
             raise TradingValidationError(message)
@@ -2712,10 +2719,9 @@ class TradingService:
 
     async def get_account_risk_snapshot(self) -> AccountRiskSnapshotResponse:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
-            generation = self._client._session_generation
             # Do not use the shared ib_async cache for this risk snapshot. A
             # completed request is still not proof that broker valuations are
             # current or complete, and multi-account selection is unsupported.
@@ -2757,10 +2763,9 @@ class TradingService:
 
     async def get_portfolio_risk_snapshot(self) -> PortfolioRiskSnapshotResponse:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
-            generation = self._client._session_generation
             positions = await self._client.positions()
             summary, summary_observed_at = (await self._client.observe_account_summary(account=accounts[0])
                                             if len(accounts) == 1 else ([], None))
@@ -2966,11 +2971,10 @@ class TradingService:
         primary_exchange: str | None,
     ) -> SymbolExposureResponse:
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
                 raise TradingValidationError("Exposure requires exactly one managed account; account selection is not implemented")
             account = accounts[0]
-            generation = self._client._session_generation
             broker = self._client.ib
             contract = await self._client.qualify_contract(InstrumentContractSpec(
                 instrument_type=instrument_type, symbol=symbol, exchange=exchange,
@@ -3221,11 +3225,10 @@ class TradingService:
             raise TradingValidationError("Sizing requires a three-letter quote currency")
         if request.budget_type != "cash":
             async with self._request_lock:
-                accounts = await self._client.managed_accounts()
+                generation, accounts = await self._capture_risk_accounts()
                 if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
                     raise TradingValidationError("Percentage sizing requires exactly one managed account")
                 account = accounts[0]
-                generation = self._client._session_generation
                 summary, _observed_at = await self._client.observe_account_summary(account=account)
                 base_currency = self._account_base_currency(summary, account)
                 await self._verify_risk_session(generation, accounts, "Broker session changed during sizing")
@@ -3846,10 +3849,9 @@ class TradingService:
         if request.take_profit_price <= request.stop_loss_price:
             raise TradingValidationError("Long OCA exit requires take_profit_price above stop_loss_price")
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
                 raise TradingValidationError("OCA preview requires exactly one managed account")
-            generation = self._client._session_generation
             mode = self._client.connected_mode
             if mode not in {"paper", "live"}:
                 raise TradingValidationError("Broker mode is unavailable for OCA preview")
@@ -4165,9 +4167,7 @@ class TradingService:
         if request.target_mode not in {"paper", "live"} or self._settings.ib_target_mode != request.target_mode:
             raise TradingValidationError("Approval mandate requires an explicit target matching the configured broker mode")
         async with self._request_lock:
-            await self._client.ensure_connected()
-            accounts = list(await self._client.managed_accounts())
-            generation = getattr(self._client, "_session_generation", None)
+            generation, accounts = await self._capture_risk_accounts()
             mode = self._client.connected_mode
         if len(accounts) != 1 or not accounts[0] or mode != request.target_mode or generation is None or not self._client.is_connected():
             raise TradingValidationError("Approval mandate requires one account on a verified broker session")
@@ -4258,9 +4258,7 @@ class TradingService:
         if self._settings.ib_target_mode != "paper":
             raise TradingValidationError("OCA approval requests require an explicit paper target")
         async with self._request_lock:
-            await self._client.ensure_connected()
-            accounts = list(await self._client.managed_accounts())
-            generation = self._client._session_generation
+            generation, accounts = await self._capture_risk_accounts()
             mode = self._client.connected_mode
             if (len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].startswith("DU")
                     or mode != "paper" or not self._client.is_connected()):
@@ -4768,12 +4766,11 @@ class TradingService:
         if not intent.account:
             raise TradingValidationError("Legacy intent lacks a recorded broker account; manual verification is required")
         async with self._request_lock:
-            accounts = list(await self._client.managed_accounts())
+            generation, accounts = await self._capture_risk_accounts()
             if not accounts or any(not isinstance(account, str) or not account.strip() for account in accounts) or len(set(accounts)) != len(accounts):
                 raise TradingValidationError("Broker managed accounts are unavailable or ambiguous")
             if intent.account not in accounts:
                 raise TradingValidationError("Recorded account is not visible in this broker session")
-            generation = self._client._session_generation
             trades = await self._client.risk_open_trades()
             observed, _revision_supported = await self._client.request_execution_snapshot(account=intent.account)
             fills = observed.fills if isinstance(observed, BoundedExecutions) else observed
