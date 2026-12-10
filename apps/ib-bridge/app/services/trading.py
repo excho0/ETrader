@@ -2902,18 +2902,27 @@ class TradingService:
             option_downside_scenario = None
             option_downside_estimate = None
             futures_pnl_per_price_point = None
-            if sec_type == 'OPT' and broker_item is not None:
+            if sec_type in {'OPT', 'FOP'} and broker_item is not None:
                 option_right = str(getattr(position.contract, 'right', '') or '').strip().upper()
                 option_strike = contract_number(getattr(position.contract, 'strike', None))
                 option_multiplier = contract_number(getattr(position.contract, 'multiplier', None))
                 if option_multiplier is None or option_multiplier <= 0:
                     warnings.append(f"Option downside scenario is unavailable for {position.contract.symbol}: multiplier is invalid.")
+                elif sec_type == 'FOP' and option_right not in {'C', 'P'}:
+                    warnings.append(f"Futures option downside scenario is unavailable for {position.contract.symbol}: option right is invalid.")
                 elif quantity > 0 and estimated_mark_price is not None and estimated_mark_price >= 0:
                     option_downside_scenario = 'current_long_option_mark_value'
                     option_downside_estimate = abs(quantity) * estimated_mark_price * option_multiplier
-                elif quantity < 0 and option_right == 'C':
+                elif (sec_type == 'FOP' and quantity < 0 and option_right in {'C', 'P'}
+                      and option_strike is not None):
+                    # Futures can move in either direction without a finite
+                    # contract-level bound; a short futures option therefore
+                    # has no finite downside estimate, regardless of right.
+                    option_downside_scenario = 'short_futures_option_unbounded'
+                elif sec_type == 'OPT' and quantity < 0 and option_right == 'C':
                     option_downside_scenario = 'short_call_unbounded'
-                elif quantity < 0 and option_right == 'P' and option_strike is not None and option_strike > 0:
+                elif (sec_type == 'OPT' and quantity < 0 and option_right == 'P'
+                      and option_strike is not None and option_strike > 0):
                     option_downside_scenario = 'short_put_strike_notional'
                     option_downside_estimate = abs(quantity) * option_strike * option_multiplier
                 else:
