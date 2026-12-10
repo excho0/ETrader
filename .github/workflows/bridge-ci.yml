@@ -218,7 +218,6 @@ jobs:
           test "$actual_id" = "$expected_id"
           image="ghcr.io/${GITHUB_REPOSITORY,,}/ib-bridge"
           docker image tag etrader-bridge-ci:latest "$image:$COMMIT_SHA"
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$image:$COMMIT_SHA"
           digest="$(docker buildx imagetools inspect "$image:$COMMIT_SHA" | awk '$1 == "Digest:" {print $2; exit}')"
@@ -240,3 +239,6 @@ jobs:
           subject-digest: ${{ steps.publish_image.outputs.digest }}
           sbom-path: ${{ runner.temp }}/etrader-image-sbom/etrader-image.spdx.json
           push-to-registry: true
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io >/dev/null 2>&1 || true
