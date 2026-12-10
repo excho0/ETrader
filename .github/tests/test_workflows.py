@@ -75,6 +75,7 @@ def test_published_image_and_sbom_are_attested_by_registry_digest() -> None:
     ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
     assert any(step.get('with', {}).get('name') == 'etrader-image-sbom'
                for step in ci['jobs']['test']['steps'])
+    assert ci['permissions']['actions'] == 'read'
     publish_job = ci['jobs']['publish']
     assert publish_job['needs'] == 'test'
     assert "github.event_name == 'push' && github.ref == 'refs/heads/dev'" in publish_job['if']
