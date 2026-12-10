@@ -52,9 +52,9 @@ The stock portfolio-risk snapshot matches position and broker portfolio rows by 
 
 **Exit criteria:** complete the earlier milestones; review side-effecting paths independently; verify the intended live account in read-only mode; and rehearse Paper restart and recovery. Enabling real orders is a separate, deliberate step. Track [#9](https://github.com/excho0/ETrader/issues/9) and [#15](https://github.com/excho0/ETrader/issues/15).
 
-## Work currently in review
+## Recent source delivery
 
-No pull requests are open as of 2026-12-10. The latest source change is [#655](https://github.com/excho0/ETrader/pull/655), which adds image vulnerability scanning and SBOM generation; its CI passed on `dev`. The latest change to runtime preflight settings is [#617](https://github.com/excho0/ETrader/pull/617). Review current PR state on [GitHub](https://github.com/excho0/ETrader/pulls).
+PR [#655](https://github.com/excho0/ETrader/pull/655) adds image vulnerability scanning and SBOM generation; its CI passed on `dev`. The latest change to runtime preflight settings is [#617](https://github.com/excho0/ETrader/pull/617). Review current PR state on [GitHub](https://github.com/excho0/ETrader/pulls).
 
 [#585](https://github.com/excho0/ETrader/pull/585), [#613](https://github.com/excho0/ETrader/pull/613), [#614](https://github.com/excho0/ETrader/pull/614), [#615](https://github.com/excho0/ETrader/pull/615), [#617](https://github.com/excho0/ETrader/pull/617), and [#655](https://github.com/excho0/ETrader/pull/655) are merged. The supervised Paper what-if preview did not create an executable order. Do not create a Paper trade solely to satisfy a review gate. The connected runtime must be migrated and checked separately from these source changes.
 
