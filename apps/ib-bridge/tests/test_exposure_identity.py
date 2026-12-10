@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from datetime import UTC, datetime
 
 import pytest
 from ib_async import Contract, Order, OrderStatus, Trade
@@ -14,9 +15,11 @@ def make_service(positions=None, trades=None):
     async def get_positions(): return positions or []
     async def get_trades(): return trades or []
     async def empty(): return []
+    async def observed_summary(*, account): return [], datetime.now(UTC)
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(managed_accounts=accounts, qualify_contract=qualify,
-        positions=get_positions, risk_open_trades=get_trades, account_summary=empty, portfolio=empty,
+        positions=get_positions, risk_open_trades=get_trades, account_summary=empty,
+        observe_account_summary=observed_summary, portfolio=empty,
         is_connected=lambda: True, _session_generation=1, ib=object())
     return service
 
