@@ -187,6 +187,11 @@ class AccountSummaryObserver:
                         or not self._hooks_intact()):
                     raise TradingConnectionError('Broker session changed during account summary observation')
                 rows = list(state['rows'])
+                # IBKR emits $LEDGER:ALL aggregate rows with account="All".
+                # They cannot be attributed to a managed account, so omit
+                # them from this account-scoped observation. Any other
+                # unrecognized account still invalidates the whole response.
+                rows = [row for row in rows if row.account != 'All']
                 if any(not isinstance(row.account, str) or row.account not in accounts for row in rows):
                     raise TradingConnectionError('Broker account summary contains an unknown account')
                 return rows, datetime.now(UTC)
