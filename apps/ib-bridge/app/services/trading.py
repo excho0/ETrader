@@ -3367,6 +3367,8 @@ class TradingService:
         fx_rate: float | None = None
         quote_currency = (request.symbol[-3:].upper() if request.instrument_type == "forex" and len(request.symbol) == 6
                           else request.currency.upper())
+        fx_observation: FxQuoteObservation | None = None
+        cross_currency_quote_unavailable = False
         concentration_after_trade_percent: float | None = None
         approval_required = False
 
@@ -3392,9 +3394,36 @@ class TradingService:
             if account_risk.account and account_risk.base_currency not in (None, "", "BASE") and quote_currency == account_risk.base_currency:
                 fx_rate = 1.0
             elif account_risk.account and account_risk.base_currency not in (None, "", "BASE"):
-                # Account summary ExchangeRate values come from a shared cache
-                # without request correlation or verified value freshness.
-                blockers.append("Cross-currency risk requires a verified current FX conversion rate")
+                # A live quote improves the advisory estimate, but it does not
+                # authorize a cross-currency order. Submission still needs
+                # quote revalidation at the broker-effect boundary and verified
+                # account-wide exposure.
+                quote_generation = getattr(self._client, "_session_generation", None)
+                if type(quote_generation) is not int or quote_generation <= 0:
+                    cross_currency_quote_unavailable = True
+                    blockers.append("Cross-currency risk requires an available live Paper FX quote")
+                else:
+                    try:
+                        fx_observation = await observe_fx_quote(
+                            self._client, account=account_risk.account,
+                            from_currency=quote_currency, to_currency=account_risk.base_currency,
+                        )
+                        if fx_observation.session_generation != quote_generation:
+                            raise TradingValidationError("Broker session changed during FX risk observation")
+                        await self._verify_risk_session(
+                            quote_generation, [account_risk.account], "Broker session changed during FX risk observation",
+                        )
+                        fx_rate = fx_observation.estimated_conversion_rate
+                    except TradingValidationError:
+                        # A changed account/session remains a hard failure;
+                        # ordinary quote unavailability leaves the estimate empty.
+                        await self._verify_risk_session(
+                            quote_generation, [account_risk.account], "Broker session changed during FX risk observation",
+                        )
+                        cross_currency_quote_unavailable = True
+                        blockers.append("Cross-currency risk requires an available live Paper FX quote")
+                if fx_observation is not None:
+                    blockers.append("Cross-currency submission requires FX revalidation at send time and verified account-wide exposure")
             if fx_rate is not None and fx_rate > 0:
                 converted_trade = estimated_notional * fx_rate
                 converted_position = estimated_resulting_position_notional * fx_rate
@@ -3403,7 +3432,7 @@ class TradingService:
                     estimated_resulting_position_notional_base = converted_position
             if estimated_notional_base is None or estimated_resulting_position_notional_base is None:
                 blockers.append("Cannot compare policy limits: account base-currency valuation is unavailable")
-            if (exposure.open_orders_without_known_price or estimated_resulting_position_notional_base is None
+            if (cross_currency_quote_unavailable or exposure.open_orders_without_known_price or estimated_resulting_position_notional_base is None
                     or account_risk.net_liquidation is None or not math.isfinite(account_risk.net_liquidation)
                     or account_risk.net_liquidation <= 0):
                 blockers.append("Cannot calculate concentration: account currency, exchange rate, or net liquidation is unavailable")
@@ -3594,6 +3623,12 @@ class TradingService:
             account=account_risk.account,
             base_currency=account_risk.base_currency,
             exchange_rate_to_base=fx_rate,
+            fx_conversion_source=("same_currency" if fx_rate == 1.0 and quote_currency == account_risk.base_currency
+                                  else "live_paper_quote" if fx_observation is not None else None),
+            fx_conversion_contract_id=fx_observation.con_id if fx_observation else None,
+            fx_conversion_bid_received_at=fx_observation.bid_received_at if fx_observation else None,
+            fx_conversion_ask_received_at=fx_observation.ask_received_at if fx_observation else None,
+            fx_conversion_inverse=fx_observation.inverse if fx_observation else None,
             account_summary_source=account_risk.summary_source,
             account_summary_observed_at=account_risk.summary_observed_at,
             estimated_notional_base=estimated_notional_base,
