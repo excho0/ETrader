@@ -30,8 +30,10 @@ async def compare_paper(settings: Settings):
             raise TradingValidationError('Paper account or session changed during comparison')
         result = compare_fx_observations(ledger, full, account=accounts[0], session_generation=generation,
                                          max_age_seconds=30, max_separation_seconds=10)
-        return {'counts_by_tag': result.counts, 'ledger_ready_marker_seen': result.ledger_ready_marker_seen,
-                'full_ready_marker_seen': result.full_ready_marker_seen, 'authorizes_execution': False,
+        return {'counts_by_tag': result.counts, 'ledger_account_ready_key_seen': result.ledger_account_ready_key_seen,
+                'full_account_ready_key_seen': result.full_account_ready_key_seen,
+                'ledger_end_marker_seen': result.ledger_end_marker_seen,
+                'full_end_marker_seen': result.full_end_marker_seen, 'authorizes_execution': False,
                 'notice': 'Same-broker sequential observations do not prove freshness, completeness or readiness.'}
     finally:
         await client.disconnect()

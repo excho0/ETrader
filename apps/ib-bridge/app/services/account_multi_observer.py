@@ -28,7 +28,8 @@ class AccountMultiObservation:
     request_id: int
     ledger_only: bool
     observed_at: datetime
-    ready_marker_seen: bool
+    account_ready_key_seen: bool
+    end_marker_seen: bool = False
     completeness_verified: bool = False
     broker_value_freshness_verified: bool = False
     authorizes_execution: bool = False
@@ -192,7 +193,7 @@ class AccountMultiObserver:
                 sent = True
                 self.ib.client.reqAccountUpdatesMulti(req_id, account, '', ledger_only)
                 await asyncio.wait_for(future, timeout=self._request_timeout())
-                if errors or state['invalid'] or not self._hooks_intact():
+                if errors or state['invalid'] or not state['ended'] or not self._hooks_intact():
                     raise TradingConnectionError('Account observation failed or was ambiguous')
                 accounts_after = list(await self._bounded_call(self.client.managed_accounts,
                     timeout_message='Account observation revalidation timed out',
@@ -204,7 +205,7 @@ class AccountMultiObserver:
                 return AccountMultiObservation(account=account, rows=tuple(state['rows']),
                     session_generation=generation, observer_session_id=self.observer_session_id, request_id=req_id,
                     ledger_only=ledger_only, observed_at=datetime.now(UTC),
-                    ready_marker_seen=state['ready_seen'])
+                    account_ready_key_seen=state['ready_seen'], end_marker_seen=state['ended'])
             except asyncio.CancelledError:
                 raise
             except (TradingConnectionError, TradingValidationError):
