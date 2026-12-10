@@ -51,16 +51,29 @@ async def test_risk_observation_rechecks_session_after_final_account_read(method
 
 
 @pytest.mark.asyncio
-async def test_portfolio_uses_broker_value_and_converts_to_base():
+async def test_portfolio_uses_broker_value_and_live_quote_to_convert_to_base(monkeypatch):
     contract = SimpleNamespace(conId=42, symbol="INTC", currency="USD", secType="STK")
     position = SimpleNamespace(account="DU1", contract=contract, position=4, avgCost=124.75)
     portfolio = SimpleNamespace(account="DU1", contract=contract, position=4, marketPrice=55.295, marketValue=221.18)
-    summary = [value("NetLiquidation", 3380574.43, "ILS"), value("ExchangeRate", 3.3066199, "USD", "All")]
+    summary = [value("NetLiquidation", 3380574.43, "ILS"), value("ExchangeRate", 99, "USD", "All")]
+    quote_available = True
+    async def fx_quote(client, *, account, from_currency, to_currency):
+        assert (account, from_currency, to_currency) == ("DU1", "USD", "ILS")
+        if not quote_available:
+            raise TradingValidationError("FX quote unavailable")
+        now = datetime.now(UTC)
+        return SimpleNamespace(session_generation=1, estimated_conversion_rate=3.4, con_id=84001,
+                               bid_received_at=now, ask_received_at=now, inverse=False)
+    monkeypatch.setattr("app.services.trading.observe_fx_quote", fx_quote)
 
     class Client(RiskSession):
         async def positions(self): return [position]
         async def portfolio(self): return [portfolio]
-        async def account_summary(self): return summary
+        async def account_summary(self):
+            pytest.fail("Portfolio FX conversion must not use the shared account-summary cache")
+        async def observe_account_summary(self, *, account):
+            assert account == "DU1"
+            return summary, datetime.now(UTC)
 
     service = TradingService(Settings(env="test"))
     service._client = Client()
@@ -69,8 +82,12 @@ async def test_portfolio_uses_broker_value_and_converts_to_base():
     assert not result.broker_snapshot_verified
     assert result.base_currency == "ILS"
     assert result.items[0].estimated_notional == pytest.approx(221.18)
-    assert result.total_gross_notional == pytest.approx(221.18 * 3.3066199)
-    assert result.items[0].concentration_percent == pytest.approx(221.18 * 3.3066199 / 3380574.43 * 100)
+    assert result.total_gross_notional == pytest.approx(221.18 * 3.4)
+    assert result.items[0].concentration_percent == pytest.approx(221.18 * 3.4 / 3380574.43 * 100)
+    assert result.items[0].fx_conversion_source == "live_paper_quote"
+    assert result.items[0].fx_conversion_rate == pytest.approx(3.4)
+    assert result.items[0].fx_conversion_contract_id == 84001
+    assert result.items[0].fx_conversion_inverse is False
 
     portfolio.position = 3
     missing = await service.get_portfolio_risk_snapshot()
@@ -80,12 +97,15 @@ async def test_portfolio_uses_broker_value_and_converts_to_base():
     assert missing.warnings
 
     portfolio.position = 4
-    summary.pop()
+    quote_available = False
     missing_rate = await service.get_portfolio_risk_snapshot()
     assert missing_rate.items[0].estimated_notional == pytest.approx(221.18)
     assert missing_rate.items[0].concentration_percent is None
     assert missing_rate.total_gross_notional is None
     assert not missing_rate.valuation_complete
+    assert missing_rate.items[0].notional_base_currency is None
+    assert missing_rate.items[0].fx_conversion_rate is None
+    assert any("live account-bound Paper FX quote is unavailable" in warning for warning in missing_rate.warnings)
 
 
 @pytest.mark.asyncio
@@ -252,13 +272,19 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
 
 
 @pytest.mark.asyncio
-async def test_risk_snapshot_rejects_conflicting_fx_wrong_currency_and_missing_equity():
+async def test_risk_snapshot_ignores_conflicting_cached_fx_but_rejects_wrong_currency_and_missing_equity(monkeypatch):
     contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
     position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
     broker_contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
     item = SimpleNamespace(account='DU1', contract=broker_contract, position=4, marketPrice=11, marketValue=44)
     summary = [value('NetLiquidation', 1000, 'ILS'), value('ExchangeRate', 3, 'USD', 'All'),
                value('ExchangeRate', 4, 'USD', 'All')]
+    async def fx_quote(client, *, account, from_currency, to_currency):
+        assert (account, from_currency, to_currency) == ('DU1', 'USD', 'ILS')
+        now = datetime.now(UTC)
+        return SimpleNamespace(session_generation=1, estimated_conversion_rate=3.5, con_id=84001,
+                               bid_received_at=now, ask_received_at=now, inverse=False)
+    monkeypatch.setattr('app.services.trading.observe_fx_quote', fx_quote)
     class Client(RiskSession):
         async def positions(self): return [position]
         async def portfolio(self): return [item]
@@ -266,7 +292,8 @@ async def test_risk_snapshot_rejects_conflicting_fx_wrong_currency_and_missing_e
     service = TradingService(Settings(env='test'))
     service._client = Client()
     duplicate = await service.get_portfolio_risk_snapshot()
-    assert not duplicate.valuation_complete and duplicate.total_gross_notional is None
+    assert duplicate.valuation_complete and duplicate.total_gross_notional == pytest.approx(44 * 3.5)
+    assert duplicate.items[0].fx_conversion_rate == pytest.approx(3.5)
     summary.pop()
     broker_contract.currency = 'EUR'
     wrong_currency = await service.get_portfolio_risk_snapshot()

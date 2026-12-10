@@ -1035,6 +1035,12 @@ class PortfolioRiskItem(BaseModel):
     estimated_notional: float | None = None
     notional_base_currency: float | None = None
     concentration_percent: float | None = None
+    fx_conversion_source: Literal["same_currency", "live_paper_quote"] | None = None
+    fx_conversion_rate: float | None = None
+    fx_conversion_contract_id: int | None = None
+    fx_conversion_bid_received_at: datetime | None = None
+    fx_conversion_ask_received_at: datetime | None = None
+    fx_conversion_inverse: bool | None = None
 
 
 class PortfolioRiskSnapshotResponse(BaseModel):
