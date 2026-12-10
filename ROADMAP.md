@@ -46,9 +46,9 @@ The stock portfolio-risk snapshot matches position and broker portfolio rows by 
 
 ## Work currently in review
 
-This roadmap refresh is being prepared after #613 and #614 merged. Review current PR state on [GitHub](https://github.com/excho0/ETrader/pulls).
+No source PR is currently open. The latest readiness and candidate refresh merged as [#615](https://github.com/excho0/ETrader/pull/615); review current PR state on [GitHub](https://github.com/excho0/ETrader/pulls).
 
-[#585](https://github.com/excho0/ETrader/pull/585), [#613](https://github.com/excho0/ETrader/pull/613), and [#614](https://github.com/excho0/ETrader/pull/614) are merged. The supervised Paper what-if preview did not create an executable order. Do not create a Paper trade solely to satisfy a review gate. The connected runtime must be migrated and checked separately from these source changes.
+[#585](https://github.com/excho0/ETrader/pull/585), [#613](https://github.com/excho0/ETrader/pull/613), [#614](https://github.com/excho0/ETrader/pull/614), and [#615](https://github.com/excho0/ETrader/pull/615) are merged. The supervised Paper what-if preview did not create an executable order. Do not create a Paper trade solely to satisfy a review gate. The connected runtime must be migrated and checked separately from these source changes.
 
 ## Repository operations
 
