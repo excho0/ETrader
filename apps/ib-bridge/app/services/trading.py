@@ -75,6 +75,7 @@ from app.models.trading import (
     ContractComboLeg,
     ComboQuoteRequest,
     ComboQuoteResponse,
+    QualifiedComboQuoteLeg,
     ComboHistoryRequest,
     ComboHistoryResponse,
     ComboLegHistoryItem,
@@ -635,7 +636,7 @@ class TradingService:
 
     async def get_combo_quote(self, query: ComboQuoteRequest) -> ComboQuoteResponse:
         async with self._request_lock:
-            contract, ticker, data_mode, note = await self._client.combo_contract_quote(query)
+            contract, ticker, data_mode, note, resolved_legs = await self._client.combo_contract_quote(query)
 
         def side(price: object, size: object) -> tuple[float | None, float | None]:
             price_value = self._normalize_optional_float(price)
@@ -647,9 +648,23 @@ class TradingService:
         bid, bid_size = side(ticker.bid, ticker.bidSize)
         ask, ask_size = side(ticker.ask, ticker.askSize)
         quote_time = getattr(ticker, "time", None)
+        legs = []
+        for requested, resolved in zip(query.legs, resolved_legs, strict=True):
+            legs.append(QualifiedComboQuoteLeg(
+                **requested.model_dump(),
+                sec_type=resolved.secType,
+                symbol=resolved.symbol,
+                currency=resolved.currency,
+                local_symbol=resolved.localSymbol,
+                trading_class=resolved.tradingClass,
+                expiry=resolved.lastTradeDateOrContractMonth,
+                strike=resolved.strike,
+                right=resolved.right,
+                multiplier=resolved.multiplier,
+            ))
         return ComboQuoteResponse(
             symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
-            legs=[leg.model_copy(update={"exchange": leg.exchange.upper()}) for leg in query.legs],
+            legs=legs,
             data_mode=data_mode, bid=bid, bid_size=bid_size, ask=ask, ask_size=ask_size,
             quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
             quote_available=bid is not None or ask is not None, availability_note=note,

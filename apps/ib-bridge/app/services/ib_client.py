@@ -1732,12 +1732,43 @@ class IBGatewayClient:
             raise TradingValidationError("Broker session changed during contract quote")
         return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
 
-    async def combo_contract_quote(self, query: ComboQuoteRequest) -> tuple[Contract, Ticker, str, str | None]:
+    async def combo_contract_quote(
+        self, query: ComboQuoteRequest
+    ) -> tuple[Contract, Ticker, str, str | None, list[Contract]]:
         await self.ensure_connected()
         generation = self._session_generation
         broker = self._ib
         # A BAG conId alone does not identify its legs. Preserve the explicit
-        # ordered leg definition instead of qualifying by a shared combo ID.
+        # ordered leg definition and resolve every individual conId first.
+        resolved_legs: list[Contract] = []
+        for leg in query.legs:
+            details = await self.discover_contracts(ContractDiscoveryRequest(
+                con_id=leg.con_id, exchange=leg.exchange.upper()))
+            if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                raise TradingValidationError("Broker session changed during combination leg qualification")
+            matches = [item.contract for item in details
+                       if item.contract is not None
+                       and type(getattr(item.contract, "conId", None)) is int
+                       and item.contract.conId == leg.con_id]
+            if len(matches) != 1:
+                raise TradingValidationError("Combination leg did not resolve to exactly one broker contract")
+            resolved = matches[0]
+            sec_type = getattr(resolved, "secType", None)
+            if (type(sec_type) is not str or not sec_type.strip() or len(sec_type) > 24
+                    or sec_type.strip().upper() in {"BAG", "CONTFUT", "FUT+CONTFUT", "NEWS"}):
+                raise TradingValidationError("Combination leg is not an individual market-data contract")
+            for name, limit in (("symbol", 128), ("currency", 12), ("localSymbol", 128),
+                                ("tradingClass", 64), ("lastTradeDateOrContractMonth", 8),
+                                ("right", 4), ("multiplier", 24)):
+                value = getattr(resolved, name, "")
+                if type(value) is not str or len(value) > limit:
+                    raise TradingValidationError("Broker returned invalid bounded combination-leg identity")
+            strike = getattr(resolved, "strike", 0)
+            if (isinstance(strike, bool) or not isinstance(strike, (int, float))
+                    or not math.isfinite(strike)):
+                raise TradingValidationError("Broker returned invalid combination-leg strike")
+            resolved_legs.append(resolved)
+
         contract = Contract(secType="BAG", symbol=query.symbol.upper(), currency=query.currency.upper(),
                             exchange=query.exchange.upper(), comboLegs=[
             ComboLeg(conId=leg.con_id, ratio=leg.ratio, action=leg.action, exchange=leg.exchange.upper(),
@@ -1755,10 +1786,10 @@ class IBGatewayClient:
                 raise TradingValidationError("Broker session changed during combination quote")
             errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
         if self.combo_ticker_has_value(ticker):
-            return contract, ticker, self.ticker_data_mode(ticker), None
+            return contract, ticker, self.ticker_data_mode(ticker), None, resolved_legs
         note = (f"IB market data error code {errors[-1][0]}" if errors
                 else "IB did not return a sized combination bid or ask before timeout")
-        return contract, ticker, "unavailable", note
+        return contract, ticker, "unavailable", note, resolved_legs
 
 
     async def combo_contract_history(self, query: ComboHistoryRequest):

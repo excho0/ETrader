@@ -57,6 +57,9 @@ async def test_generic_history_never_requests_bars_after_client_replacement():
 
 async def test_combination_quote_rejects_client_replacement_after_data():
     c = client()
+    async def discover(query):
+        return [ContractDetails(contract=Contract(conId=query.con_id, secType='STK', symbol='ABC'))]
+    c.discover_contracts = discover
     async def quote(*args, **kwargs):
         c._ib = IB()
         return object()
