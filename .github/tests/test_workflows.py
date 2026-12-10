@@ -46,6 +46,7 @@ def test_published_image_changes_only_for_runtime_or_build_inputs() -> None:
         await check(['ROADMAP.md', 'apps/ib-bridge/tests/test_example.py'], 'false');
         await check(['apps/ib-bridge/app/services/trading.py'], 'true');
         await check(['apps/ib-bridge/uv.lock'], 'true');
+        await check(['.github/workflows/bridge-ci.yml'], 'true');
         await check([], 'true', true);
       })().catch(e => { console.error(e); process.exit(1); });
     """
