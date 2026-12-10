@@ -117,9 +117,12 @@ async def observe_fx_quote(client, *, account: str, from_currency: str, to_curre
     except TimeoutError:
         raise TradingValidationError('FX quote observation timed out') from None
     await check_binding()
-    if (client.ticker_data_mode(ticker) != 'live' or getattr(ticker, '_etrader_market_data_errors', None)
-            or _validate_contract(getattr(ticker, 'contract', None), base, quote) != con_id):
-        raise TradingValidationError('FX quote market data identity or feed mode is invalid')
+    if getattr(ticker, '_etrader_market_data_errors', None):
+        raise TradingValidationError('FX quote market data request was rejected')
+    if client.ticker_data_mode(ticker) != 'live':
+        raise TradingValidationError('A live FX quote feed was not received')
+    if _validate_contract(getattr(ticker, 'contract', None), base, quote) != con_id:
+        raise TradingValidationError('FX quote market data contract does not match the qualified contract')
     bid, bid_at = _side(ticker, 'bid', client._settings.risk_quote_max_age_seconds)
     ask, ask_at = _side(ticker, 'ask', client._settings.risk_quote_max_age_seconds)
     if bid > ask:

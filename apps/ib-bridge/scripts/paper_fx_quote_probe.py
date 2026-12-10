@@ -12,6 +12,35 @@ from app.services.risk.fx_quote_observation import observe_fx_quote
 from scripts.paper_ledger_observation_smoke import _validate_settings
 
 
+_SAFE_ERROR_CATEGORIES = {
+    'A sole matching Paper account is required': 'paper_account_binding_failed',
+    'FX quote requires explicit uppercase three-letter currencies': 'invalid_currency',
+    'FX quote pair and direction are invalid': 'invalid_pair',
+    'FX quote requires the selected Paper account': 'paper_account_binding_failed',
+    'FX quote connection timed out': 'connection_timeout',
+    'FX quote requires a valid broker session generation': 'session_unavailable',
+    'Paper session changed during FX quote observation': 'session_changed',
+    'FX quote account observation timed out': 'account_observation_timeout',
+    'Paper account or session changed during FX quote observation': 'session_changed',
+    'FX contract qualification timed out': 'contract_qualification_timeout',
+    'FX quote requires exactly one qualified contract': 'contract_unavailable',
+    'FX quote contract identity is ambiguous or mismatched': 'contract_identity_mismatch',
+    'FX quote observation timed out': 'market_data_timeout',
+    'FX quote market data request was rejected': 'market_data_request_rejected',
+    'A live FX quote feed was not received': 'live_feed_unavailable',
+    'FX quote market data contract does not match the qualified contract': 'ticker_contract_mismatch',
+    'FX quote side or receipt timestamp is invalid': 'invalid_quote_side',
+    'FX quote side is stale or in the future': 'stale_or_future_quote',
+    'FX quote is crossed': 'crossed_market',
+    'FX conversion estimate is invalid': 'invalid_conversion',
+}
+
+
+def safe_error_category(error: TradingValidationError) -> str:
+    """Map known validation failures to fixed labels without exposing details."""
+    return _SAFE_ERROR_CATEGORIES.get(error.message, 'paper_fx_observation_rejected')
+
+
 async def inspect_paper_fx_quote(settings: Settings, *, explicit_client_id: str | None,
                                  from_currency: str, to_currency: str, inverse: bool = False,
                                  client_factory=IBGatewayClient) -> dict[str, object]:
@@ -43,6 +72,10 @@ def main() -> int:
     try:
         result = asyncio.run(inspect_paper_fx_quote(Settings(), explicit_client_id=os.environ.get('IB_CLIENT_ID'),
             from_currency=args.from_currency, to_currency=args.to_currency, inverse=args.inverse))
+    except TradingValidationError as exc:
+        print(json.dumps({'status': 'unavailable', 'error_category': safe_error_category(exc),
+                          'notice': 'Check Paper connection and market-data access without sharing credentials.'}))
+        return 2
     except Exception as exc:
         print(json.dumps({'status': 'unavailable', 'error_type': type(exc).__name__,
                           'notice': 'Check Paper connection and market-data access without sharing credentials.'}))
