@@ -140,8 +140,14 @@ mount for the candidate UID/GID before rollout if this check fails. It does not
 change ownership or permissions.
 
 The pinned candidate failed a fresh live-runtime preflight with 19 blockers,
-so it is not ready to deploy. A conservative Paper deployment also does not resolve
-account-value freshness or FX exposure and cannot authorize LIVE orders.
+so it is not ready to deploy. A follow-up read-only runtime diagnosis confirmed why the
+active bridge is restarting: it runs as UID:GID `10001:10001`, while the `/data/ib-bridge`
+bind mount is mode `0700` and owned by host UID:GID `1000:100`. The last 800 log lines
+contained 21 `PermissionError` entries for the `logs` path; raw log lines were not displayed.
+Do not change ownership or permissions in place. Provision a service-owned mount and
+migrate it only after the protected off-host backup and maintenance window are ready.
+A conservative Paper deployment also does not resolve account-value freshness or FX exposure
+and cannot authorize LIVE orders.
 
 - Bind the bridge, broker API and remote desktop ports to loopback or an explicitly
   trusted private network. Restrict host access and never expose the broker API or
