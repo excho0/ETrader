@@ -13,6 +13,8 @@ MAX_VALUES = 10000
 
 
 class OptionChainObserver:
+    _MESSAGE_ID = 75  # securityDefinitionOptionParameter
+
     def __init__(self, client):
         self.client = client
         self.ib = client.ib
@@ -21,16 +23,16 @@ class OptionChainObserver:
         self.original_row = self.ib.wrapper.securityDefinitionOptionParameter
         self.original_end = self.ib.wrapper.securityDefinitionOptionParameterEnd
         self.decoder = self.ib.client.decoder
-        self.original_decoder = self.decoder.handlers.get(75)
+        self.original_decoder = self.decoder.handlers.get(self._MESSAGE_ID)
         if not callable(self.original_decoder):
             raise TradingConnectionError('Option chain decoder is unavailable')
-        self.decoder.handlers[75] = self._decode_row
+        self.decoder.handlers[self._MESSAGE_ID] = self._decode_row
         self.ib.wrapper.securityDefinitionOptionParameter = self._row
         self.ib.wrapper.securityDefinitionOptionParameterEnd = self._end
 
     def _hooks_intact(self):
         return (self.client.ib is self.ib and self.ib.client.decoder is self.decoder
-                and self.decoder.handlers.get(75) == self._decode_row
+                and self.decoder.handlers.get(self._MESSAGE_ID) == self._decode_row
                 and self.ib.wrapper.securityDefinitionOptionParameter == self._row
                 and self.ib.wrapper.securityDefinitionOptionParameterEnd == self._end)
 

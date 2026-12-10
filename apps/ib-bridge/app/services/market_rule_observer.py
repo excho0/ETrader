@@ -27,6 +27,8 @@ class MarketRuleObservation:
 
 
 class MarketRuleObserver:
+    _MESSAGE_ID = 93  # marketRule
+
     def __init__(self, client):
         self.client = client
         self.ib = client.ib
@@ -36,14 +38,14 @@ class MarketRuleObserver:
         self.original = self.ib.wrapper.marketRule
         self.ib.wrapper.marketRule = self._on_rule
         self.decoder = self.ib.client.decoder
-        self.original_decoder = self.decoder.handlers.get(93)
+        self.original_decoder = self.decoder.handlers.get(self._MESSAGE_ID)
         if not callable(self.original_decoder):
             raise TradingConnectionError('Market rule decoder is unavailable')
-        self.decoder.handlers[93] = self._decode_rule
+        self.decoder.handlers[self._MESSAGE_ID] = self._decode_rule
 
     def _hooks_intact(self):
         return (self.client.ib is self.ib and self.ib.client.decoder is self.decoder
-                and self.decoder.handlers.get(93) == self._decode_rule
+                and self.decoder.handlers.get(self._MESSAGE_ID) == self._decode_rule
                 and self.ib.wrapper.marketRule == self._on_rule)
 
     def _decode_rule(self, fields):
