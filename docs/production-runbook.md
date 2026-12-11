@@ -14,27 +14,18 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-11
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:85e8115610e019e539877ad48a1d6cd5d77eef8f23ee125ef14573748ec3f2d1`,
-built from source revision `d7d7832edfbbc3ddf0924230bf6009aec91b21d6`.
-Post-merge Bridge CI [#48829307353](https://github.com/excho0/ETrader/actions/runs/48829307353)
-and CodeQL [#48829307549](https://github.com/excho0/ETrader/actions/runs/48829307549)
-passed. Bridge CI passed tests, dependency audit, the configured High/Critical
-image scan, isolated non-root execution, and container smoke checks. Provenance
-and SPDX 2.3 attestations for this digest were generated in that run and verified
-with `gh attestation verify` against `excho0/ETrader`. Pull-by-digest inspection
-confirmed the image ID, `10001:10001` user, and matching source revision label.
-PR #719 clarifies that event contracts are represented as OPT, but their payout
-and settlement rules are not modeled. PR #717 adds conditional gross
-marked-value estimates for uniquely matched CRYPTO positions
-using only broker-reported `updatePortfolio.marketValue`; conId preserves listing
-exchange identity, and live account-bound Paper FX is required when needed. The
-candidate also includes matched CFD, `FUND`, `BOND`, spot `CMDTY`, and `IND`
-position estimates. Pull-by-digest inspection confirmed image ID
-`sha256:310a53a6bb6d6abee118c770f77c7a9001763c40bde0afad73ac09d0f9f859e5`,
-user `10001:10001`, and matching revision label. These values do not establish
-custody, liquidity, broker-value freshness, complete product risk, or order
-authorization. The candidate is not deployed and has not had a fresh host
-preflight.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:47f4e876948b00e0de898feccae31de15aced06a5f4b75450e061abd5e625be1`,
+built from merged source revision `a078d5814ac9fb0cf8c9188fbd2a6622ca118322`.
+Post-merge Bridge CI [#48864522229](https://github.com/excho0/ETrader/actions/runs/48864522229)
+and CodeQL [#48864522117](https://github.com/excho0/ETrader/runs/150260167185)
+passed. The image's SLSA provenance ([attestation #80005532](https://github.com/excho0/ETrader/attestations/80005532))
+and SPDX 2.3 SBOM ([attestation #80005583](https://github.com/excho0/ETrader/attestations/80005583))
+were verified with `gh attestation verify`; both attestations name this exact
+image digest and the expected repository workflow. CI also passed tests,
+dependency audit, the configured High/Critical image scan, isolated non-root
+execution, and container smoke checks. PR #722 redacts `uvicorn.app.*` loggers
+by default. This image has not been independently pulled or deployed, and its
+runtime identity has not been verified on the production host.
 
 The last recorded host preflight is from 2026-12-10 and applies to an earlier
 candidate, not this digest. There is no protected off-host backup/restore target
