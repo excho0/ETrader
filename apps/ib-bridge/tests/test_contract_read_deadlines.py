@@ -35,6 +35,11 @@ def _service():
     service.get_combo_leg_history = result
     service.get_combo_history = result
     service.get_generic_history = result
+
+    async def news_result(_request, *, source):
+        return object()
+
+    service.get_historical_news = news_result
     return service
 
 
@@ -85,8 +90,10 @@ async def test_mcp_contract_reads_use_operation_budgets(monkeypatch):
     await mcp_server.combo_contract_history(combo_history)
     await mcp_server.combo_leg_history(combo_history)
     await mcp_server.generic_contract_history(generic_history)
+    await mcp_server.historical_news(con_id=123, contract_sec_type="FUT")
 
     assert observed == [service.combo_quote_total_timeout_seconds(2),
                         service.historical_request_timeout_seconds,
                         service.historical_total_timeout_seconds(2),
+                        service.historical_request_timeout_seconds,
                         service.historical_request_timeout_seconds]
