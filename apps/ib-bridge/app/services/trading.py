@@ -2912,6 +2912,81 @@ class TradingService:
         if len(cfd_positions) > 32:
             warnings.append("CFD metadata observation limit exceeded; some gross exposure is unavailable.")
 
+        # IBKR represents event contracts as OPT. Their payout can differ from
+        # a conventional option's strike-based payoff, so inspect broker
+        # metadata before assigning a numeric short-put scenario. Missing or
+        # ambiguous details must not fall back to the conventional-option rule.
+        short_put_positions = []
+        for position in positions:
+            quantity = risk_number(getattr(position, 'position', None))
+            if (position.account == account and quantity is not None and quantity < 0
+                    and str(getattr(position.contract, 'secType', '') or '').upper() == 'OPT'
+                    and str(getattr(position.contract, 'right', '') or '').strip().upper() == 'P'):
+                short_put_positions.append(position)
+        short_put_contract_metadata: dict[int, str | None] = {}
+        option_details_deadline = asyncio.get_running_loop().time() + self._settings.ib_request_timeout_seconds
+        for position in short_put_positions[:32]:
+            contract_id = getattr(position.contract, 'conId', None)
+            if type(contract_id) is not int or not 0 < contract_id < 2147483647:
+                continue
+            if contract_id in short_put_contract_metadata:
+                continue
+            remaining = option_details_deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                warnings.append("Option metadata observation timed out; short-put payoff scenarios are unavailable.")
+                break
+            try:
+                details = await asyncio.wait_for(
+                    self._client.contract_details(position.contract), timeout=remaining,
+                )
+                await self._verify_risk_session(
+                    generation, accounts, "Broker session changed during option metadata observation",
+                )
+                details_contract = getattr(details, 'contract', None)
+                details_strike = contract_number(getattr(details_contract, 'strike', None))
+                position_strike = contract_number(getattr(position.contract, 'strike', None))
+                metadata_values = [getattr(details, field, None) for field in
+                                  ('eventContract1', 'eventContractDescription1', 'eventContractDescription2')]
+                identity_matches = (
+                    details_contract is not None
+                    and type(getattr(details_contract, 'conId', None)) is int
+                    and details_contract.conId == contract_id
+                    and str(getattr(details_contract, 'secType', '') or '').upper() == 'OPT'
+                    and getattr(details_contract, 'currency', None) == getattr(position.contract, 'currency', None)
+                    and str(getattr(details_contract, 'right', '') or '').strip().upper()
+                        == str(getattr(position.contract, 'right', '') or '').strip().upper()
+                    and details_strike is not None and position_strike is not None
+                    and details_strike == position_strike
+                    and str(getattr(details_contract, 'multiplier', '') or '')
+                        == str(getattr(position.contract, 'multiplier', '') or '')
+                )
+                valid_metadata = all(isinstance(value, str) and len(value) <= 2048 for value in metadata_values)
+                if identity_matches and valid_metadata:
+                    short_put_contract_metadata[contract_id] = (
+                        'event' if any(value.strip() for value in metadata_values) else 'standard'
+                    )
+                else:
+                    short_put_contract_metadata[contract_id] = None
+                    warnings.append("Broker option metadata did not confirm exact contract identity and event classification.")
+            except TimeoutError:
+                short_put_contract_metadata[contract_id] = None
+                warnings.append("Option metadata observation timed out; short-put payoff scenarios are unavailable.")
+                break
+            except (TradingConnectionError, TradingValidationError):
+                await self._verify_risk_session(
+                    generation, accounts, "Broker session changed during option metadata observation",
+                )
+                short_put_contract_metadata[contract_id] = None
+                warnings.append("Broker option metadata is unavailable; short-put payoff scenarios are unavailable.")
+            except Exception:
+                await self._verify_risk_session(
+                    generation, accounts, "Broker session changed during option metadata observation",
+                )
+                short_put_contract_metadata[contract_id] = None
+                warnings.append("Broker option metadata is unavailable; short-put payoff scenarios are unavailable.")
+        if len(short_put_positions) > 32:
+            warnings.append("Option metadata observation limit exceeded; some short-put payoff scenarios are unavailable.")
+
         # Cached account-summary ExchangeRate rows do not prove source freshness.
         # Use one live, account-bound Paper observation per supported asset currency; a
         # missing quote leaves this advisory snapshot incomplete, with no cache
@@ -3037,8 +3112,14 @@ class TradingService:
                     option_downside_scenario = 'short_call_unbounded'
                 elif (sec_type == 'OPT' and quantity < 0 and option_right == 'P'
                       and option_strike is not None and option_strike > 0):
-                    option_downside_scenario = 'short_put_strike_notional'
-                    option_downside_estimate = abs(quantity) * option_strike * option_multiplier
+                    metadata_state = short_put_contract_metadata.get(contract_id)
+                    if metadata_state == 'event':
+                        option_downside_scenario = 'event_contract_payoff_unmodeled'
+                    elif metadata_state == 'standard':
+                        option_downside_scenario = 'short_put_strike_notional'
+                        option_downside_estimate = abs(quantity) * option_strike * option_multiplier
+                    else:
+                        option_downside_scenario = 'short_put_payoff_unverified'
                 else:
                     warnings.append(f"Option downside scenario is unavailable for {position.contract.symbol}: contract metadata or mark is invalid.")
                 if option_downside_estimate is not None and not math.isfinite(option_downside_estimate):
