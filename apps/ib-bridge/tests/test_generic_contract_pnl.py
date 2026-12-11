@@ -53,6 +53,14 @@ async def test_generic_pnl_rejects_ambiguous_contracts(sec_type):
         await service.get_generic_contract_pnl(GenericContractPnLRequest(con_id=123, exchange='SMART'))
 
 
+@pytest.mark.parametrize('sec_type', ['NEWS', 'FUT+CONTFUT'])
+async def test_generic_pnl_rejects_discovery_only_selectors(sec_type):
+    service = TradingService(Settings(env='test'))
+    service._client = client_for(sec_type, observe=(None, None))
+    with pytest.raises(TradingValidationError, match='discovery-only'):
+        await service.get_generic_contract_pnl(GenericContractPnLRequest(con_id=123, exchange='SMART'))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['foreign', 'ambiguous', 'reconnect', 'wrong_callback'])
 async def test_generic_pnl_rejects_identity_or_session_mismatch(failure):

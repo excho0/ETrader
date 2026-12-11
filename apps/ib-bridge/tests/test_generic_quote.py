@@ -58,6 +58,19 @@ async def test_generic_quote_rejects_ambiguous_and_combo_contracts():
         await client.generic_contract_quote(con_id=123, exchange="SMART")
 
 
+@pytest.mark.parametrize('sec_type', ['NEWS', 'FUT+CONTFUT'])
+async def test_generic_quote_rejects_discovery_only_selectors(sec_type):
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    async def discover(query):
+        return [ContractDetails(contract=Contract(secType=sec_type, conId=123))]
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.discover_contracts = discover
+    with pytest.raises(ValueError, match='Generic quotes do not support'):
+        await client.generic_contract_quote(con_id=123, exchange='SMART')
+
+
 @pytest.mark.parametrize("sec_type", GENERIC_QUOTE_SEC_TYPES)
 async def test_generic_quote_routes_each_advertised_security_type(sec_type):
     client = IBGatewayClient(Settings(env="test"))

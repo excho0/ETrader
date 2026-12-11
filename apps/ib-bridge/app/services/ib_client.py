@@ -8,6 +8,7 @@ from typing import Literal, TypedDict
 from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, StartupFetch, StartupFetchALL, Ticker, Trade, util
 
 from app.core.config import Settings
+from app.core.contract_types import DISCOVERY_ONLY_SEC_TYPES
 from app.core.error_privacy import connection_failure_category
 from app.core.errors import PreSendAccountObservationRejected, PreSendFxObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
@@ -1715,8 +1716,8 @@ class IBGatewayClient:
         if len(contracts) != 1:
             raise ValueError("Contract ID did not resolve to exactly one broker contract")
         contract = contracts[0]
-        if contract.secType in {"BAG", "CONTFUT"}:
-            raise ValueError("Generic quotes do not support BAG or continuous futures by contract ID")
+        if contract.secType in {"BAG", "CONTFUT", *DISCOVERY_ONLY_SEC_TYPES}:
+            raise ValueError("Generic quotes do not support BAG, continuous futures, or discovery-only selectors")
         contract.exchange = exchange.upper()
 
         def has_quote(ticker: Ticker) -> bool:
@@ -1824,6 +1825,8 @@ class IBGatewayClient:
             raise TradingValidationError("Resolved contract identity does not match the requested identity")
         if contract.secType == "BAG":
             raise ValueError("Generic history does not yet support combination contracts")
+        if contract.secType in DISCOVERY_ONLY_SEC_TYPES:
+            raise ValueError("Discovery-only selectors do not support generic contract history")
         if contract.secType == "CONTFUT" and query.contract.sec_type.upper() != "CONTFUT":
             raise ValueError("Continuous futures history requires explicit CONTFUT security type")
         bars = await self.request_historical_bars(
