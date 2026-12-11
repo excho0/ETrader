@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.mcp_smoke import REQUIRED_TOOLS, SmokeError, check_session, resolve_config, validate_url
+from scripts.mcp_smoke import REQUIRED_TOOLS, SmokeError, check_session, parse_args, resolve_config, validate_url
 
 
 class Session:
@@ -64,10 +64,18 @@ def test_rejects_remote_or_unsafe_url(url):
 
 def test_requires_explicit_agent_token_and_paper_account(monkeypatch):
     monkeypatch.delenv('AUTH_AGENT_TOKEN', raising=False)
-    monkeypatch.delenv('IB_PAPER_ACCOUNT', raising=False)
     with pytest.raises(SmokeError, match='agent token'):
-        resolve_config({})
-    with pytest.raises(SmokeError, match='Paper account'):
-        resolve_config({'AUTH_AGENT_TOKEN':'a'})
-    assert resolve_config({'AUTH_AGENT_TOKEN':'a','IB_PAPER_ACCOUNT':'DU123'}) == ('a','DU123')
+        resolve_config({}, 'DU123')
+    with pytest.raises(SmokeError, match='independently specified'):
+        resolve_config({'AUTH_AGENT_TOKEN':'a','IB_PAPER_ACCOUNT':'DU123'}, None)
+    assert resolve_config({'AUTH_AGENT_TOKEN':'a','IB_PAPER_ACCOUNT':'DU999'}, 'DU123') == ('a','DU123')
+    with pytest.raises(SmokeError, match='independently specified'):
+        resolve_config({'AUTH_AGENT_TOKEN':'a'}, ' DU123 ')
     assert validate_url('http://127.0.0.1:8040/mcp/')
+
+
+def test_cli_requires_expected_account_even_when_env_file_has_one(monkeypatch):
+    monkeypatch.setattr('sys.argv', ['mcp_smoke.py'])
+    with pytest.raises(SystemExit) as error:
+        parse_args()
+    assert error.value.code == 2

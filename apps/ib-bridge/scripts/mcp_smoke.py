@@ -47,14 +47,14 @@ def validate_url(url: str) -> str:
     return url
 
 
-def resolve_config(env_values: dict[str, str]) -> tuple[str, str]:
+def resolve_config(env_values: dict[str, str], expected_account: str | None) -> tuple[str, str]:
     token = os.environ.get('AUTH_AGENT_TOKEN') or env_values.get('AUTH_AGENT_TOKEN')
-    account = os.environ.get('IB_PAPER_ACCOUNT') or env_values.get('IB_PAPER_ACCOUNT')
     if not token:
         raise SmokeError('An agent token is required')
-    if not account or not account.startswith('DU'):
-        raise SmokeError('An explicit expected Paper account is required')
-    return token, account
+    if (not isinstance(expected_account, str) or not expected_account.startswith('DU')
+            or expected_account.strip() != expected_account):
+        raise SmokeError('An independently specified expected Paper account is required')
+    return token, expected_account
 
 
 def payload(result) -> dict:
@@ -115,6 +115,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', default=os.environ.get('IB_BRIDGE_MCP_URL', DEFAULT_URL))
     parser.add_argument('--env-file', type=Path, default=DEFAULT_ENV_PATH)
+    parser.add_argument('--expected-account', required=True,
+                        help='Paper account independently confirmed in IBKR; never inferred from the bridge env file')
     parser.add_argument('--no-execution', action='store_true', help='Retained for compatibility; execution is always disabled')
     return parser.parse_args()
 
@@ -123,7 +125,7 @@ def main() -> int:
     logging.disable(logging.CRITICAL)
     args = parse_args()
     try:
-        token, account = resolve_config(load_env_file(args.env_file))
+        token, account = resolve_config(load_env_file(args.env_file), args.expected_account)
         result = asyncio.run(run(args.url, token, account))
     except (SmokeError, OSError, ValueError, httpx.HTTPError) as exc:
         print(f'Smoke failed: {exc if isinstance(exc, SmokeError) else "connection or configuration error"}', file=sys.stderr)
