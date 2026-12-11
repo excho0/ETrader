@@ -32,6 +32,14 @@ async def test_pending_submit_zero_remaining_uses_full_quantity_and_partial_fill
     assert result.open_buy_quantity == 10 and result.open_sell_quantity == 3 and result.open_order_count == 2
 
 
+async def test_order_visibility_notice_limits_the_estimate_scope():
+    result = await exposure_for()
+    assert 'not complete order visibility' in result.order_visibility_notice
+    assert 'execution bounds' in result.order_visibility_notice
+    assert 'daily exposure' in result.order_visibility_notice
+    assert 'LIVE readiness' in result.order_visibility_notice
+
+
 @pytest.mark.parametrize('order', [open_order(total=float('nan')), open_order(total=-1),
                                    open_order(action='UNKNOWN'), open_order(total=3, remaining=4)])
 async def test_invalid_pending_order_quantity_or_side_fails_closed(order):
@@ -191,3 +199,77 @@ async def test_cross_currency_pending_stock_stays_unvalued_when_quote_ages_durin
     assert result.other_open_order_estimated_base_notional == 0
     assert result.other_open_orders_unvalued == 1
     assert result.other_open_order_fx_quotes == []
+
+
+def forex_order(*, symbol='EUR', currency='USD', total=0, cash_quantity=0, remaining=0,
+                price=None, con_id=999):
+    contract = Contract(conId=con_id, symbol=symbol, secType='CASH', currency=currency, multiplier='1')
+    order = Order(action='BUY', totalQuantity=total, account='DU123', orderType='LMT', cashQty=cash_quantity)
+    if price is not None:
+        order.lmtPrice = price
+    return Trade(contract=contract, order=order,
+                 orderStatus=OrderStatus(status='Submitted', remaining=remaining))
+
+
+def test_pending_forex_total_quantity_uses_first_pair_currency_and_quote_price():
+    trade = forex_order(symbol='EUR', currency='USD', total=100, remaining=100, price=1.2)
+    amount, unvalued = TradingService._estimate_other_pending_orders(
+        [trade], [], [SimpleNamespace(account='DU123', tag='NetLiquidation', currency='USD')],
+        'DU123', 'USD')
+    assert amount == pytest.approx(120)
+    assert unvalued == 0
+
+
+def test_pending_forex_cash_quantity_uses_second_pair_currency_without_prorating():
+    trade = forex_order(symbol='EUR', currency='USD', cash_quantity=250, remaining=0)
+    amount, unvalued = TradingService._estimate_other_pending_orders(
+        [trade], [], [SimpleNamespace(account='DU123', tag='NetLiquidation', currency='USD')],
+        'DU123', 'USD')
+    assert amount == pytest.approx(250)
+    assert unvalued == 0
+
+
+def test_pending_forex_cash_quantity_converts_quote_currency_to_account_base():
+    trade = forex_order(symbol='EUR', currency='GBP', cash_quantity=200)
+    amount, unvalued = TradingService._estimate_other_pending_orders(
+        [trade], [], [SimpleNamespace(account='DU123', tag='NetLiquidation', currency='USD')],
+        'DU123', 'USD', {'GBP': 1.25})
+    assert amount == pytest.approx(250)
+    assert unvalued == 0
+
+
+def test_pending_forex_cash_quantity_fails_closed_without_fx_conversion():
+    trade = forex_order(symbol='EUR', currency='GBP', cash_quantity=200)
+    amount, unvalued = TradingService._estimate_other_pending_orders(
+        [trade], [], [SimpleNamespace(account='DU123', tag='NetLiquidation', currency='USD')],
+        'DU123', 'USD')
+    assert amount == 0
+    assert unvalued == 1
+
+
+async def test_cross_currency_pending_forex_cash_quantity_uses_live_quote(monkeypatch):
+    trade = forex_order(symbol='EUR', currency='GBP', cash_quantity=200)
+    async def live_quote(_client, *, account, from_currency, to_currency):
+        assert (account, from_currency, to_currency) == ('DU123', 'GBP', 'USD')
+        now = datetime.now(UTC)
+        return SimpleNamespace(session_generation=1, from_currency='GBP', estimated_conversion_rate=1.25,
+                               con_id=456, bid_received_at=now, ask_received_at=now, inverse=False)
+    monkeypatch.setattr('app.services.trading.observe_fx_quote', live_quote)
+    result = await exposure_for(orders=[trade])
+    assert result.other_open_order_estimated_base_notional == pytest.approx(250)
+    assert result.other_open_orders_unvalued == 0
+    assert len(result.other_open_order_fx_quotes) == 1
+    assert result.other_open_order_fx_quotes[0].currency == 'GBP'
+    assert result.other_open_order_fx_quotes[0].authorizes_execution is False
+
+
+@pytest.mark.parametrize('trade', [
+    forex_order(symbol='EUR', currency='EUR', total=100, remaining=100),
+    forex_order(symbol='EUR', currency='USD', total=100, cash_quantity=200, remaining=100, price=1.2),
+])
+def test_ambiguous_pending_forex_contract_or_quantity_fails_closed(trade):
+    amount, unvalued = TradingService._estimate_other_pending_orders(
+        [trade], [], [SimpleNamespace(account='DU123', tag='NetLiquidation', currency='USD')],
+        'DU123', 'USD', {'USD': 1})
+    assert amount == 0
+    assert unvalued == 1

@@ -3138,7 +3138,7 @@ class TradingService:
         foreign_currencies = sorted({
             str(getattr(trade.contract, "currency", "") or "").upper()
             for trade in other_trades
-            if str(getattr(trade.contract, "secType", "") or "").upper() == "STK"
+            if str(getattr(trade.contract, "secType", "") or "").upper() in {"STK", "CASH"}
             and str(getattr(trade.contract, "currency", "") or "").upper() != other_base_currency
         })
         # Bound broker quote work during a broad account scan. Any currencies
@@ -5664,16 +5664,43 @@ class TradingService:
         for trade in trades:
             contract, order = trade.contract, trade.order
             contract_id = getattr(contract, "conId", 0)
-            currency = getattr(contract, "currency", "")
+            currency = str(getattr(contract, "currency", "") or "").upper()
+            sec_type = str(getattr(contract, "secType", "") or "").upper()
             multiplier = str(getattr(contract, "multiplier", "") or "")
             raw_total = getattr(order, "totalQuantity", None)
             raw_remaining = getattr(trade.orderStatus, "remaining", None)
             total = None if isinstance(raw_total, bool) else cls._normalize_optional_float(raw_total)
             remaining = None if isinstance(raw_remaining, bool) else cls._normalize_optional_float(raw_remaining)
+            raw_cash_quantity = getattr(order, "cashQty", 0)
+            cash_quantity_is_unset = (raw_cash_quantity is None or
+                                      isinstance(raw_cash_quantity, (int, float))
+                                      and not isinstance(raw_cash_quantity, bool)
+                                      and math.isfinite(raw_cash_quantity) and abs(raw_cash_quantity) >= 1e100)
+            cash_quantity = (0.0 if cash_quantity_is_unset else
+                             None if isinstance(raw_cash_quantity, bool) else
+                             cls._normalize_optional_float(raw_cash_quantity))
+            symbol_currency = str(getattr(contract, "symbol", "") or "").upper()
+            cash_pair_valid = (len(symbol_currency) == 3 and symbol_currency.isascii() and symbol_currency.isalpha()
+                               and len(currency) == 3 and currency.isascii() and currency.isalpha()
+                               and symbol_currency != currency)
             if (not base_currency or cls._preferred_account(summary) != account or not contract_id
-                    or getattr(contract, "secType", "") not in {"STK", "CASH"} or multiplier not in {"", "1"}
-                    or not currency or getattr(order, "action", "") not in {"BUY", "SELL"}
-                    or total is None or total <= 0 or (remaining is not None and (remaining < 0 or remaining > total))):
+                    or sec_type not in {"STK", "CASH"} or multiplier not in {"", "1"}
+                    or not currency or getattr(order, "action", "") not in {"BUY", "SELL"}):
+                unvalued += 1
+                continue
+            cash_order = sec_type == "CASH"
+            if cash_order:
+                # IBKR CASH totalQuantity is in the pair's first currency;
+                # cashQty is a full notional in the second currency. Do not
+                # prorate cashQty by OrderStatus.remaining, whose unit may not
+                # be the cashQty denomination.
+                if (not cash_pair_valid or cash_quantity is None or cash_quantity < 0
+                        or (cash_quantity > 0 and total not in {None, 0.0})
+                        or (cash_quantity == 0 and (total is None or total <= 0))
+                        or (remaining is not None and (remaining < 0 or (total is not None and remaining > total)))):
+                    unvalued += 1
+                    continue
+            elif total is None or total <= 0 or (remaining is not None and (remaining < 0 or remaining > total)):
                 unvalued += 1
                 continue
             matches = [item for item in portfolio if item.account == account and item.contract.conId == contract_id]
@@ -5681,7 +5708,9 @@ class TradingService:
                 unvalued += 1
                 continue
             candidates = cls._pending_order_prices(order)
-            if not candidates:
+            needs_price = (not cash_order or
+                           (cash_quantity == 0 and symbol_currency != base_currency))
+            if not candidates and needs_price:
                 unvalued += 1
                 continue
             if matches:
@@ -5689,14 +5718,24 @@ class TradingService:
             prices = [price for price in candidates if price is not None]
             # Cross-currency rates must come from live, account-bound Paper
             # quote observations. Cached account summary rates are not evidence.
-            rate = (1.0 if currency == base_currency else
-                    (fx_rates or {}).get(str(currency).upper())
-                    if getattr(contract, "secType", "") == "STK" else None)
-            if not prices or rate is None or rate <= 0:
-                unvalued += 1
-                continue
-            quantity = remaining if remaining is not None and remaining > 0 else total
-            amount = quantity * max(prices) * rate
+            if cash_order and cash_quantity and cash_quantity > 0:
+                # cashQty is already denominated in the pair's second currency.
+                rate = 1.0 if currency == base_currency else (fx_rates or {}).get(currency)
+                amount = cash_quantity * rate if rate is not None and rate > 0 else math.nan
+            elif cash_order:
+                # totalQuantity is denominated in the pair's first currency.
+                quantity = remaining if remaining is not None and remaining > 0 else total
+                if symbol_currency == base_currency:
+                    amount = quantity
+                elif currency == base_currency and prices:
+                    amount = quantity * max(prices)
+                else:
+                    rate = (fx_rates or {}).get(currency)
+                    amount = quantity * max(prices) * rate if prices and rate is not None and rate > 0 else math.nan
+            else:
+                rate = (1.0 if currency == base_currency else (fx_rates or {}).get(currency))
+                quantity = remaining if remaining is not None and remaining > 0 else total
+                amount = quantity * max(prices) * rate if prices and rate is not None and rate > 0 else math.nan
             if not math.isfinite(amount) or not math.isfinite(total_base + amount):
                 unvalued += 1
                 continue
