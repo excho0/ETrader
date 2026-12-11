@@ -1,4 +1,7 @@
 import asyncio
+import ast
+import inspect
+import textwrap
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +14,24 @@ from app.core.errors import TradingConnectionError, TradingValidationError
 from app.models.trading import PaperMarginPreviewRequest
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
+
+
+def _ib_async_factory_sec_types():
+    tree = ast.parse(textwrap.dedent(inspect.getsource(Contract.create)))
+    factory_maps = [
+        node.func.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'get'
+        and isinstance(node.func.value, ast.Dict)
+    ]
+    assert len(factory_maps) == 1, 'ib_async Contract.create mapping changed; review Paper margin coverage'
+    return sorted({
+        key.value
+        for key in factory_maps[0].keys
+        if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value
+    })
 
 
 def query(**changes):
@@ -62,6 +83,28 @@ async def test_wire_only_sends_exact_paper_whatif_not_executable_order():
     assert sent.whatIf is True and sent.transmit is True and sent.account == 'DU123'
     assert sent.orderType == 'LMT' and sent.tif == 'DAY' and sent_contract.exchange == 'SMART'
     assert broker._settings.ib_read_only and not broker._settings.allow_paper_orders
+
+
+@pytest.mark.parametrize('sec_type', [
+    sec_type for sec_type in _ib_async_factory_sec_types()
+    if sec_type not in {'BAG', 'CONTFUT', 'NEWS'}
+])
+async def test_paper_whatif_covers_each_ib_async_contract_factory_type(sec_type):
+    broker = client()
+    contract = Contract.create(secType=sec_type, conId=42, symbol='ABC', exchange='SMART', currency='USD')
+
+    async def discover(_):
+        return [SimpleNamespace(contract=contract, validExchanges='SMART', orderTypes='LMT')]
+
+    broker.discover_contracts = discover
+    resolved, state = await broker.paper_margin_preview(query())
+
+    assert resolved.secType == contract.secType
+    assert resolved.conId == 42 and state.initMarginChange == '12.5'
+    assert len(broker._ib.client.sent) == 1
+    _, sent_contract, sent_order = broker._ib.client.sent[0]
+    assert sent_contract.secType == contract.secType and sent_contract.conId == 42
+    assert sent_order.whatIf is True and sent_order.transmit is True and sent_order.account == 'DU123'
 
 
 @pytest.mark.parametrize('overrides', [
@@ -118,7 +161,8 @@ async def test_managed_account_change_after_wire_discards_whatif_result():
 
 
 @pytest.mark.parametrize(('security','venue','price','count'), [
-    ('BAG','SMART',1,1), ('NEWS','SMART',1,1), ('STK','NYSE',1,2), ('STK','OTHER',1,1),
+    ('BAG','SMART',1,1), ('CONTFUT','SMART',1,1), ('NEWS','SMART',1,1),
+    ('STK','NYSE',1,2), ('STK','OTHER',1,1),
     ('STK','SMART',0,1), ('STK','SMART',-1,1), ('STK','SMART',1,0),
 ])
 async def test_unsupported_ambiguous_or_unverified_contracts_never_reach_wire(security, venue, price, count):
