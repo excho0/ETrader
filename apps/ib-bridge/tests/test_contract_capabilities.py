@@ -25,6 +25,8 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['CFD'].risk_preview == 'conditional'
     assert rows['IND'].risk_preview == 'conditional'
     assert any('Index level is not treated as contract notional' in note for note in rows['IND'].notes)
+    assert rows['CRYPTO'].risk_preview == 'conditional'
+    assert any('listing exchange' in note for note in rows['CRYPTO'].notes)
     assert rows['FUND'].risk_preview == 'conditional'
     assert any('broker-reported position market value' in note for note in rows['FUND'].notes)
     assert rows['BOND'].risk_preview == 'conditional'
