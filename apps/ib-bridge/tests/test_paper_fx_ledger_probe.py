@@ -46,6 +46,10 @@ class FakeGateway:
         if self.scenario == 'unrelated':
             self.ib.wrapper.accountSummary(request_id + 1, 'DUOTHER', 'CashBalance', 'unrelated', 'EUR')
             self.ib.errorEvent.emit(request_id + 1, 999, 'unrelated error', None)
+        if self.scenario == 'wrong_account':
+            self.ib.wrapper.accountSummary(request_id, 'DUOTHER', 'CashBalance', 'PRIVATE_BALANCE', 'PRIVATE_CURRENCY')
+            self.ib.wrapper.accountSummaryEnd(request_id)
+            return
         count = MAX_ROWS + 1 if self.scenario == 'overflow' else 1
         for _ in range(count):
             self.ib.wrapper.accountSummary(request_id, 'All', 'CashBalance', 'PRIVATE_BALANCE', 'PRIVATE_CURRENCY')
@@ -109,6 +113,20 @@ async def test_unrelated_request_callbacks_do_not_affect_probe():
     gateway = FakeGateway(settings(), scenario='unrelated')
     result = await inspect_paper_fx_ledger(settings(), explicit_client_id='47944', client_factory=lambda _: gateway)
     assert result['row_count'] == 1 and result['account_scope_counts']['other'] == 0
+    assert gateway.cancelled == [123] and not gateway.connected
+
+
+async def test_wrong_account_callback_is_counted_without_attribution_or_disclosure():
+    gateway = FakeGateway(settings(), scenario='wrong_account')
+    result = await inspect_paper_fx_ledger(settings(), explicit_client_id='47944', client_factory=lambda _: gateway)
+
+    assert result['status'] == 'observed'
+    assert result['account_scope_counts'] == {'selected': 0, 'aggregate': 0, 'other': 1}
+    assert result['per_currency_tag_counts']['CashBalance'] == 1
+    assert result['account_attribution_verified'] is False and result['coverage_verified'] is False
+    assert result['authorizes_execution'] is False
+    serialized = json.dumps(result)
+    assert all(secret not in serialized for secret in ('DUOTHER', 'PRIVATE_BALANCE', 'PRIVATE_CURRENCY'))
     assert gateway.cancelled == [123] and not gateway.connected
 
 
