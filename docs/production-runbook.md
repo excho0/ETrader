@@ -14,21 +14,23 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-11
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:dd77e2506f07efcf0f966b9886d867fc0ecf6fb44c51797019cbd232d7c80774`,
-built from source revision `4a82f30332740bff1a8e7466f43d351c36922d68`.
-Bridge CI [#48824299889](https://github.com/excho0/ETrader/actions/runs/48824299889)
-and CodeQL [#48824299775](https://github.com/excho0/ETrader/actions/runs/48824299775)
-passed. CI passed tests, dependency audit, the configured High/Critical image
-scan, isolated non-root execution and container smoke checks. Provenance and
-SPDX 2.3 attestations were verified for this digest and the `bridge-ci.yml` dev
-workflow ([provenance](https://github.com/excho0/ETrader/attestations/79907309),
-[SBOM](https://github.com/excho0/ETrader/attestations/79907403)). PR #717 adds
-conditional gross marked-value estimates for uniquely matched CRYPTO positions
+`ghcr.io/excho0/etrader/ib-bridge@sha256:85e8115610e019e539877ad48a1d6cd5d77eef8f23ee125ef14573748ec3f2d1`,
+built from source revision `d7d7832edfbbc3ddf0924230bf6009aec91b21d6`.
+Post-merge Bridge CI [#48829307353](https://github.com/excho0/ETrader/actions/runs/48829307353)
+and CodeQL [#48829307549](https://github.com/excho0/ETrader/actions/runs/48829307549)
+passed. Bridge CI passed tests, dependency audit, the configured High/Critical
+image scan, isolated non-root execution, and container smoke checks. Provenance
+and SPDX 2.3 attestations for this digest were generated in that run and verified
+with `gh attestation verify` against `excho0/ETrader`. Pull-by-digest inspection
+confirmed the image ID, `10001:10001` user, and matching source revision label.
+PR #719 clarifies that event contracts are represented as OPT, but their payout
+and settlement rules are not modeled. PR #717 adds conditional gross
+marked-value estimates for uniquely matched CRYPTO positions
 using only broker-reported `updatePortfolio.marketValue`; conId preserves listing
 exchange identity, and live account-bound Paper FX is required when needed. The
 candidate also includes matched CFD, `FUND`, `BOND`, spot `CMDTY`, and `IND`
 position estimates. Pull-by-digest inspection confirmed image ID
-`sha256:818974179b2316a121bb19411d175b2c9cd56a8ee8a7adedf363b11cd01840bc`,
+`sha256:310a53a6bb6d6abee118c770f77c7a9001763c40bde0afad73ac09d0f9f859e5`,
 user `10001:10001`, and matching revision label. These values do not establish
 custody, liquidity, broker-value freshness, complete product risk, or order
 authorization. The candidate is not deployed and has not had a fresh host
