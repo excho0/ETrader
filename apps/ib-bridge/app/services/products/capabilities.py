@@ -43,7 +43,7 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.notes.append('Portfolio risk may report current marked value for a matched long warrant, or explicitly leave short-warrant downside unmodeled. This is not total exposure, margin, freshness verification, or order authorization.')
         elif product_sec_type == 'CFD':
             item.risk_preview = 'conditional'
-            item.notes.append('Portfolio risk may report signed contract-currency P&L sensitivity per one quote point for a uniquely matched CFD position, using IBKR’s documented 1x point value. This is not total exposure, margin, freshness verification, or order authorization.')
+            item.notes.append('Portfolio risk may report signed contract-currency P&L sensitivity per one quote point for a uniquely matched CFD position, using IBKR’s documented 1x point value. It estimates marked gross notional only when broker-confirmed underlying metadata identifies STK, IND, FUT, or CMDTY; FX CFDs remain unmodeled because their cash-flow currency differs from contract currency. This is not total exposure, margin, freshness verification, or order authorization.')
         else:
             item.notes.append("Product-specific order execution and risk controls are not implemented.")
         if product_sec_type == "CASH":
