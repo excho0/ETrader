@@ -298,8 +298,9 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
 @pytest.mark.parametrize(('sec_type', 'symbol', 'quantity', 'mark', 'market_value'), [
     ('FUND', 'VINIX', 12.5, 34, 425),
     ('BOND', '912828C57', 1000, 96.25, 962.5),
+    ('CMDTY', 'XAUUSD', 2, 2000, 4000),
 ])
-async def test_fund_and_bond_gross_notional_uses_matched_market_value_and_live_fx(
+async def test_fund_bond_and_spot_commodity_gross_notional_uses_matched_market_value_and_live_fx(
         monkeypatch, sec_type, symbol, quantity, mark, market_value):
     contract = SimpleNamespace(conId=314, symbol=symbol, currency='USD', secType=sec_type)
     position = SimpleNamespace(account='DU1', contract=contract, position=quantity, avgCost=30)
