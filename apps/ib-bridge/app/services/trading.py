@@ -2902,6 +2902,7 @@ class TradingService:
             option_downside_scenario = None
             option_downside_estimate = None
             futures_pnl_per_price_point = None
+            cfd_pnl_per_price_point = None
             if sec_type in {'OPT', 'FOP', 'WAR'} and broker_item is not None:
                 option_right = str(getattr(position.contract, 'right', '') or '').strip().upper()
                 option_strike = contract_number(getattr(position.contract, 'strike', None))
@@ -2945,6 +2946,13 @@ class TradingService:
                     if not math.isfinite(futures_pnl_per_price_point):
                         futures_pnl_per_price_point = None
                         warnings.append(f"Futures price sensitivity exceeds the supported numeric range for {position.contract.symbol}.")
+            if sec_type == 'CFD' and broker_item is not None:
+                # IBKR documents a 1x CFD point value: one contract changes
+                # by one unit of contract currency for a one-point price move.
+                cfd_pnl_per_price_point = quantity
+                if not math.isfinite(cfd_pnl_per_price_point):
+                    cfd_pnl_per_price_point = None
+                    warnings.append(f"CFD price sensitivity exceeds the supported numeric range for {position.contract.symbol}.")
             # Broker market value is not a product-independent gross exposure:
             # e.g. option premium and futures market value do not bound risk.
             basic_type = sec_type == 'STK'
@@ -2991,6 +2999,7 @@ class TradingService:
                     option_downside_scenario=option_downside_scenario,
                     option_downside_estimate=option_downside_estimate,
                     futures_pnl_per_price_point=futures_pnl_per_price_point,
+                    cfd_pnl_per_price_point=cfd_pnl_per_price_point,
                     notional_base_currency=base_notional,
                     concentration_percent=concentration_percent,
                     fx_conversion_source=("same_currency" if currency == base_currency else
