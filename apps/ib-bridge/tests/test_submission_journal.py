@@ -300,20 +300,49 @@ async def test_pending_fx_pre_send_rejection_is_recorded_as_unsent(journal_db):
     from app.core.errors import PreSendFxObservationRejected
     service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
     service._runtime = TradingRuntime()
+    stamp = datetime.now(UTC)
+    submitted = {}
     async def binding(): return (1, 'DU123')
     async def guardrails(_, *, expected_account):
         return SimpleNamespace(policy_decision='allowed', con_id=1, account_summary_source='request_scoped',
             account_summary_observed_at=datetime.now(UTC), bid_received_at=None, ask_received_at=None,
-            other_open_order_fx_quotes=[])
-    async def submit(*args, **kwargs): raise PreSendFxObservationRejected('stale pending FX quote')
+            fx_conversion_source='live_paper_quote', fx_conversion_contract_id=54321,
+            fx_conversion_session_generation=1, fx_conversion_bid_received_at=stamp,
+            fx_conversion_ask_received_at=stamp, other_open_order_fx_quotes=[])
+    async def submit(*args, **kwargs):
+        submitted.update(kwargs)
+        raise PreSendFxObservationRejected('stale conversion FX quote')
     service._capture_paper_order_binding = binding
     service.get_execution_guardrails = guardrails
     service._submit_normalized_order = submit
     req = request('pending-fx-stale')
     with pytest.raises(PreSendFxObservationRejected):
         await service.submit_order(req)
+    assert submitted['fx_quote_times'] == ((1, stamp, stamp),)
     assert journal.unresolved().intents == []
     assert journal.begin('order', request('other-id'), account='DU123') is None
+
+
+@pytest.mark.parametrize('generation', [None, 2])
+async def test_primary_fx_evidence_without_matching_session_never_creates_intent(journal_db, generation):
+    service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
+    service._runtime = TradingRuntime()
+    async def binding(): return (1, 'DU123')
+    async def guardrails(_, *, expected_account):
+        stamp = datetime.now(UTC)
+        return SimpleNamespace(policy_decision='allowed', con_id=1, account_summary_source='request_scoped',
+            account_summary_observed_at=stamp, fx_conversion_source='live_paper_quote',
+            fx_conversion_session_generation=generation, fx_conversion_bid_received_at=stamp,
+            fx_conversion_ask_received_at=stamp, other_open_order_fx_quotes=[])
+    async def submit(*_args, **_kwargs): pytest.fail('submission must stop before writing an intent')
+    service._capture_paper_order_binding = binding
+    service.get_execution_guardrails = guardrails
+    service._submit_normalized_order = submit
+    with pytest.raises(TradingValidationError, match='session generation|different broker session'):
+        await service.submit_order(request('fx-no-session-generation'))
+    assert journal.unresolved().intents == []
+    from app.db import SubmissionIntent
+    assert SubmissionIntent.select().count() == 0
 
 
 async def test_failure_to_persist_pre_send_result_keeps_intent_blocking(journal_db, monkeypatch):

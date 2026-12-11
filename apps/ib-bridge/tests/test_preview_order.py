@@ -1099,6 +1099,7 @@ async def test_cross_currency_guardrails_use_live_fx_quote_without_authorizing_o
     assert not guard.allowed and guard.exchange_rate_to_base == pytest.approx(1.2)
     assert guard.estimated_notional_base == pytest.approx(120.12)
     assert guard.fx_conversion_source == 'live_paper_quote' and guard.fx_conversion_contract_id == 84001
+    assert guard.fx_conversion_session_generation == 1
     assert guard.fx_conversion_inverse is False
     assert guard.other_open_order_fx_quotes[0].currency == 'ILS'
     assert guard.other_open_order_fx_quotes[0].contract_id == 84002
