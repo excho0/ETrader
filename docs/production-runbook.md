@@ -14,24 +14,24 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-11
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:b16ac2de531dc2df7ea8e3fffa4c1a1a29a88d1ba42aaf95b118cd9738c5ff6e`,
-built from source revision `c896bbe04d370902f2a74d3d2fd159ea72f257c8`.
-Bridge CI [#48721775307](https://github.com/excho0/ETrader/actions/runs/48721775307)
-passed tests, dependency audit, the fixable High/Critical image scan, isolated
-non-root execution and container smoke checks. Provenance and SPDX 2.3
-attestations were verified for this digest and the `bridge-ci.yml` dev workflow
-([provenance](https://github.com/excho0/ETrader/attestations/79667851),
-[SBOM](https://github.com/excho0/ETrader/attestations/79667868)). The candidate
-adds advisory gross-notional estimates for matched CFD positions only when
-broker-confirmed underlying metadata identifies `STK`, `IND`, `FUT`, or `CMDTY`;
-FX CFDs remain unvalued. PR #709 adds matched broker-market-value estimates for
-`FUND` mutual-fund positions, and PR #711 adds matched `BOND` market-value
-estimates without inferring face value or price scaling. Pull-by-digest
-inspection confirmed image ID
-`sha256:db392b1b78b20204a8263df3518f97ee1533dc6ad5898d20b85f9fb3d3586fa1`,
-user `10001:10001`, and matching revision label. These estimates do not
-establish broker-value freshness, complete product risk, or order authorization.
-The candidate is not deployed and has not had a fresh host preflight.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:cde86a93841b762e75a3ebcdba65287c5cd5e487a1d91c742a1f5d0a153f0068`,
+built from source revision `cf7290ee9cde138f731d1196052c63d8899b2d1c`.
+Bridge CI [#48723641697](https://github.com/excho0/ETrader/actions/runs/48723641697)
+and CodeQL [#48723641689](https://github.com/excho0/ETrader/actions/runs/48723641689)
+passed. CI passed tests, dependency audit, the configured High/Critical image
+scan, isolated non-root execution and container smoke checks. Provenance and
+SPDX 2.3 attestations were verified for this digest and the `bridge-ci.yml` dev
+workflow ([provenance](https://github.com/excho0/ETrader/attestations/79672119),
+[SBOM](https://github.com/excho0/ETrader/attestations/79672140)). The candidate
+includes advisory estimates for matched CFD, `FUND`, `BOND`, and spot `CMDTY`
+positions. The CMDTY estimate uses matched broker-reported market value and live
+account-bound Paper FX conversion when needed; it does not infer units or
+multipliers and does not model futures. Pull-by-digest inspection confirmed
+image ID
+`sha256:4d5a34fb36e243ceb60b6c063e3856ad509a331be77d4e16ec23aa688d68483f`,
+user `10001:10001`, and matching revision label. These estimates do not establish
+broker-value freshness, complete product risk, or order authorization. The
+candidate is not deployed and has not had a fresh host preflight.
 
 The last recorded host preflight is from 2026-12-10 and applies to an earlier
 candidate, not this digest. There is no protected off-host backup/restore target
