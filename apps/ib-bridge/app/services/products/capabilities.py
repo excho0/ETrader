@@ -51,6 +51,14 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         if product_sec_type in {"OPT", "FOP"}:
             item.option_greeks = "conditional"
             item.notes.append("Greeks are returned only when supplied by the broker.")
+        if product_sec_type == "NEWS":
+            item.generic_quote = "unsupported"
+            item.generic_history = "unsupported"
+            item.generic_position_pnl = "unsupported"
+            item.portfolio_read = "unsupported"
+            item.open_orders_read = "unsupported"
+            item.paper_margin_preview = "unsupported"
+            item.notes.append("NEWS is a provider-scoped catalog selector, not a position or trading instrument. Use the dedicated news provider and article tools for news data.")
         if product_sec_type == "CONTFUT":
             item.generic_quote = "unsupported"
             item.generic_position_pnl = "unsupported"

@@ -207,6 +207,28 @@ def test_discovery_rejects_unbounded_derivative_search():
         ContractDiscoveryRequest()
 
 
+def test_news_provider_catalog_can_be_discovered_without_a_symbol():
+    query = ContractDiscoveryRequest(sec_type='NEWS', exchange='BRF', limit=10)
+    assert query.symbol == '' and query.exchange == 'BRF'
+    with pytest.raises(ValidationError):
+        ContractDiscoveryRequest(sec_type='NEWS')
+
+
+async def test_news_provider_catalog_uses_exchange_scoped_contract_details():
+    client = IBGatewayClient(Settings(env='test'))
+    broker = _connected_client(client)
+    requested = []
+    async def broker_discovery(contract):
+        requested.append(contract)
+        return [ContractDetails(contract=contract)]
+    broker.reqContractDetailsAsync = broker_discovery
+    result = await client.discover_contracts(ContractDiscoveryRequest(sec_type='NEWS', exchange='BRF'))
+    assert len(requested) == 1
+    assert requested[0].secType == 'NEWS' and requested[0].exchange == 'BRF'
+    assert requested[0].symbol == ''
+    assert result[0].contract.secType == 'NEWS'
+
+
 @pytest.mark.parametrize('sec_type', ['IOPT', 'iopt'])
 @pytest.mark.parametrize('extra', [
     {'expiry': '20271217'},

@@ -22,6 +22,7 @@ from peewee import ModelSelect
 from pydantic import BaseModel
 
 from app.core.config import Settings
+from app.core.contract_types import DISCOVERY_ONLY_SEC_TYPES
 from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
 from app.services.products.quote_values import generic_quote_values
@@ -687,7 +688,7 @@ class TradingService:
                 try:
                     details = await self._client.discover_contracts(ContractDiscoveryRequest(con_id=leg.con_id, exchange=leg.exchange))
                     matches = [item.contract for item in details if item.contract is not None and item.contract.conId == leg.con_id]
-                    if len(matches) != 1 or matches[0].secType in {"BAG", "CONTFUT"}:
+                    if len(matches) != 1 or matches[0].secType in {"BAG", "CONTFUT", *DISCOVERY_ONLY_SEC_TYPES}:
                         raise ValueError("Leg did not resolve to exactly one supported individual contract")
                     contract = matches[0]
                 except Exception:
@@ -1236,6 +1237,8 @@ class TradingService:
             if len(matches) != 1 or not matches[0].secType or matches[0].secType in {'BAG', 'CONTFUT'}:
                 raise TradingValidationError("P&L requires one unique non-combination position contract")
             contract = matches[0]
+            if contract.secType in DISCOVERY_ONLY_SEC_TYPES:
+                raise TradingValidationError("P&L is unsupported for discovery-only contract types")
             await self._verify_risk_session(generation, accounts, "Broker session changed before contract P&L observation")
             pnl, observed_at = await self._client.observe_generic_pnl_single(account=account, model_code=query.model_code,
                                                                     con_id=query.con_id)
