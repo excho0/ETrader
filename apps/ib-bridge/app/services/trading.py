@@ -2902,12 +2902,17 @@ class TradingService:
             option_downside_scenario = None
             option_downside_estimate = None
             futures_pnl_per_price_point = None
-            if sec_type in {'OPT', 'FOP'} and broker_item is not None:
+            if sec_type in {'OPT', 'FOP', 'WAR'} and broker_item is not None:
                 option_right = str(getattr(position.contract, 'right', '') or '').strip().upper()
                 option_strike = contract_number(getattr(position.contract, 'strike', None))
                 option_multiplier = contract_number(getattr(position.contract, 'multiplier', None))
-                if option_multiplier is None or option_multiplier <= 0:
+                if sec_type == 'WAR' and quantity < 0:
+                    option_downside_scenario = 'short_warrant_downside_unmodeled'
+                elif option_multiplier is None or option_multiplier <= 0:
                     warnings.append(f"Option downside scenario is unavailable for {position.contract.symbol}: multiplier is invalid.")
+                elif sec_type == 'WAR' and quantity > 0 and estimated_mark_price is not None and estimated_mark_price >= 0:
+                    option_downside_scenario = 'current_long_warrant_mark_value'
+                    option_downside_estimate = abs(quantity) * estimated_mark_price * option_multiplier
                 elif sec_type == 'FOP' and option_right not in {'C', 'P'}:
                     warnings.append(f"Futures option downside scenario is unavailable for {position.contract.symbol}: option right is invalid.")
                 elif quantity > 0 and estimated_mark_price is not None and estimated_mark_price >= 0:

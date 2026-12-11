@@ -302,8 +302,10 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
     ('FOP', 2, 'C', 50, 2.5, 'current_long_option_mark_value', 500),
     ('FOP', -1, 'C', 50, 2.5, 'short_futures_option_unbounded', None),
     ('FOP', -1, 'P', 50, 2.5, 'short_futures_option_unbounded', None),
+    ('WAR', 2, 'C', 50, 2.5, 'current_long_warrant_mark_value', 500),
+    ('WAR', -1, 'C', 50, 2.5, 'short_warrant_downside_unmodeled', None),
 ])
-async def test_option_and_futures_option_risk_reports_only_conservative_position_scenarios(
+async def test_option_futures_option_and_warrant_risk_reports_conservative_scenarios(
         sec_type, quantity, right, strike, mark, scenario, estimate):
     contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType=sec_type,
                                multiplier='100', right=right, strike=strike)
