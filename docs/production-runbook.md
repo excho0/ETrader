@@ -14,23 +14,24 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-11
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:8b305c89f2f1d6c06e1e9f25bb6430f895ed19909f71c243d04df877965ea33c`,
-built from source revision `afb8b618735eff2c4d498e1715cbf3192fcc67ca`.
-Bridge CI [#48719417686](https://github.com/excho0/ETrader/actions/runs/48719417686)
+`ghcr.io/excho0/etrader/ib-bridge@sha256:b16ac2de531dc2df7ea8e3fffa4c1a1a29a88d1ba42aaf95b118cd9738c5ff6e`,
+built from source revision `c896bbe04d370902f2a74d3d2fd159ea72f257c8`.
+Bridge CI [#48721775307](https://github.com/excho0/ETrader/actions/runs/48721775307)
 passed tests, dependency audit, the fixable High/Critical image scan, isolated
 non-root execution and container smoke checks. Provenance and SPDX 2.3
 attestations were verified for this digest and the `bridge-ci.yml` dev workflow
-([provenance](https://github.com/excho0/ETrader/attestations/79663049),
-[SBOM](https://github.com/excho0/ETrader/attestations/79663074)). The candidate
+([provenance](https://github.com/excho0/ETrader/attestations/79667851),
+[SBOM](https://github.com/excho0/ETrader/attestations/79667868)). The candidate
 adds advisory gross-notional estimates for matched CFD positions only when
 broker-confirmed underlying metadata identifies `STK`, `IND`, `FUT`, or `CMDTY`;
 FX CFDs remain unvalued. PR #709 adds matched broker-market-value estimates for
-`FUND` mutual-fund positions, with live account-bound Paper FX conversion when
-needed. Pull-by-digest inspection confirmed image ID
-`sha256:b077341711bdf9ef27e584c699d8cdacea6ee4ee2b511605b9aac517c18f4a7`,
-user `10001:10001`, and matching revision label. These estimates do not establish
-broker-value freshness, complete product risk, or order authorization. The
-candidate is not deployed and has not had a fresh host preflight.
+`FUND` mutual-fund positions, and PR #711 adds matched `BOND` market-value
+estimates without inferring face value or price scaling. Pull-by-digest
+inspection confirmed image ID
+`sha256:db392b1b78b20204a8263df3518f97ee1533dc6ad5898d20b85f9fb3d3586fa1`,
+user `10001:10001`, and matching revision label. These estimates do not
+establish broker-value freshness, complete product risk, or order authorization.
+The candidate is not deployed and has not had a fresh host preflight.
 
 The last recorded host preflight is from 2026-12-10 and applies to an earlier
 candidate, not this digest. There is no protected off-host backup/restore target
