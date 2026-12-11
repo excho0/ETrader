@@ -95,6 +95,63 @@ async def test_historical_news_normalizes_requested_provider_codes() -> None:
 
 
 @pytest.mark.asyncio
+async def test_historical_news_supports_exact_generic_contract_con_id() -> None:
+    service = TradingService(Settings(env="test"))
+    service._read_cache.clear()
+    contract = SimpleNamespace(
+        conId=98765, secType="FUT", symbol="ES", exchange="CME", currency="USD", primaryExchange=""
+    )
+
+    async def discover_contracts(query):
+        assert query.con_id == 98765
+        return [SimpleNamespace(contract=contract)]
+
+    async def historical_news(**kwargs):
+        assert kwargs["con_id"] == 98765
+        return []
+
+    service._client = SimpleNamespace(
+        discover_contracts=discover_contracts,
+        news_providers=lambda: None,
+        historical_news=historical_news,
+    )
+
+    async def news_providers():
+        return [SimpleNamespace(code="BZ", name="Benzinga")]
+
+    service._client.news_providers = news_providers
+    response = await service.get_historical_news(HistoricalNewsRequest(con_id=98765, contract_sec_type="FUT"))
+
+    assert response.instrument_type is None
+    assert response.con_id == 98765
+    assert response.sec_type == "FUT"
+    assert response.symbol == "ES"
+
+
+@pytest.mark.asyncio
+async def test_historical_news_rejects_generic_contract_type_mismatch() -> None:
+    service = TradingService(Settings(env="test"))
+    service._read_cache.clear()
+
+    async def discover_contracts(_query):
+        return [SimpleNamespace(contract=SimpleNamespace(conId=98765, secType="FUT", symbol="ES"))]
+
+    service._client = SimpleNamespace(discover_contracts=discover_contracts)
+
+    with pytest.raises(ValueError, match="security type"):
+        await service.get_historical_news(
+            HistoricalNewsRequest(con_id=98765, contract_sec_type="OPT", provider_codes=["BZ"])
+        )
+
+
+def test_historical_news_requires_exactly_one_contract_identity() -> None:
+    with pytest.raises(ValueError, match="symbol or con_id"):
+        HistoricalNewsRequest()
+    with pytest.raises(ValueError, match="either symbol or con_id"):
+        HistoricalNewsRequest(symbol="ES", con_id=98765)
+
+
+@pytest.mark.asyncio
 async def test_historical_news_fails_when_no_providers_are_available() -> None:
     service = TradingService(Settings(env="test"))
     service._read_cache.clear()
