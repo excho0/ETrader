@@ -415,6 +415,93 @@ async def test_cfd_risk_reports_signed_one_x_per_point_sensitivity(quantity, sen
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('underlying_sec_type', ['STK', 'IND', 'FUT', 'CMDTY'])
+async def test_cfd_gross_notional_requires_matching_non_fx_underlying_metadata(underlying_sec_type):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='CFD', multiplier='1')
+    position = SimpleNamespace(account='DU1', contract=contract, position=-2, avgCost=100)
+    mark_price = -101 if underlying_sec_type == 'CMDTY' else 101
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=-2,
+                                marketPrice=mark_price, marketValue=-2 * mark_price)
+    summary = [value('NetLiquidation', 10000, 'USD')]
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return summary
+        async def contract_details(self, requested):
+            assert requested is contract
+            return SimpleNamespace(contract=contract, underSecType=underlying_sec_type)
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.underlying_sec_type == underlying_sec_type
+    assert item.cfd_pnl_per_price_point == -2
+    assert item.estimated_notional == pytest.approx(202)
+    assert item.notional_base_currency == pytest.approx(202)
+    assert result.total_gross_notional == pytest.approx(202)
+    assert not result.broker_value_freshness_verified
+    assert not result.broker_snapshot_verified
+
+
+@pytest.mark.asyncio
+async def test_fx_cfd_remains_unmodeled_when_cash_flow_currency_is_not_contract_currency():
+    contract = SimpleNamespace(conId=42, symbol='EUR.USD', currency='EUR', secType='CFD', multiplier='1')
+    position = SimpleNamespace(account='DU1', contract=contract, position=25000, avgCost=1.08)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=25000, marketPrice=1.09,
+                                marketValue=27250)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'EUR')]
+        async def contract_details(self, _requested):
+            return SimpleNamespace(contract=contract, underSecType='CASH')
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.underlying_sec_type == 'CASH'
+    assert item.cfd_pnl_per_price_point == 25000
+    assert item.estimated_notional is None and item.notional_base_currency is None
+    assert result.total_gross_notional is None and not result.valuation_complete
+    assert any('FX CFD' in warning for warning in result.warnings)
+    assert not result.broker_value_freshness_verified
+    assert not result.broker_snapshot_verified
+
+
+@pytest.mark.asyncio
+async def test_cfd_gross_notional_fails_closed_when_contract_details_do_not_match():
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='CFD', multiplier='1')
+    mismatched = SimpleNamespace(conId=43, symbol='OTHER', currency='USD', secType='CFD')
+    position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=100)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=2, marketPrice=101, marketValue=202)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+        async def contract_details(self, _requested):
+            return SimpleNamespace(contract=mismatched, underSecType='STK')
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    assert result.items[0].underlying_sec_type is None
+    assert result.items[0].estimated_notional is None
+    assert result.total_gross_notional is None and not result.valuation_complete
+    assert any('matching CFD underlying metadata' in warning for warning in result.warnings)
+
+
+@pytest.mark.asyncio
 async def test_risk_snapshot_ignores_conflicting_cached_fx_but_rejects_wrong_currency_and_missing_equity(monkeypatch):
     contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
     position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
