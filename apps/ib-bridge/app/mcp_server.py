@@ -749,7 +749,7 @@ async def historical_news(
                 ),
                 source=source,
             ),
-            seconds=settings.ib_request_timeout_seconds + 1.0,
+            seconds=service.historical_request_timeout_seconds,
         )
 
 
