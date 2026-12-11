@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from bs4 import BeautifulSoup
 
 from app.models.trading import (
+    ContractDiscoveryRequest,
     HistoricalNewsHeadlineResponse,
     HistoricalNewsRequest,
     HistoricalNewsResponse,
@@ -39,14 +40,42 @@ class IBNewsServiceAdapter(NewsServiceAdapter):
         client,
         request: HistoricalNewsRequest,
     ) -> HistoricalNewsResponse:
-        contract = await client.qualify_contract(request)
+        if request.con_id is not None:
+            matches = await client.discover_contracts(
+                ContractDiscoveryRequest(con_id=request.con_id, exchange=request.exchange)
+            )
+            exact_matches = [
+                item.contract for item in matches
+                if getattr(getattr(item, "contract", None), "conId", None) == request.con_id
+            ]
+            if len(exact_matches) != 1:
+                raise ValueError("conId must resolve to exactly one IBKR contract")
+            contract = exact_matches[0]
+            sec_type = str(getattr(contract, "secType", "")).strip().upper()
+            if not sec_type or (request.contract_sec_type and sec_type != request.contract_sec_type.upper()):
+                raise ValueError("Resolved contract security type does not match contract_sec_type")
+            symbol = str(getattr(contract, "symbol", ""))
+            exchange = str(getattr(contract, "exchange", "") or request.exchange)
+            currency = str(getattr(contract, "currency", "") or request.currency)
+            primary_exchange = str(getattr(contract, "primaryExchange", "") or "") or None
+            instrument_type = None
+            con_id = request.con_id
+        else:
+            contract = await client.qualify_contract(request)
+            sec_type = "CASH" if request.instrument_type.value == "forex" else "STK"
+            symbol = request.symbol
+            exchange = request.exchange
+            currency = request.currency
+            primary_exchange = request.primary_exchange
+            instrument_type = request.instrument_type
+            con_id = int(contract.conId)
         provider_codes = request.provider_codes or [
             provider.code for provider in (await self.list_providers(client)).providers if provider.code
         ]
         if not provider_codes:
             raise ValueError("No news providers are available for the connected IB session")
         headlines = await client.historical_news(
-            con_id=int(contract.conId),
+            con_id=con_id,
             provider_codes=provider_codes,
             start_date_time=request.start_date_time,
             end_date_time=request.end_date_time,
@@ -62,11 +91,13 @@ class IBNewsServiceAdapter(NewsServiceAdapter):
             for item in headlines
         ]
         return HistoricalNewsResponse(
-            instrument_type=request.instrument_type,
-            symbol=request.symbol,
-            exchange=request.exchange,
-            currency=request.currency,
-            primary_exchange=request.primary_exchange,
+            instrument_type=instrument_type,
+            symbol=symbol,
+            con_id=con_id,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            primary_exchange=primary_exchange,
             provider_codes=provider_codes,
             start_date_time=request.start_date_time,
             end_date_time=request.end_date_time,
