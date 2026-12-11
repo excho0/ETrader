@@ -2896,7 +2896,7 @@ class TradingService:
                 cfd_underlying_type = (cfd_underlying_types.get(position_contract_id)
                                        if position_sec_type == 'CFD' else None)
                 if (position.account != account
-                        or (position_sec_type not in {'STK', 'FUND', 'BOND', 'CMDTY'}
+                        or (position_sec_type not in {'STK', 'IND', 'FUND', 'BOND', 'CMDTY'}
                             and cfd_underlying_type not in {'STK', 'IND', 'FUT', 'CMDTY'})):
                     continue
                 if risk_number(position.position) in (None, 0):
@@ -2921,7 +2921,7 @@ class TradingService:
                         generation, accounts, "Broker session changed during portfolio FX observation",
                     )
                     fx_observations[currency] = None
-                    warnings.append("A live account-bound Paper FX quote is unavailable for a supported stock, mutual fund, bond, spot commodity, or non-FX CFD position.")
+                    warnings.append("A live account-bound Paper FX quote is unavailable for a supported stock, index, mutual fund, bond, spot commodity, or non-FX CFD position.")
 
         # Neither broker collection alone proves that the other is complete.
         # Detect unmatched and ambiguous rows before reporting an aggregate.
@@ -3036,10 +3036,10 @@ class TradingService:
             # Broker market value is not a product-independent gross exposure:
             # e.g. option premium and futures market value do not bound risk.
             cfd_gross_supported = sec_type == 'CFD' and underlying_sec_type in {'STK', 'IND', 'FUT', 'CMDTY'}
-            basic_type = sec_type in {'STK', 'FUND', 'BOND', 'CMDTY'} or cfd_gross_supported
-            if sec_type in {'STK', 'FUND', 'BOND', 'CMDTY'}:
+            basic_type = sec_type in {'STK', 'IND', 'FUND', 'BOND', 'CMDTY'} or cfd_gross_supported
+            if sec_type in {'STK', 'IND', 'FUND', 'BOND', 'CMDTY'}:
                 # IBKR's updatePortfolio marketValue is the total value of the
-                # uniquely matched position. FUND, BOND, and spot CMDTY
+                # uniquely matched position. IND, FUND, BOND, and spot CMDTY
                 # contracts expose their traded/base currency; use marketValue
                 # directly instead of inferring face value, price scaling, or
                 # a multiplier.
