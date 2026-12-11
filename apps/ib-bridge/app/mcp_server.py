@@ -701,7 +701,10 @@ async def supported_instrument_types() -> SupportedInstrumentTypesResponse:
 async def news_providers(source: str = "ib") -> NewsProvidersResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_news_providers(source=source)
+        return await _with_market_data_timeout(
+            service.get_news_providers(source=source),
+            seconds=service.single_broker_request_timeout_seconds,
+        )
 
 
 @mcp.tool(
@@ -777,7 +780,7 @@ async def news_article(
                 article_id=article_id,
                 source=source,
             ),
-            seconds=settings.ib_request_timeout_seconds + 1.0,
+            seconds=service.single_broker_request_timeout_seconds,
         )
 
 

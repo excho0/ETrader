@@ -2503,6 +2503,12 @@ class TradingService:
         return result
 
     @property
+    def single_broker_request_timeout_seconds(self) -> float:
+        connect = max(0.0, self._settings.ib_connect_timeout_seconds)
+        request = max(0.0, self._settings.ib_request_timeout_seconds)
+        return connect + request + 1.0
+
+    @property
     def historical_request_timeout_seconds(self) -> float:
         # Qualification and up to two broker history requests share a bound.
         return (max(0.0, self._settings.ib_connect_timeout_seconds)
