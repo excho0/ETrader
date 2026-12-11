@@ -10,8 +10,8 @@ def row(tag, value, currency, account='DU123'):
     return SimpleNamespace(tag=tag, value=str(value), currency=currency, account=account)
 
 
-def trade(con_id=2, sec_type='STK', currency='USD', limit=100, total=5, remaining=0, multiplier=''):
-    return Trade(contract=Contract(conId=con_id, secType=sec_type, currency=currency, multiplier=multiplier),
+def trade(con_id=2, sec_type='STK', currency='USD', symbol='ABC', limit=100, total=5, remaining=0, multiplier=''):
+    return Trade(contract=Contract(conId=con_id, secType=sec_type, symbol=symbol, currency=currency, multiplier=multiplier),
                  order=Order(action='BUY', totalQuantity=total, lmtPrice=limit, account='DU123', orderType='LMT'),
                  orderStatus=OrderStatus(status='PendingSubmit', remaining=remaining))
 
@@ -22,7 +22,7 @@ def summary():
 
 def test_other_contract_orders_use_quantity_price_mark_and_base_currency():
     stock = trade(currency="ILS", limit=100, total=5, remaining=0)
-    forex = trade(con_id=3, sec_type="CASH", currency="ILS", limit=2, total=10, remaining=3)
+    forex = trade(con_id=3, sec_type="CASH", symbol="EUR", currency="ILS", limit=2, total=10, remaining=3)
     portfolio = [SimpleNamespace(account='DU123', contract=stock.contract, marketPrice=120)]
     amount, missing = TradingService._estimate_other_pending_orders([stock, forex], portfolio, summary(), 'DU123', 'ILS')
     assert amount == pytest.approx(5 * 120 + 3 * 2)
