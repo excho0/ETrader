@@ -392,6 +392,29 @@ async def test_futures_price_sensitivity_fails_closed_on_invalid_multiplier():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('quantity', 'sensitivity'), [(2.5, 2.5), (-3, -3)])
+async def test_cfd_risk_reports_signed_one_x_per_point_sensitivity(quantity, sensitivity):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='EUR', secType='CFD', multiplier='1')
+    position = SimpleNamespace(account='DU1', contract=contract, position=quantity, avgCost=100)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=quantity,
+                                marketPrice=101, marketValue=quantity * 101)
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'EUR')]
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.cfd_pnl_per_price_point == sensitivity
+    assert item.futures_pnl_per_price_point is None
+    assert item.estimated_notional is None and item.notional_base_currency is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
 async def test_risk_snapshot_ignores_conflicting_cached_fx_but_rejects_wrong_currency_and_missing_equity(monkeypatch):
     contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
     position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
