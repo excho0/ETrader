@@ -709,11 +709,17 @@ observed rows; both collections come from broker caches and matching or empty
 collections cannot prove freshness or completeness. Accordingly the response
 also reports `broker_snapshot_verified=false`; it is not a trading authorization.
 Portfolio risk rows retain the broker security type, contract ID and multiplier.
-For types other than stocks and forex, `instrument_type` is null and any
-matched `broker_market_value` is shown only as broker-reported value; it is not
-treated as gross exposure or a loss bound. Aggregate valuation stays incomplete
-until product-specific risk is implemented. Combination IDs are not matched by
-ID alone because different leg sets may share the same ID.
+For types other than stocks and forex, `instrument_type` is null. Matched
+`updatePortfolio.marketValue` contributes to advisory gross notional only for
+`IND`, `CRYPTO`, `FUND`, `BOND`, and spot `CMDTY` positions; supported non-FX
+CFDs use their matched mark and broker-confirmed underlying type. This is a
+marked-value estimate, not a product-specific loss bound. Other types remain
+unmodeled for aggregate exposure and keep valuation incomplete. IBKR exposes
+ForecastEx, Kalshi, and CME event contracts as `OPT`; this bridge currently
+applies its generic option scenarios and does not interpret event-specific
+payout or settlement rules. Event contract discovery or quotes therefore do
+not establish a payout bound or execution approval. Combination IDs are not
+matched by ID alone because different leg sets may share the same ID.
 
 The broker reconciliation endpoint is an observational comparison, not proof
 of reconciliation: its order IDs can collide across clients, account scope and
