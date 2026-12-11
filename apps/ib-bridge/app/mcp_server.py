@@ -250,7 +250,10 @@ async def market_depth_venues(limit: int = 100) -> MarketDepthVenuesResponse:
 async def generic_contract_quote(query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_generic_contract_quote(query)
+        return await _with_market_data_timeout(
+            service.get_generic_contract_quote(query),
+            seconds=service.quote_total_timeout_seconds,
+        )
 
 
 @mcp.tool(
