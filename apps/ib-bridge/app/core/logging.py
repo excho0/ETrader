@@ -79,8 +79,9 @@ class BrokerPrivacyFilter(logging.Filter):
         broker = name == "uvicorn.app.ib" or name.startswith("uvicorn.app.ib.")
         trading = name == "uvicorn.app.trading" or name.startswith("uvicorn.app.trading.")
         audit = name.startswith("uvicorn.app.audit")
+        application = name == "uvicorn.app" or name.startswith("uvicorn.app.")
         framework_error = name in {"uvicorn", "uvicorn.error", "asyncio"} and record.levelno >= logging.WARNING
-        if not (library or database or transport or broker or trading or audit or framework_error):
+        if not (library or database or transport or broker or trading or audit or application or framework_error):
             return True
 
         safe_message = "Sensitive diagnostic details withheld"
