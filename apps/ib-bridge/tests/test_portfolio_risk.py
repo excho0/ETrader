@@ -19,6 +19,9 @@ class RiskSession:
     async def account_summary(self): return []
     async def observe_account_summary(self, *, account):
         return await self.account_summary(), datetime.now(UTC)
+    async def contract_details(self, contract):
+        return SimpleNamespace(contract=contract, eventContract1='',
+                               eventContractDescription1='', eventContractDescription2='')
 
 
 @pytest.mark.parametrize('method', ['get_account_risk_snapshot', 'get_portfolio_risk_snapshot'])
@@ -370,6 +373,46 @@ async def test_option_futures_option_and_warrant_risk_reports_conservative_scena
     item = result.items[0]
     assert item.option_downside_scenario == scenario, result.warnings
     assert item.option_downside_estimate == estimate
+    assert item.estimated_notional is None and item.notional_base_currency is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.parametrize(('event_fields', 'identity_overrides', 'scenario'), [
+    ({'eventContract1': 'weather', 'eventContractDescription1': 'Above threshold',
+      'eventContractDescription2': 'Will the temperature exceed the threshold?'}, {},
+     'event_contract_payoff_unmodeled'),
+    ({'eventContract1': '', 'eventContractDescription1': '', 'eventContractDescription2': ''},
+     {'conId': 99}, 'short_put_payoff_unverified'),
+    ({'eventContract1': None, 'eventContractDescription1': '', 'eventContractDescription2': ''}, {},
+     'short_put_payoff_unverified'),
+])
+async def test_event_contract_or_unverified_short_put_metadata_has_no_numeric_scenario(
+        event_fields, identity_overrides, scenario):
+    contract = SimpleNamespace(conId=42, symbol='EVENT', currency='USD', secType='OPT',
+                               multiplier='100', right='P', strike=50)
+    position = SimpleNamespace(account='DU1', contract=contract, position=-1, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=-1,
+                                marketPrice=2.5, marketValue=-250)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+        async def contract_details(self, requested):
+            assert requested is contract
+            identity = {'conId': 42, 'secType': 'OPT', 'currency': 'USD',
+                        'right': 'P', 'strike': 50, 'multiplier': '100'}
+            identity.update(identity_overrides)
+            details_contract = SimpleNamespace(**identity)
+            return SimpleNamespace(contract=details_contract, **event_fields)
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.option_downside_scenario == scenario
+    assert item.option_downside_estimate is None
     assert item.estimated_notional is None and item.notional_base_currency is None
     assert not result.valuation_complete and result.total_gross_notional is None
 
