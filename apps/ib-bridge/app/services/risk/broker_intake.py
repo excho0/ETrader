@@ -37,9 +37,13 @@ def _prepare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExe
     if snapshot.broker_mode not in ('paper', 'live') or snapshot.broker_mode != ledger_state['broker_mode']:
         raise LedgerError("Execution snapshot broker mode does not match ledger mode")
     prepared = []
+    seen_execution_ids: set[str] = set()
     for execution in snapshot.executions:
         if execution.account != account:
             raise LedgerError("Execution account does not match ledger account")
+        if execution.execution_id in seen_execution_ids:
+            raise LedgerError("Duplicate execution IDs make the snapshot ambiguous")
+        seen_execution_ids.add(execution.execution_id)
         if (execution.security_type != 'STK' or not execution.contract_id or execution.contract_id <= 0
                 or execution.currency != base_currency or execution.multiplier not in ('', '1')):
             raise LedgerError("Unsupported product, contract or execution currency")

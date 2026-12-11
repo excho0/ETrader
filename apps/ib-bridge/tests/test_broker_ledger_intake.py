@@ -66,6 +66,16 @@ def test_truncation_and_account_mismatch_fail_without_writing(ledger):
     assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
 
 
+def test_duplicate_execution_ids_reject_entire_snapshot_without_writing(ledger):
+    duplicate = execution('same.01')
+    data = snapshot(duplicate, duplicate)
+    with pytest.raises(LedgerError, match='Duplicate execution IDs'):
+        ingest_stock_observations(ledger, data, account='DU1')
+    with pytest.raises(LedgerError, match='Duplicate execution IDs'):
+        compare_stock_observations(ledger, data, account='DU1')
+    assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
+
+
 def test_corrections_roll_back_prior_rows_in_same_snapshot(ledger):
     data = snapshot(execution('new.01'), execution('corrected.01'), execution('corrected.02'))
     with pytest.raises(LedgerError, match='corrections'):
