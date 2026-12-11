@@ -222,7 +222,10 @@ async def generic_contract_quote(
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> GenericContractQuoteResponse:
-    return await trading_service.get_generic_contract_quote(query)
+    return await _with_market_data_timeout(
+        trading_service.get_generic_contract_quote(query),
+        seconds=trading_service.quote_total_timeout_seconds,
+    )
 
 
 @router.post('/contracts/pnl', response_model=GenericContractPnLResponse)

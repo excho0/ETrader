@@ -243,6 +243,59 @@ def test_quote_api_requires_read_access():
     assert 'freshness' in response.json()['notice']
 
 
+@pytest.mark.asyncio
+async def test_generic_quote_rest_route_uses_complete_quote_deadline(monkeypatch):
+    from app.api.routes import trading as routes
+
+    settings = Settings(env='test', ib_connect_timeout_seconds=11, ib_request_timeout_seconds=13,
+                       ib_market_data_timeout_seconds=2)
+    service = TradingService(settings)
+    expected = service.quote_total_timeout_seconds
+    result = object()
+    async def quote(_query): return result
+    service.get_generic_contract_quote = quote
+    observed = {}
+    async def bounded(coro, *, seconds):
+        observed['seconds'] = seconds
+        return await coro
+    monkeypatch.setattr(routes, '_with_market_data_timeout', bounded)
+
+    response = await routes.generic_contract_quote(
+        GenericContractQuoteRequest(con_id=123, exchange='SMART'), service, object())
+
+    assert response is result
+    assert observed['seconds'] == expected
+
+
+@pytest.mark.asyncio
+async def test_generic_quote_mcp_uses_complete_quote_deadline(monkeypatch):
+    from contextlib import asynccontextmanager
+    from app import mcp_server
+
+    settings = Settings(env='test', ib_connect_timeout_seconds=11, ib_request_timeout_seconds=13,
+                       ib_market_data_timeout_seconds=2)
+    service = TradingService(settings)
+    expected = service.quote_total_timeout_seconds
+    result = object()
+    async def quote(_query): return result
+    service.get_generic_contract_quote = quote
+    @asynccontextmanager
+    async def current_service(): yield service
+    observed = {}
+    async def bounded(coro, *, seconds=None):
+        observed['seconds'] = seconds
+        return await coro
+    monkeypatch.setattr(mcp_server, 'current_trading_service', current_service)
+    monkeypatch.setattr(mcp_server, 'require_mcp_scopes', lambda _scopes: None)
+    monkeypatch.setattr(mcp_server, '_with_market_data_timeout', bounded)
+
+    response = await mcp_server.generic_contract_quote(
+        GenericContractQuoteRequest(con_id=123, exchange='SMART'))
+
+    assert response is result
+    assert observed['seconds'] == expected
+
+
 def test_quote_timeout_cannot_be_infinite():
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
