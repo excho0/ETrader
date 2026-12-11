@@ -11,6 +11,25 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
+## Current candidate and rollout status — 2026-12-11
+
+The current CI-published candidate is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:c2f1a73d0e5fb53acad02e21a024f9ab8afde8f8ccbb1c4ee10ca8f0ae0ad1ce`,
+built from source revision `eda9f04b88dccfd4b13081560cbf7bbc4b069de1`.
+Bridge CI [#48710543406](https://github.com/excho0/ETrader/actions/runs/48710543406)
+passed tests, dependency audit, the fixable High/Critical image scan, isolated
+non-root execution and container smoke checks. Provenance and SPDX 2.3
+attestations were verified for this digest and the `bridge-ci.yml` dev workflow.
+Pull-by-digest inspection confirmed image ID
+`sha256:796ba950133e9bc95628d2b5d4ae723387b7f72b09adae4b8c66a8faff6c1c9c`,
+user `10001:10001`, and matching revision label. The candidate is not deployed
+and has not had a fresh host preflight.
+
+The last recorded host preflight is from 2026-12-10 and applies to an earlier
+candidate, not this digest. There is no protected off-host backup/restore target
+or approved maintenance window yet. Do not migrate, restart, or enable LIVE until
+those prerequisites and a fresh preflight are complete.
+
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
 [`docker-compose.live-readonly.yml`](../docker-compose.live-readonly.yml) overlay
@@ -139,15 +158,22 @@ the probe performs no writes to the host directory. Provision a service-owned
 mount for the candidate UID/GID before rollout if this check fails. It does not
 change ownership or permissions.
 
-The pinned candidate failed a fresh live-runtime preflight with 19 blockers,
-so it is not ready to deploy. A follow-up read-only runtime diagnosis confirmed why the
-active bridge is restarting: it runs as UID:GID `10001:10001`, while the `/data/ib-bridge`
-bind mount is mode `0700` and owned by host UID:GID `1000:100`. The last 800 log lines
-contained 21 `PermissionError` entries for the `logs` path; raw log lines were not displayed.
-Do not change ownership or permissions in place. Provision a service-owned mount and
-migrate it only after the protected off-host backup and maintenance window are ready.
-A conservative Paper deployment also does not resolve account-value freshness or FX exposure
-and cannot authorize LIVE orders.
+Historical host findings — 2026-12-10 (stale; not a preflight of the current candidate)
+
+A read-only preflight of the preceding candidate
+(`sha256:a1f0219d436fcb18ba41155036f469d08090a4429bdb539e40cd036faf6511ec`)
+recorded 19 blockers. A separate read-only runtime diagnosis at that time
+observed the bridge restarting with UID:GID `10001:10001`, while
+`/data/ib-bridge` was mode `0700` and owned by host UID:GID `1000:100`. The last
+800 bridge log lines contained 21 `PermissionError` entries for the `logs` path;
+raw log lines were not displayed. These observations are historical and do not
+prove the current host or current candidate state. Repeat the preflight against
+the exact digest before any rollout. Do not change ownership or permissions in
+place. Provision and verify a service-owned mount only after a protected
+off-host backup and maintenance window are ready.
+
+A conservative Paper deployment also does not resolve account-value freshness or
+FX exposure and cannot authorize LIVE orders.
 
 - Bind the bridge, broker API and remote desktop ports to loopback or an explicitly
   trusted private network. Restrict host access and never expose the broker API or
