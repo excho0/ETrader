@@ -3798,6 +3798,7 @@ class TradingService:
             fx_conversion_source=("same_currency" if fx_rate == 1.0 and quote_currency == account_risk.base_currency
                                   else "live_paper_quote" if fx_observation is not None else None),
             fx_conversion_contract_id=fx_observation.con_id if fx_observation else None,
+            fx_conversion_session_generation=fx_observation.session_generation if fx_observation else None,
             fx_conversion_bid_received_at=fx_observation.bid_received_at if fx_observation else None,
             fx_conversion_ask_received_at=fx_observation.ask_received_at if fx_observation else None,
             fx_conversion_inverse=fx_observation.inverse if fx_observation else None,
@@ -4202,6 +4203,16 @@ class TradingService:
                 raise TradingValidationError("Request-scoped account observation is required for submission")
             require_recent_account_observation(guardrails.account_summary_observed_at,
                                                self._settings.risk_account_observation_max_age_seconds)
+            fx_quote_times = tuple((quote.session_generation, quote.bid_received_at, quote.ask_received_at)
+                                   for quote in getattr(guardrails, "other_open_order_fx_quotes", ()))
+            if getattr(guardrails, "fx_conversion_source", None) == "live_paper_quote":
+                generation = getattr(guardrails, "fx_conversion_session_generation", None)
+                if type(generation) is not int or generation <= 0:
+                    raise TradingValidationError("Cross-currency quote evidence lacks a valid broker session generation")
+                if generation != binding[0]:
+                    raise TradingValidationError("Cross-currency quote evidence belongs to a different broker session")
+                fx_quote_times += ((generation, guardrails.fx_conversion_bid_received_at,
+                                    guardrails.fx_conversion_ask_received_at),)
             if guardrails.policy_decision == "allowed_with_approval":
                 mandate = await self._consume_matching_approval_mandate(request, guardrails)
                 if mandate is None:
@@ -4213,8 +4224,6 @@ class TradingService:
             reference = submission_journal.broker_reference(_journal_operation, _journal_request)
             if reference is None:
                 raise TradingValidationError("Missing broker correlation reference")
-            fx_quote_times = tuple((quote.session_generation, quote.bid_received_at, quote.ask_received_at)
-                                   for quote in getattr(guardrails, "other_open_order_fx_quotes", ()))
             try:
                 submission = await self._submit_normalized_order(request, binding, guardrails.con_id, reference,
                     market_quote_times=(guardrails.bid_received_at, guardrails.ask_received_at) if request.order_type == "MKT" else None,
@@ -4238,7 +4247,7 @@ class TradingService:
             except PreSendFxObservationRejected:
                 execution_guard.assert_owned()
                 submission_journal.record_pre_send_rejection(_journal_operation, _journal_request, account=binding[1],
-                                                             reason="pending_fx_observation_rejected_before_send")
+                                                             reason="fx_observation_rejected_before_send")
                 raise
             submission_journal.complete(_journal_operation, _journal_request, submission)
             await self._write_audit_event(

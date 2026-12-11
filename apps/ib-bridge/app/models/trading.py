@@ -1205,6 +1205,7 @@ class ExecutionGuardrailsResponse(InstrumentTypeAwareModel):
     exchange_rate_to_base: float | None = None
     fx_conversion_source: Literal["same_currency", "live_paper_quote"] | None = None
     fx_conversion_contract_id: int | None = None
+    fx_conversion_session_generation: int | None = None
     fx_conversion_bid_received_at: datetime | None = None
     fx_conversion_ask_received_at: datetime | None = None
     fx_conversion_inverse: bool | None = None

@@ -86,7 +86,7 @@ def complete(operation: str, request: BaseModel, response: OrderSubmissionRespon
 def record_pre_send_rejection(operation: str, request: BaseModel, *, account: str, reason: str) -> None:
     """Called only after a synchronous guard proves no broker call was entered."""
     if reason not in {"quote_rejected_before_send", "account_observation_rejected_before_send",
-                      "pending_fx_observation_rejected_before_send"}:
+                      "fx_observation_rejected_before_send", "pending_fx_observation_rejected_before_send"}:
         raise TradingValidationError("Invalid pre-send rejection reason")
     request_id, fingerprint = _identity(operation, request)
     with database.atomic("IMMEDIATE"):
