@@ -14,22 +14,22 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-11
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:cde86a93841b762e75a3ebcdba65287c5cd5e487a1d91c742a1f5d0a153f0068`,
-built from source revision `cf7290ee9cde138f731d1196052c63d8899b2d1c`.
-Bridge CI [#48723641697](https://github.com/excho0/ETrader/actions/runs/48723641697)
-and CodeQL [#48723641689](https://github.com/excho0/ETrader/actions/runs/48723641689)
+`ghcr.io/excho0/etrader/ib-bridge@sha256:368b731e05549f157279d86f13fbf4118c5a6b0f43885ce3a890ff3312cd8caa`,
+built from source revision `cff5c1ba9d926dc173c5557e721abbb7f504116b`.
+Bridge CI [#48820604409](https://github.com/excho0/ETrader/actions/runs/48820604409)
+and CodeQL [#48820604078](https://github.com/excho0/ETrader/actions/runs/48820604078)
 passed. CI passed tests, dependency audit, the configured High/Critical image
 scan, isolated non-root execution and container smoke checks. Provenance and
 SPDX 2.3 attestations were verified for this digest and the `bridge-ci.yml` dev
-workflow ([provenance](https://github.com/excho0/ETrader/attestations/79672119),
-[SBOM](https://github.com/excho0/ETrader/attestations/79672140)). The candidate
-includes advisory estimates for matched CFD, `FUND`, `BOND`, and spot `CMDTY`
-positions. The CMDTY estimate uses matched broker-reported market value and live
-account-bound Paper FX conversion when needed; it does not infer units or
-multipliers and does not model futures. Pull-by-digest inspection confirmed
-image ID
-`sha256:4d5a34fb36e243ceb60b6c063e3856ad509a331be77d4e16ec23aa688d68483f`,
-user `10001:10001`, and matching revision label. These estimates do not establish
+workflow ([provenance](https://github.com/excho0/ETrader/attestations/79897938),
+[SBOM](https://github.com/excho0/ETrader/attestations/79898005)). PR #715 adds
+conditional gross marked-value estimates for uniquely matched `IND` index
+positions using broker-reported `updatePortfolio.marketValue`; the index level
+is never treated as contract notional. The candidate also includes advisory
+estimates for matched CFD, `FUND`, `BOND`, and spot `CMDTY` positions. Pull-by-
+digest inspection confirmed image ID
+`sha256:9e4b09df17f8b899c5cf4a8bbed192c6e3089ca9bb18b21fdfbe7c8ba30b2b15`,
+user `10001:10001`, and matching revision label. These values do not establish
 broker-value freshness, complete product risk, or order authorization. The
 candidate is not deployed and has not had a fresh host preflight.
 
