@@ -1074,6 +1074,9 @@ class PortfolioRiskItem(BaseModel):
     futures_pnl_per_price_point: float | None = Field(default=None, description=(
         "Signed P&L sensitivity for a one-price-point move, in the contract currency; not total futures risk or margin."
     ))
+    cfd_pnl_per_price_point: float | None = Field(default=None, description=(
+        "Signed CFD P&L sensitivity for a one-price-point move, in contract currency, using IBKR's documented 1x CFD point value; not total risk or margin."
+    ))
     notional_base_currency: float | None = None
     concentration_percent: float | None = None
     fx_conversion_source: Literal["same_currency", "live_paper_quote"] | None = None
