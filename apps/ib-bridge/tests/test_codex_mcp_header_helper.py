@@ -69,3 +69,19 @@ def test_private_directory_symlink_is_rejected(tmp_path):
     alias = tmp_path / 'alias'
     alias.symlink_to(target, target_is_directory=True)
     assert run(alias / 'token').returncode == 2
+
+
+def test_intermediate_directory_symlink_is_rejected(tmp_path):
+    parent = tmp_path / 'parent'
+    parent.mkdir(mode=0o700)
+    target = parent / 'private'
+    target.mkdir(mode=0o700)
+    token = target / 'token'
+    token.write_text(TOKEN)
+    token.chmod(0o600)
+    alias = tmp_path / 'alias'
+    alias.symlink_to(parent, target_is_directory=True)
+
+    result = run(alias / 'private' / 'token')
+
+    assert result.returncode == 2 and not result.stdout and TOKEN not in result.stderr

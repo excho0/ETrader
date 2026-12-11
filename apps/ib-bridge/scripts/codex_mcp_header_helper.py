@@ -10,10 +10,18 @@ from pathlib import Path
 
 def _read_token(path: str) -> str:
     token_path = Path(path)
-    if not token_path.is_absolute() or token_path.name in {'', '.', '..'}:
+    if (not token_path.is_absolute() or token_path.name in {'', '.', '..'}
+            or any(part in {'.', '..'} for part in token_path.parts)):
         raise ValueError('invalid path')
-    directory_fd = os.open(token_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory_fd = os.open(os.sep, directory_flags)
     try:
+        # Walk from the filesystem root by directory descriptor so O_NOFOLLOW
+        # applies to every component, not only the final parent path.
+        for component in token_path.parent.parts[1:]:
+            child_fd = os.open(component, directory_flags, dir_fd=directory_fd)
+            os.close(directory_fd)
+            directory_fd = child_fd
         directory = os.fstat(directory_fd)
         if directory.st_uid != os.geteuid() or directory.st_mode & 0o077:
             raise ValueError('unsafe directory')
