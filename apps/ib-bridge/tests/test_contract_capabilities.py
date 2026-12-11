@@ -21,6 +21,8 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['IND'].paper_margin_preview == rows['EVENT'].paper_margin_preview == rows['EC'].paper_margin_preview == 'experimental_paper_opt_in'
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'conditional'
     assert rows['FUT'].risk_preview == rows['FOP'].risk_preview == 'conditional'
+    assert rows['WAR'].risk_preview == 'conditional'
+    assert rows['IOPT'].risk_preview == 'unsupported'
     assert rows['OPT'].option_greeks == 'conditional'
     assert rows['BAG'].explicit_combo_quote == 'conditional'
     assert rows['BAG'].generic_quote == rows['BAG'].generic_history == rows['BAG'].generic_position_pnl == 'unsupported'

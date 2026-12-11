@@ -1063,12 +1063,13 @@ class PortfolioRiskItem(BaseModel):
     estimated_notional: float | None = None
     option_downside_scenario: Literal[
         'current_long_option_mark_value', 'short_put_strike_notional', 'short_call_unbounded',
-        'short_futures_option_unbounded'
+        'short_futures_option_unbounded', 'current_long_warrant_mark_value',
+        'short_warrant_downside_unmodeled'
     ] | None = Field(default=None, description=(
-        "Conditional per-position OPT/FOP scenario only; does not represent total risk, margin, freshness, or order approval."
+        "Conditional per-position OPT/FOP/WAR scenario only; does not represent total risk, margin, freshness, or order approval."
     ))
     option_downside_estimate: float | None = Field(default=None, description=(
-        "Scenario amount in contract currency. Long options use current mark value; short OPT puts use strike notional. FOP shorts are marked unbounded without a numeric estimate."
+        "Scenario amount in contract currency. Long options or warrants use current mark value; short OPT puts use strike notional. FOP shorts are marked unbounded, and short WAR downside is unmodeled, without numeric estimates."
     ))
     futures_pnl_per_price_point: float | None = Field(default=None, description=(
         "Signed P&L sensitivity for a one-price-point move, in the contract currency; not total futures risk or margin."
