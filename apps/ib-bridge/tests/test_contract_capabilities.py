@@ -27,6 +27,8 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert any('broker-reported position market value' in note for note in rows['FUND'].notes)
     assert rows['BOND'].risk_preview == 'conditional'
     assert any('does not infer face value' in note for note in rows['BOND'].notes)
+    assert rows['CMDTY'].risk_preview == 'conditional'
+    assert any('spot commodity' in note for note in rows['CMDTY'].notes)
     assert rows['IOPT'].risk_preview == 'unsupported'
     assert rows['NEWS'].discovery == 'conditional'
     assert rows['NEWS'].generic_quote == rows['NEWS'].generic_history == 'unsupported'
