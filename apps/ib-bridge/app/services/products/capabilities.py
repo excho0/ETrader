@@ -35,6 +35,9 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         elif product_sec_type == 'BOND':
             item.risk_preview = 'conditional'
             item.notes.append('Portfolio risk may include the matched broker-reported total market value in gross notional, converted with a live account-bound Paper FX quote when needed. It does not infer face value or bond-specific rate, credit, accrued-interest, or liquidity risk; freshness, margin, and order authorization are not established.')
+        elif product_sec_type == 'CMDTY':
+            item.risk_preview = 'conditional'
+            item.notes.append('Portfolio risk may include the matched broker-reported total market value for a spot commodity, converted with a live account-bound Paper FX quote when needed. This does not cover futures or product-specific delivery, concentration, freshness, margin, or order authorization.')
         elif product_sec_type == 'OPT':
             item.risk_preview = 'conditional'
             item.notes.append('Portfolio risk may report a per-position long-mark value, short-put strike notional, or unbounded short-call scenario when broker rows and contract metadata match. These scenarios are not total portfolio risk, margin, freshness verification, or order authorization.')
