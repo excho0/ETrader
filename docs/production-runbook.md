@@ -14,20 +14,23 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-11
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:9e65c045b6b37e65e42bb3f1111d3aef582b4623d7250c1209899b8b895e3cb0`,
-built from source revision `a9abfb8ef01412346d876a86b104961296789c3d`.
-Bridge CI [#48716725425](https://github.com/excho0/ETrader/actions/runs/48716725425)
+`ghcr.io/excho0/etrader/ib-bridge@sha256:8b305c89f2f1d6c06e1e9f25bb6430f895ed19909f71c243d04df877965ea33c`,
+built from source revision `afb8b618735eff2c4d498e1715cbf3192fcc67ca`.
+Bridge CI [#48719417686](https://github.com/excho0/ETrader/actions/runs/48719417686)
 passed tests, dependency audit, the fixable High/Critical image scan, isolated
 non-root execution and container smoke checks. Provenance and SPDX 2.3
 attestations were verified for this digest and the `bridge-ci.yml` dev workflow
-([provenance](https://github.com/excho0/ETrader/attestations/79657625),
-[SBOM](https://github.com/excho0/ETrader/attestations/79657644)). The candidate
+([provenance](https://github.com/excho0/ETrader/attestations/79663049),
+[SBOM](https://github.com/excho0/ETrader/attestations/79663074)). The candidate
 adds advisory gross-notional estimates for matched CFD positions only when
 broker-confirmed underlying metadata identifies `STK`, `IND`, `FUT`, or `CMDTY`;
-FX CFDs remain unvalued. Pull-by-digest inspection confirmed image ID
-`sha256:e926ffe7f010ff0145674da7d9db34828cd6adceda3a8c4de04421b9e1ccbbc4`,
-user `10001:10001`, and matching revision label. The candidate is not deployed
-and has not had a fresh host preflight.
+FX CFDs remain unvalued. PR #709 adds matched broker-market-value estimates for
+`FUND` mutual-fund positions, with live account-bound Paper FX conversion when
+needed. Pull-by-digest inspection confirmed image ID
+`sha256:b077341711bdf9ef27e584c699d8cdacea6ee4ee2b511605b9aac517c18f4a7`,
+user `10001:10001`, and matching revision label. These estimates do not establish
+broker-value freshness, complete product risk, or order authorization. The
+candidate is not deployed and has not had a fresh host preflight.
 
 The last recorded host preflight is from 2026-12-10 and applies to an earlier
 candidate, not this digest. There is no protected off-host backup/restore target
