@@ -14,14 +14,18 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-11
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:c2f1a73d0e5fb53acad02e21a024f9ab8afde8f8ccbb1c4ee10ca8f0ae0ad1ce`,
-built from source revision `eda9f04b88dccfd4b13081560cbf7bbc4b069de1`.
-Bridge CI [#48710543406](https://github.com/excho0/ETrader/actions/runs/48710543406)
+`ghcr.io/excho0/etrader/ib-bridge@sha256:9e65c045b6b37e65e42bb3f1111d3aef582b4623d7250c1209899b8b895e3cb0`,
+built from source revision `a9abfb8ef01412346d876a86b104961296789c3d`.
+Bridge CI [#48716725425](https://github.com/excho0/ETrader/actions/runs/48716725425)
 passed tests, dependency audit, the fixable High/Critical image scan, isolated
 non-root execution and container smoke checks. Provenance and SPDX 2.3
-attestations were verified for this digest and the `bridge-ci.yml` dev workflow.
-Pull-by-digest inspection confirmed image ID
-`sha256:796ba950133e9bc95628d2b5d4ae723387b7f72b09adae4b8c66a8faff6c1c9c`,
+attestations were verified for this digest and the `bridge-ci.yml` dev workflow
+([provenance](https://github.com/excho0/ETrader/attestations/79657625),
+[SBOM](https://github.com/excho0/ETrader/attestations/79657644)). The candidate
+adds advisory gross-notional estimates for matched CFD positions only when
+broker-confirmed underlying metadata identifies `STK`, `IND`, `FUT`, or `CMDTY`;
+FX CFDs remain unvalued. Pull-by-digest inspection confirmed image ID
+`sha256:e926ffe7f010ff0145674da7d9db34828cd6adceda3a8c4de04421b9e1ccbbc4`,
 user `10001:10001`, and matching revision label. The candidate is not deployed
 and has not had a fresh host preflight.
 
