@@ -241,7 +241,10 @@ async def combo_contract_quote(
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ComboQuoteResponse:
-    return await trading_service.get_combo_quote(query)
+    return await _with_market_data_timeout(
+        trading_service.get_combo_quote(query),
+        seconds=trading_service.combo_quote_total_timeout_seconds(len(query.legs)),
+    )
 
 
 @router.post("/contracts/combo-leg-history", response_model=ComboLegHistoryResponse)
@@ -250,7 +253,10 @@ async def combo_leg_history(
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> ComboLegHistoryResponse:
-    return await trading_service.get_combo_leg_history(query)
+    return await _with_market_data_timeout(
+        trading_service.get_combo_leg_history(query),
+        seconds=trading_service.historical_total_timeout_seconds(len(query.legs)),
+    )
 
 
 @router.post("/contracts/history", response_model=GenericHistoryResponse)
@@ -259,7 +265,10 @@ async def generic_contract_history(
     trading_service: TradingService = Depends(get_trading_service),
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> GenericHistoryResponse:
-    return await trading_service.get_generic_history(query)
+    return await _with_market_data_timeout(
+        trading_service.get_generic_history(query),
+        seconds=trading_service.historical_request_timeout_seconds,
+    )
 
 @router.post("/contracts/option-chains", response_model=OptionChainsResponse)
 async def option_chains(
@@ -303,7 +312,10 @@ async def generic_contract_capabilities(
 @router.post("/contracts/combo-history", response_model=ComboHistoryResponse)
 async def combo_contract_history(query: ComboHistoryRequest, trading_service: TradingService = Depends(get_trading_service),
                                  _: object = Depends(require_http_scopes(READ_SCOPE))) -> ComboHistoryResponse:
-    return await trading_service.get_combo_history(query)
+    return await _with_market_data_timeout(
+        trading_service.get_combo_history(query),
+        seconds=trading_service.historical_request_timeout_seconds,
+    )
 
 
 @router.post("/contracts/stock-symbol-search", response_model=StockSymbolSearchResponse)

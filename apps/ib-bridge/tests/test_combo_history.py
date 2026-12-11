@@ -112,6 +112,8 @@ def test_combo_history_http_requires_read_scope():
     from app.models.trading import ComboHistoryResponse
     settings = Settings(env='test', auth_enabled=True, auth_agent_token='read-token', auth_execute_token='execute-token')
     class Service:
+        historical_request_timeout_seconds = 30
+
         async def get_combo_history(self, query):
             return ComboHistoryResponse(symbol=query.symbol, currency=query.currency, exchange=query.exchange,
                 legs=query.legs, timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show,
