@@ -44,6 +44,27 @@ curl -i http://localhost:8040/mcp/
 
 Use the mounted MCP endpoint from the same app process. Do not run ad hoc external IB API scripts as part of normal operation. REST and MCP are intended to share one app-owned broker session.
 
+### Read-only Paper MCP smoke
+
+The optional `scripts/mcp_smoke.py` check is read-only and accepts only a
+loopback MCP URL. It requires `--expected-account` supplied separately after
+confirming the Paper account in IBKR; it never uses `IB_PAPER_ACCOUNT` from the
+bridge environment file as the expected identity. The agent token may come from
+`AUTH_AGENT_TOKEN` in the environment or the selected env file.
+
+```sh
+uv run python -m scripts.mcp_smoke \
+  --url http://127.0.0.1:8040/mcp/ \
+  --env-file /path/to/smoke-token.env \
+  --expected-account DU0000000
+```
+
+Use a separately verified Paper account in place of the example. The smoke
+rejects anonymous MCP initialization and checks the connected mode and sole
+managed account before optional read-only market discovery. It prints counts
+only, sends no orders, and does not establish that the service is production or
+LIVE ready.
+
 ## MCP Execution Pattern
 
 Agents should prefer a mandate-first execution flow when they expect more than one related order to require approval.
