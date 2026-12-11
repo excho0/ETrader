@@ -114,6 +114,18 @@ def test_framework_warnings_are_redacted(tmp_path):
     assert 'Sensitive diagnostic details withheld' in path.read_text()
 
 
+def test_unclassified_application_loggers_are_redacted_by_default(tmp_path):
+    path = tmp_path / 'application-logs.log'
+    configure_logging('DEBUG', log_path=str(path))
+    for name in ('uvicorn.app.lifecycle', 'uvicorn.app.mcp', 'uvicorn.app.future_feature'):
+        logging.getLogger(name).warning('private payload CANARY_%s', name.rsplit('.', 1)[-1])
+    for handler in logging.getLogger('uvicorn.app').handlers:
+        handler.flush()
+    output = path.read_text()
+    assert 'CANARY_' not in output
+    assert output.count('Sensitive diagnostic details withheld') == 3
+
+
 def test_log_directory_files_and_rotations_are_private(tmp_path):
     path = tmp_path / 'private-logs' / 'bridge.log'
     configure_logging('DEBUG', log_path=str(path), max_bytes=100, backup_count=2)
