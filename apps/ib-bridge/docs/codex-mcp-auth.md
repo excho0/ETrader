@@ -27,6 +27,29 @@ Authorization header to its caller; treat its standard output as secret. OAuth
 or an explicit bearer token may take precedence over this helper. See the
 [Codex configuration reference](https://developers.openai.com/codex/config-reference/).
 
+## MCP resource binding
+
+`MCP_HTTP_RESOURCE_SERVER_URL` is the canonical protected-resource URI the
+bridge expects MCP HTTP clients to address. The static verifier associates both
+configured bearer tokens with that URI, and the MCP auth middleware rejects a
+token presented for a different resource. Configure the URI to match the URL
+the client actually uses, including the public scheme, host and path when a
+reverse proxy is involved; do not leave a loopback default when clients connect
+through a different public endpoint.
+
+These are opaque static bearer tokens, not per-client signed tokens with an
+embedded `aud` claim. Resource validation binds the token to the configured MCP
+resource at this server; it does not distinguish clients or limit use by the
+token holder to a particular user. Keep the tokens secret, use the read token
+for ordinary MCP access, and expose the execute token only to a separately
+controlled client that needs order execution. The agent token currently also
+has diagnostics and preview scopes, but does not have the execute scope.
+
+The current auth tests verify the configured resource and reject an alternate
+resource through the MCP SDK's resource check. They do not replace a fresh
+HTTP-level client migration test after SDK upgrades; keep that and connected
+deployment verification open under issue #202 and issue #12.
+
 Test a fresh Codex MCP connection against an isolated authenticated bridge:
 verify anonymous requests fail, the read credential can initialize and read,
 and execution attempts fail. Confirm all legitimate clients and broker session
