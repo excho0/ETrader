@@ -113,7 +113,8 @@ class ContractDiscoveryRequest(BaseModel):
     def require_specific_identity(self):
         if bool(self.sec_id_type) != bool(self.sec_id):
             raise ValueError("sec_id_type and sec_id must be supplied together")
-        if not (self.con_id or (self.sec_id_type and self.sec_id) or
+        news_provider_lookup = self.sec_type.upper() == "NEWS" and bool(self.exchange)
+        if not (self.con_id or (self.sec_id_type and self.sec_id) or news_provider_lookup or
                 (self.sec_type and (self.symbol or self.local_symbol)) or
                 (self.sec_type.upper() == "BAG" and self.combo_legs and self.exchange)):
             raise ValueError("Provide con_id, a security identifier, or sec_type with symbol/local_symbol")
