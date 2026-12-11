@@ -266,7 +266,10 @@ async def generic_contract_quote(query: GenericContractQuoteRequest) -> GenericC
 async def combo_contract_quote(query: ComboQuoteRequest) -> ComboQuoteResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_combo_quote(query)
+        return await _with_market_data_timeout(
+            service.get_combo_quote(query),
+            seconds=service.combo_quote_total_timeout_seconds(len(query.legs)),
+        )
 
 
 @mcp.tool(
@@ -279,7 +282,10 @@ async def combo_contract_quote(query: ComboQuoteRequest) -> ComboQuoteResponse:
 async def generic_contract_history(query: GenericHistoryRequest) -> GenericHistoryResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_generic_history(query)
+        return await _with_market_data_timeout(
+            service.get_generic_history(query),
+            seconds=service.historical_request_timeout_seconds,
+        )
 
 
 @mcp.tool(
@@ -292,7 +298,10 @@ async def generic_contract_history(query: GenericHistoryRequest) -> GenericHisto
 async def combo_leg_history(query: ComboHistoryRequest) -> ComboLegHistoryResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_combo_leg_history(query)
+        return await _with_market_data_timeout(
+            service.get_combo_leg_history(query),
+            seconds=service.historical_total_timeout_seconds(len(query.legs)),
+        )
 
 
 @mcp.tool(
@@ -342,7 +351,10 @@ async def generic_contract_capabilities(
 async def combo_contract_history(query: ComboHistoryRequest) -> ComboHistoryResponse:
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
-        return await service.get_combo_history(query)
+        return await _with_market_data_timeout(
+            service.get_combo_history(query),
+            seconds=service.historical_request_timeout_seconds,
+        )
 
 
 def _verify_mcp_security_settings(config) -> None:
