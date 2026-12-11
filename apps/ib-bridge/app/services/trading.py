@@ -1328,7 +1328,8 @@ class TradingService:
         source: str = "ib",
     ) -> HistoricalNewsResponse:
         cache_key = (
-            f"historical_news:{source}:{request.instrument_type}:{request.symbol}:{request.exchange}:"
+            f"historical_news:{source}:{request.con_id or '-'}:{request.contract_sec_type}:"
+            f"{request.instrument_type}:{request.symbol}:{request.exchange}:"
             f"{request.currency}:{request.primary_exchange or '-'}:{'+'.join(request.provider_codes)}:"
             f"{request.start_date_time}:{request.end_date_time}:{request.total_results}"
         )

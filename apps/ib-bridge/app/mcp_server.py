@@ -694,14 +694,17 @@ async def news_providers(source: str = "ib") -> NewsProvidersResponse:
     title="Historical News",
     description=(
         "Fetch historical news headlines for a qualified instrument using the configured news "
-        "backend. For IB this uses the contract conId plus entitled provider codes."
+        "backend. Supply a legacy stock/forex symbol or an IBKR conId for other contract types; "
+        "provider entitlement is still required."
     ),
     annotations=READ_ONLY,
     structured_output=True,
     meta={"category": "news", "risk_tier": "safe", "side_effects": "none"},
 )
 async def historical_news(
-    symbol: str,
+    symbol: str = "",
+    con_id: int | None = None,
+    contract_sec_type: str = "",
     instrument_type: InstrumentType = InstrumentType.STOCK,
     exchange: str = "SMART",
     currency: str = "USD",
@@ -719,6 +722,8 @@ async def historical_news(
                 HistoricalNewsRequest(
                     instrument_type=instrument_type,
                     symbol=symbol,
+                    con_id=con_id,
+                    contract_sec_type=contract_sec_type,
                     exchange=exchange,
                     currency=currency,
                     primary_exchange=primary_exchange,

@@ -863,7 +863,9 @@ class NewsProvidersResponse(BaseModel):
 
 class HistoricalNewsRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
-    symbol: str
+    symbol: str = ""
+    con_id: int | None = Field(default=None, strict=True, gt=0, lt=2147483647)
+    contract_sec_type: str = Field(default="", max_length=24, pattern=r"^[A-Za-z+]*$")
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
@@ -871,6 +873,16 @@ class HistoricalNewsRequest(InstrumentTypeAwareModel):
     start_date_time: str = ""
     end_date_time: str = ""
     total_results: int = Field(default=20, ge=1, le=300)
+
+    @model_validator(mode="after")
+    def require_contract_identity(self):
+        if self.con_id is None and not self.symbol.strip():
+            raise ValueError("Provide symbol or con_id")
+        if self.con_id is None and self.contract_sec_type:
+            raise ValueError("contract_sec_type requires con_id")
+        if self.con_id is not None and self.symbol.strip():
+            raise ValueError("Provide either symbol or con_id, not both")
+        return self
 
     @field_validator("provider_codes", mode="before")
     @classmethod
@@ -900,8 +912,10 @@ class HistoricalNewsHeadlineResponse(BaseModel):
 
 
 class HistoricalNewsResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
-    symbol: str
+    instrument_type: InstrumentType | None = None
+    symbol: str = ""
+    con_id: int | None = None
+    sec_type: str = ""
     exchange: str
     currency: str
     primary_exchange: str | None = None
