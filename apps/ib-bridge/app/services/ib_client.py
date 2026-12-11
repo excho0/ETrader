@@ -863,8 +863,11 @@ class IBGatewayClient:
         except Exception:
             return False
 
-    async def request_execution_snapshot(self, *, account: str) -> tuple[BoundedExecutions, bool]:
+    async def request_execution_snapshot(self, *, account: str,
+                                         include_completed_orders: bool = False) -> tuple[BoundedExecutions, bool]:
         """Read bounded observations on a reserved connection to the same target."""
+        if type(include_completed_orders) is not bool:
+            raise ValueError("include_completed_orders must be a boolean")
         async with self._execution_snapshot_lock:
             await self.ensure_connected()
             broker = self._ib
@@ -883,7 +886,8 @@ class IBGatewayClient:
             self._execution_snapshot_last_request = now
             result, revision_supported = await observe_isolated_executions(
                 host=host, port=port, client_id=observer_id, account=account,
-                timeout=self._settings.ib_request_timeout_seconds)
+                timeout=self._settings.ib_request_timeout_seconds,
+                include_completed_orders=include_completed_orders)
             if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
                     or (self._connected_host, self._connected_port, self._connected_mode) != (host, port, mode)):
                 raise TradingConnectionError("Broker session changed during execution snapshot")

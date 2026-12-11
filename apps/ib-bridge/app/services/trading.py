@@ -5063,7 +5063,8 @@ class TradingService:
             if intent.account not in accounts:
                 raise TradingValidationError("Recorded account is not visible in this broker session")
             trades = await self._client.risk_open_trades()
-            observed, _revision_supported = await self._client.request_execution_snapshot(account=intent.account)
+            observed, _revision_supported = await self._client.request_execution_snapshot(
+                account=intent.account, include_completed_orders=True)
             fills = observed.fills if isinstance(observed, BoundedExecutions) else observed
             await self._verify_risk_session(generation, accounts,
                                             "Broker session changed or managed accounts changed while reading observations")
@@ -5072,6 +5073,12 @@ class TradingService:
         orders = [ObservedSubmissionOrder(order_id=str(trade.order.orderId), order_reference=trade.order.orderRef,
                     status=str(trade.orderStatus.status), contract_id=int(trade.contract.conId))
                   for trade in trades if trade.order.account == intent.account and trade.order.orderRef in allowed]
+        completed_rows = getattr(observed, "completed_orders", ())
+        completed_orders = [ObservedSubmissionOrder(
+                    order_id=str(row.order_id), order_reference=row.order_reference, status=row.status,
+                    contract_id=row.contract_id, source="completed")
+                for row in completed_rows if row.account == intent.account
+                and row.order_reference in allowed]
         observed_fills = [ObservedSubmissionFill(execution_id=str(fill.execution.execId),
                            order_reference=fill.execution.orderRef, order_id=str(fill.execution.orderId),
                            quantity=self._normalize_optional_float(fill.execution.shares),
@@ -5079,8 +5086,14 @@ class TradingService:
                           for fill in fills if fill.execution.acctNumber == intent.account
                           and fill.execution.orderRef in allowed]
         observation = SubmissionBrokerObservation(request_id=request_id, account=intent.account,
-                                                   broker_reference=intent.broker_reference, orders=orders, fills=observed_fills,
+                                                   broker_reference=intent.broker_reference, orders=orders,
+                                                   completed_orders=completed_orders,
+                                                   completed_orders_observed_at_least=getattr(observed, "completed_orders_observed_at_least", 0),
+                                                   completed_orders_truncated=getattr(observed, "completed_orders_truncated", False),
+                                                   fills=observed_fills,
                                                    observed_at=datetime.now(UTC))
+        if observation.completed_orders_truncated:
+            observation.notice += " Completed-order history reached its observation bound; absence of a match is inconclusive."
         if not intent.broker_reference:
             observation.notice += " Replacements retain the original order reference and are not matched by this tool."
         return observation

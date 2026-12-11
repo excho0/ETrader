@@ -1456,6 +1456,7 @@ class ObservedSubmissionOrder(BaseModel):
     order_reference: str
     status: str
     contract_id: int
+    source: Literal["open", "completed"] = "open"
 
 
 class ObservedSubmissionFill(BaseModel):
@@ -1471,9 +1472,12 @@ class SubmissionBrokerObservation(BaseModel):
     account: str
     broker_reference: str | None
     orders: list[ObservedSubmissionOrder]
+    completed_orders: list[ObservedSubmissionOrder] = Field(default_factory=list)
+    completed_orders_observed_at_least: int = 0
+    completed_orders_truncated: bool = False
     fills: list[ObservedSubmissionFill]
     observed_at: datetime
-    notice: str = ("Orders come from a bounded broker snapshot and executions from a request-scoped snapshot. "
+    notice: str = ("Open and API-only completed orders come from bounded broker snapshots; executions come from a request-scoped snapshot. "
                    "Missing records do not prove an order "
                    "was not accepted; this observation does not resolve the journal or authorize trading.")
 

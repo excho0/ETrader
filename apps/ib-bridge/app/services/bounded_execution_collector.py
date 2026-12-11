@@ -12,7 +12,18 @@ from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from ib_async import ComboLeg, CommissionReport, Contract, DeltaNeutralContract, Execution, ExecutionFilter, Fill, IB
+from ib_async import (
+    ComboLeg,
+    CommissionReport,
+    Contract,
+    DeltaNeutralContract,
+    Execution,
+    ExecutionFilter,
+    Fill,
+    IB,
+    Order,
+    OrderState,
+)
 
 from app.core.errors import TradingConnectionError
 from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
@@ -63,6 +74,115 @@ class BoundedExecutions:
     observed_at_least: int
     truncated: bool
     requested_since: datetime | None = None
+    completed_orders: tuple["CompletedOrderRecord", ...] = ()
+    completed_orders_observed_at_least: int = 0
+    completed_orders_truncated: bool = False
+
+
+@dataclass(frozen=True)
+class CompletedOrderRecord:
+    """Minimal completed-order identity; never retain arbitrary broker payloads."""
+
+    account: str
+    order_id: int
+    permanent_id: int
+    client_id: int
+    order_reference: str
+    contract_id: int
+    status: str
+
+
+@dataclass(frozen=True)
+class BoundedCompletedOrders:
+    orders: tuple[CompletedOrderRecord, ...]
+    observed_at_least: int
+    truncated: bool
+
+
+class BoundedCompletedOrderCollector:
+    """Project completed-order callbacks to bounded, non-sensitive identity fields."""
+
+    def __init__(self, *, limit: int = 2000, max_text: int = 1024):
+        if type(limit) is not int or not 1 <= limit <= 2000 or type(max_text) is not int or not 1 <= max_text <= 1024:
+            raise ValueError("Invalid completed-order collector limit")
+        self.limit = limit
+        self.max_text = max_text
+        self._rows: list[CompletedOrderRecord] = []
+        self.future: asyncio.Future[BoundedCompletedOrders] = asyncio.get_running_loop().create_future()
+
+    def on_completed(self, contract: Contract, order: Order, state: OrderState) -> None:
+        if self.future.done():
+            return
+        if len(self._rows) == self.limit:
+            self.future.set_result(BoundedCompletedOrders(tuple(self._rows), self.limit + 1, True))
+            return
+        try:
+            if type(contract) is not Contract or type(order) is not Order or type(state) is not OrderState:
+                raise ValueError
+            account, reference = order.account, order.orderRef
+            status = state.completedStatus or state.status
+            ints = (order.orderId, order.permId, order.clientId, contract.conId)
+            if (not isinstance(account, str) or not account.strip() or len(account) > self.max_text
+                    or not isinstance(reference, str) or len(reference) > self.max_text
+                    or not isinstance(status, str) or len(status) > self.max_text
+                    or any(type(value) is not int or value < 0 or value.bit_length() > 63 for value in ints)):
+                raise ValueError
+            self._rows.append(CompletedOrderRecord(account, order.orderId, order.permId,
+                                                   order.clientId, reference, contract.conId, status))
+        except Exception:
+            self.future.set_exception(TradingConnectionError("Broker completed-order metadata exceeds safe bounds"))
+
+    def on_end(self) -> None:
+        if not self.future.done():
+            self.future.set_result(BoundedCompletedOrders(tuple(self._rows), len(self._rows), False))
+
+    def on_error(self, _request_id: int, _code: int, _message: str, _contract: object) -> None:
+        if not self.future.done():
+            self.future.set_exception(TradingConnectionError("Broker rejected the completed-order snapshot request"))
+
+    def valid_completed_proto(self, proto) -> bool:
+        try:
+            if not all(proto.HasField(name) for name in ("contract", "order", "orderState")):
+                return False
+            items = chars = 0
+            stack = [(proto, 0)]
+            while stack:
+                message, depth = stack.pop()
+                items += 1
+                if items > _MAX_METADATA_ITEMS or depth > 8:
+                    return False
+                for descriptor, value in message.ListFields():
+                    if descriptor.is_repeated:
+                        if len(value) > _MAX_METADATA_ITEMS:
+                            return False
+                        if descriptor.message_type is not None:
+                            stack.extend((item, depth + 1) for item in value)
+                        elif descriptor.type == descriptor.TYPE_STRING:
+                            if any(len(item) > self.max_text for item in value):
+                                return False
+                            chars += sum(map(len, value))
+                        continue
+                    if descriptor.message_type is not None:
+                        stack.append((value, depth + 1))
+                    elif descriptor.type == descriptor.TYPE_STRING:
+                        if len(value) > self.max_text:
+                            return False
+                        chars += len(value)
+                    elif descriptor.type in (descriptor.TYPE_DOUBLE, descriptor.TYPE_FLOAT) and not math.isfinite(value):
+                        return False
+                    elif descriptor.type in (descriptor.TYPE_INT32, descriptor.TYPE_INT64,
+                                             descriptor.TYPE_UINT32, descriptor.TYPE_UINT64,
+                                             descriptor.TYPE_SINT32, descriptor.TYPE_SINT64) and value.bit_length() > 63:
+                        return False
+                    if chars > _MAX_RECORD_TEXT:
+                        return False
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def valid_completed_end_proto(proto) -> bool:
+        return not proto.ListFields()
 
 
 class BoundedExecutionCollector:
@@ -211,7 +331,8 @@ class BoundedExecutionCollector:
 
 
 async def observe_isolated_executions(*, host: str, port: int, client_id: int, account: str,
-                                      timeout: float, broker_factory=IB) -> tuple[BoundedExecutions, bool]:
+                                      timeout: float, broker_factory=IB,
+                                      include_completed_orders: bool = False) -> tuple[BoundedExecutions, bool]:
     """Read one bounded snapshot over a fresh connection and then disconnect.
 
     The caller must select a nonzero client ID reserved for observations and
@@ -223,8 +344,11 @@ async def observe_isolated_executions(*, host: str, port: int, client_id: int, a
         raise ValueError("A nonzero client ID and account are required")
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 300:
         raise ValueError("A finite bounded timeout is required")
+    if type(include_completed_orders) is not bool:
+        raise ValueError("include_completed_orders must be a boolean")
     broker = broker_factory()
     collector = None
+    completed_collector = None
     try:
         # Only this short-lived wrapper is modified. The standard wrapper emits
         # a process-wide globalErrorEvent on an unexpected disconnect, which
@@ -232,11 +356,15 @@ async def observe_isolated_executions(*, host: str, port: int, client_id: int, a
         def connection_closed():
             if collector is not None and not collector.future.done():
                 collector.future.set_exception(TradingConnectionError("Isolated broker connection closed"))
+            if completed_collector is not None and not completed_collector.future.done():
+                completed_collector.future.set_exception(TradingConnectionError("Isolated broker connection closed"))
             broker.wrapper.reset()
 
         def wire_violation():
             if collector is not None and not collector.future.done():
                 collector.future.set_exception(TradingConnectionError("Isolated broker message exceeds safe bounds"))
+            if completed_collector is not None and not completed_collector.future.done():
+                completed_collector.future.set_exception(TradingConnectionError("Isolated broker message exceeds safe bounds"))
 
         broker.wrapper.connectionClosed = connection_closed
         _install_wire_limit(broker.client, wire_violation)
@@ -253,16 +381,38 @@ async def observe_isolated_executions(*, host: str, port: int, client_id: int, a
         collector = BoundedExecutionCollector(request_id, requested_since=requested_since)
         broker.wrapper.execDetails = collector.on_execution
         broker.wrapper.execDetailsEnd = collector.on_end
+        validators = {11: collector.valid_execution_proto}
+        message_ids = [11]
+        if include_completed_orders:
+            completed_collector = BoundedCompletedOrderCollector()
+            broker.wrapper.completedOrder = completed_collector.on_completed
+            broker.wrapper.completedOrdersEnd = completed_collector.on_end
+            validators.update({
+                101: completed_collector.valid_completed_proto,
+                102: completed_collector.valid_completed_end_proto,
+            })
+            message_ids.extend((101, 102))
         decoder_guard = ProtobufDecoderGuard(
-            broker.client.decoder, (11,), validators={11: collector.valid_execution_proto},
-            max_payload_bytes={11: _MAX_WIRE_BUFFER - 4},
+            broker.client.decoder, tuple(message_ids), validators=validators,
+            max_payload_bytes={message_id: _MAX_WIRE_BUFFER - 4 for message_id in message_ids},
         )
         broker.errorEvent.connect(collector.on_error)
+        if completed_collector is not None:
+            broker.errorEvent.connect(completed_collector.on_error)
         broker.client.reqExecutions(
             request_id,
             ExecutionFilter(acctCode=account, time=requested_since.strftime("%Y%m%d-%H:%M:%S")),
         )
-        result = await asyncio.wait_for(collector.future, timeout=timeout)
+        if completed_collector is not None:
+            broker.client.reqCompletedOrders(True)
+            execution_result, completed_result = await asyncio.wait_for(
+                asyncio.gather(collector.future, completed_collector.future), timeout=timeout)
+            result = BoundedExecutions(execution_result.fills, execution_result.observed_at_least,
+                                       execution_result.truncated, execution_result.requested_since,
+                                       completed_result.orders, completed_result.observed_at_least,
+                                       completed_result.truncated)
+        else:
+            result = await asyncio.wait_for(collector.future, timeout=timeout)
         if decoder_guard.failed or not decoder_guard.intact():
             raise TradingConnectionError("Broker execution message could not be decoded")
         if (not broker.client.isReady() or tuple(broker.client.getAccounts()) != accounts
@@ -284,6 +434,10 @@ async def observe_isolated_executions(*, host: str, port: int, client_id: int, a
                 broker.errorEvent.disconnect(collector.on_error)
                 if not collector.future.done():
                     collector.future.cancel()
+            if completed_collector is not None:
+                broker.errorEvent.disconnect(completed_collector.on_error)
+                if not completed_collector.future.done():
+                    completed_collector.future.cancel()
         finally:
             if collector is not None and 'decoder_guard' in locals():
                 decoder_guard.restore()
