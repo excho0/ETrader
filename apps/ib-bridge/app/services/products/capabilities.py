@@ -35,6 +35,9 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         elif product_sec_type == 'IND':
             item.risk_preview = 'conditional'
             item.notes.append('Portfolio risk may include the uniquely matched broker-reported index position market value in gross notional, converted with a live account-bound Paper FX quote when needed. Index level is not treated as contract notional; freshness, index-specific derivatives risk, margin, and order authorization are not established.')
+        elif product_sec_type == 'CRYPTO':
+            item.risk_preview = 'conditional'
+            item.notes.append('Portfolio risk may include the uniquely matched broker-reported cryptocurrency position market value, converted with a live account-bound Paper FX quote when needed. IBKR contract IDs differ by listing exchange and account access varies by provider; this does not establish liquidity, custody, crypto-specific loss scenarios, freshness, margin, or order authorization.')
         elif product_sec_type == 'BOND':
             item.risk_preview = 'conditional'
             item.notes.append('Portfolio risk may include the matched broker-reported total market value in gross notional, converted with a live account-bound Paper FX quote when needed. It does not infer face value or bond-specific rate, credit, accrued-interest, or liquidity risk; freshness, margin, and order authorization are not established.')

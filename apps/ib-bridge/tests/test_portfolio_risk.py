@@ -268,7 +268,7 @@ async def test_portfolio_discrepancies_do_not_report_complete_valuation():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('security_type', ['OPT', 'FUT', 'FOP', 'CRYPTO', 'EVENT', 'BAG', 'CASH', 'FOREX', 'UNKNOWN'])
+@pytest.mark.parametrize('security_type', ['OPT', 'FUT', 'FOP', 'EVENT', 'BAG', 'CASH', 'FOREX', 'UNKNOWN'])
 async def test_risk_snapshot_represents_other_products_without_claiming_exposure(security_type):
     contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType=security_type, multiplier='100')
     position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=10)
@@ -297,11 +297,12 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('sec_type', 'symbol', 'quantity', 'mark', 'market_value'), [
     ('IND', 'DAX', 2, 20000, 40000),
+    ('CRYPTO', 'BTC', 0.25, 100000, 25000),
     ('FUND', 'VINIX', 12.5, 34, 425),
     ('BOND', '912828C57', 1000, 96.25, 962.5),
     ('CMDTY', 'XAUUSD', 2, 2000, 4000),
 ])
-async def test_index_fund_bond_and_spot_commodity_gross_notional_uses_matched_market_value_and_live_fx(
+async def test_broker_valued_products_use_matched_market_value_and_live_fx(
         monkeypatch, sec_type, symbol, quantity, mark, market_value):
     contract = SimpleNamespace(conId=314, symbol=symbol, currency='USD', secType=sec_type)
     position = SimpleNamespace(account='DU1', contract=contract, position=quantity, avgCost=30)
