@@ -2511,6 +2511,14 @@ class TradingService:
     def historical_total_timeout_seconds(self, requests: int) -> float:
         return self.historical_request_timeout_seconds * requests + 3.0
 
+    def combo_quote_total_timeout_seconds(self, legs: int) -> float:
+        # Resolve each explicit leg sequentially, then allow one live and one
+        # delayed quote request for the assembled BAG contract.
+        connect = max(0.0, self._settings.ib_connect_timeout_seconds)
+        request = max(0.0, self._settings.ib_request_timeout_seconds)
+        market_data = max(0.0, self._settings.ib_market_data_timeout_seconds)
+        return connect + legs * (connect + request) + 2 * market_data + 3.0
+
     async def _historical_session_generation(self) -> int:
         async with self._request_lock:
             await self._client.ensure_connected()
