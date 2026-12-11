@@ -14,24 +14,25 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-11
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:368b731e05549f157279d86f13fbf4118c5a6b0f43885ce3a890ff3312cd8caa`,
-built from source revision `cff5c1ba9d926dc173c5557e721abbb7f504116b`.
-Bridge CI [#48820604409](https://github.com/excho0/ETrader/actions/runs/48820604409)
-and CodeQL [#48820604078](https://github.com/excho0/ETrader/actions/runs/48820604078)
+`ghcr.io/excho0/etrader/ib-bridge@sha256:dd77e2506f07efcf0f966b9886d867fc0ecf6fb44c51797019cbd232d7c80774`,
+built from source revision `4a82f30332740bff1a8e7466f43d351c36922d68`.
+Bridge CI [#48824299889](https://github.com/excho0/ETrader/actions/runs/48824299889)
+and CodeQL [#48824299775](https://github.com/excho0/ETrader/actions/runs/48824299775)
 passed. CI passed tests, dependency audit, the configured High/Critical image
 scan, isolated non-root execution and container smoke checks. Provenance and
 SPDX 2.3 attestations were verified for this digest and the `bridge-ci.yml` dev
-workflow ([provenance](https://github.com/excho0/ETrader/attestations/79897938),
-[SBOM](https://github.com/excho0/ETrader/attestations/79898005)). PR #715 adds
-conditional gross marked-value estimates for uniquely matched `IND` index
-positions using broker-reported `updatePortfolio.marketValue`; the index level
-is never treated as contract notional. The candidate also includes advisory
-estimates for matched CFD, `FUND`, `BOND`, and spot `CMDTY` positions. Pull-by-
-digest inspection confirmed image ID
-`sha256:9e4b09df17f8b899c5cf4a8bbed192c6e3089ca9bb18b21fdfbe7c8ba30b2b15`,
+workflow ([provenance](https://github.com/excho0/ETrader/attestations/79907309),
+[SBOM](https://github.com/excho0/ETrader/attestations/79907403)). PR #717 adds
+conditional gross marked-value estimates for uniquely matched CRYPTO positions
+using only broker-reported `updatePortfolio.marketValue`; conId preserves listing
+exchange identity, and live account-bound Paper FX is required when needed. The
+candidate also includes matched CFD, `FUND`, `BOND`, spot `CMDTY`, and `IND`
+position estimates. Pull-by-digest inspection confirmed image ID
+`sha256:818974179b2316a121bb19411d175b2c9cd56a8ee8a7adedf363b11cd01840bc`,
 user `10001:10001`, and matching revision label. These values do not establish
-broker-value freshness, complete product risk, or order authorization. The
-candidate is not deployed and has not had a fresh host preflight.
+custody, liquidity, broker-value freshness, complete product risk, or order
+authorization. The candidate is not deployed and has not had a fresh host
+preflight.
 
 The last recorded host preflight is from 2026-12-10 and applies to an earlier
 candidate, not this digest. There is no protected off-host backup/restore target
