@@ -1068,6 +1068,7 @@ class SymbolConflictResponse(InstrumentTypeAwareModel):
 class PortfolioRiskItem(BaseModel):
     instrument_type: InstrumentType | None = None
     sec_type: str
+    underlying_sec_type: str | None = None
     con_id: int
     multiplier: str = ""
     symbol: str

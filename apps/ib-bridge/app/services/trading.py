@@ -2829,6 +2829,61 @@ class TradingService:
                 return None
             return result if math.isfinite(result) else None
 
+        # CFD cash flows depend on the underlying product. Ask IBKR for the
+        # exact CFD details before using a price mark in gross exposure. FX
+        # CFDs are intentionally excluded because their cash flow is in the
+        # pair's quote currency, not the contract currency.
+        cfd_underlying_types: dict[int, str | None] = {}
+        cfd_positions = [position for position in positions
+                         if position.account == account
+                         and str(getattr(position.contract, 'secType', '') or '').upper() == 'CFD'
+                         and risk_number(position.position) not in (None, 0)]
+        cfd_deadline = asyncio.get_running_loop().time() + self._settings.ib_request_timeout_seconds
+        for position in cfd_positions[:32]:
+            contract_id = getattr(position.contract, 'conId', None)
+            if type(contract_id) is not int or not 0 < contract_id < 2147483647:
+                continue
+            remaining = cfd_deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                warnings.append("CFD metadata observation timed out; some gross exposure is unavailable.")
+                break
+            try:
+                details = await asyncio.wait_for(
+                    self._client.contract_details(position.contract), timeout=remaining,
+                )
+                await self._verify_risk_session(
+                    generation, accounts, "Broker session changed during CFD metadata observation",
+                )
+                details_contract = getattr(details, 'contract', None)
+                underlying_type = str(getattr(details, 'underSecType', '') or '').upper()
+                if (details_contract is not None
+                        and getattr(details_contract, 'conId', None) == contract_id
+                        and str(getattr(details_contract, 'secType', '') or '').upper() == 'CFD'
+                        and getattr(details_contract, 'currency', None) == getattr(position.contract, 'currency', None)
+                        and underlying_type):
+                    cfd_underlying_types[contract_id] = underlying_type
+                else:
+                    cfd_underlying_types[contract_id] = None
+                    warnings.append("Broker did not return matching CFD underlying metadata.")
+            except TimeoutError:
+                cfd_underlying_types[contract_id] = None
+                warnings.append("CFD metadata observation timed out; some gross exposure is unavailable.")
+                break
+            except (TradingConnectionError, TradingValidationError):
+                await self._verify_risk_session(
+                    generation, accounts, "Broker session changed during CFD metadata observation",
+                )
+                cfd_underlying_types[contract_id] = None
+                warnings.append("Broker CFD underlying metadata is unavailable.")
+            except Exception:
+                await self._verify_risk_session(
+                    generation, accounts, "Broker session changed during CFD metadata observation",
+                )
+                cfd_underlying_types[contract_id] = None
+                warnings.append("Broker CFD underlying metadata is unavailable.")
+        if len(cfd_positions) > 32:
+            warnings.append("CFD metadata observation limit exceeded; some gross exposure is unavailable.")
+
         # Cached account-summary ExchangeRate rows do not prove source freshness.
         # Use one live, account-bound Paper observation per stock currency; a
         # missing quote leaves this advisory snapshot incomplete, with no cache
@@ -2836,7 +2891,13 @@ class TradingService:
         fx_observations: dict[str, FxQuoteObservation | None] = {}
         if account is not None and base_currency is not None:
             for position in positions:
-                if position.account != account or str(getattr(position.contract, 'secType', '') or '').upper() != 'STK':
+                position_sec_type = str(getattr(position.contract, 'secType', '') or '').upper()
+                position_contract_id = getattr(position.contract, 'conId', None)
+                cfd_underlying_type = (cfd_underlying_types.get(position_contract_id)
+                                       if position_sec_type == 'CFD' else None)
+                if (position.account != account
+                        or (position_sec_type != 'STK'
+                            and cfd_underlying_type not in {'STK', 'IND', 'FUT', 'CMDTY'})):
                     continue
                 if risk_number(position.position) in (None, 0):
                     continue
@@ -2860,7 +2921,7 @@ class TradingService:
                         generation, accounts, "Broker session changed during portfolio FX observation",
                     )
                     fx_observations[currency] = None
-                    warnings.append("A live account-bound Paper FX quote is unavailable for a stock position.")
+                    warnings.append("A live account-bound Paper FX quote is unavailable for a supported stock or non-FX CFD position.")
 
         # Neither broker collection alone proves that the other is complete.
         # Detect unmatched and ambiguous rows before reporting an aggregate.
@@ -2903,6 +2964,7 @@ class TradingService:
             if type(contract_id) is not int or not 0 < contract_id < 2147483647:
                 contract_id = 0
             sec_type = str(getattr(position.contract, 'secType', '') or '').upper()
+            underlying_sec_type = cfd_underlying_types.get(contract_id) if sec_type == 'CFD' else None
             matches = [item for item in portfolio if item.account == account
                        and type(getattr(item.contract, 'conId', None)) is int
                        and 0 < item.contract.conId < 2147483647 and item.contract.conId == contract_id
@@ -2973,10 +3035,22 @@ class TradingService:
                     warnings.append(f"CFD price sensitivity exceeds the supported numeric range for {position.contract.symbol}.")
             # Broker market value is not a product-independent gross exposure:
             # e.g. option premium and futures market value do not bound risk.
-            basic_type = sec_type == 'STK'
-            estimated_notional = abs(market_value) if basic_type and market_value is not None and market_value != 0 else None
+            cfd_gross_supported = sec_type == 'CFD' and underlying_sec_type in {'STK', 'IND', 'FUT', 'CMDTY'}
+            basic_type = sec_type == 'STK' or cfd_gross_supported
+            if sec_type == 'STK':
+                estimated_notional = abs(market_value) if market_value is not None and market_value != 0 else None
+            elif cfd_gross_supported and estimated_mark_price is not None and estimated_mark_price != 0:
+                # IBKR documents a 1x CFD point value. For broker-confirmed
+                # non-FX underlyings, quantity times price is the marked
+                # contract unit in the contract currency.
+                estimated_notional = abs(quantity * estimated_mark_price)
+            else:
+                estimated_notional = None
             if not basic_type:
-                warnings.append(f"Gross exposure for broker security type {sec_type or '<missing>'} is not established.")
+                if sec_type == 'CFD' and underlying_sec_type == 'CASH':
+                    warnings.append("Gross exposure for FX CFD positions is not established because their cash-flow currency is not the contract currency.")
+                else:
+                    warnings.append(f"Gross exposure for broker security type {sec_type or '<missing>'} is not established.")
             currency = position.contract.currency
             fx_observation = fx_observations.get(currency) if isinstance(currency, str) else None
             rate = (1.0 if currency == base_currency else
@@ -3005,6 +3079,7 @@ class TradingService:
                     instrument_type=(InstrumentType.STOCK if sec_type == 'STK' else
                                      InstrumentType.FOREX if sec_type in {'CASH', 'FOREX'} else None),
                     sec_type=sec_type,
+                    underlying_sec_type=underlying_sec_type,
                     con_id=contract_id,
                     multiplier=str(getattr(position.contract, 'multiplier', '') or ''),
                     symbol=position.contract.symbol,
