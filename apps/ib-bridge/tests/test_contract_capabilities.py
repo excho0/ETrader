@@ -23,6 +23,8 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['FUT'].risk_preview == rows['FOP'].risk_preview == 'conditional'
     assert rows['WAR'].risk_preview == 'conditional'
     assert rows['CFD'].risk_preview == 'conditional'
+    assert rows['FUND'].risk_preview == 'conditional'
+    assert any('broker-reported position market value' in note for note in rows['FUND'].notes)
     assert rows['IOPT'].risk_preview == 'unsupported'
     assert rows['NEWS'].discovery == 'conditional'
     assert rows['NEWS'].generic_quote == rows['NEWS'].generic_history == 'unsupported'

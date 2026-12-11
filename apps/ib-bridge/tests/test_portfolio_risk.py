@@ -295,6 +295,44 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
 
 
 @pytest.mark.asyncio
+async def test_mutual_fund_gross_notional_uses_matched_broker_market_value_and_live_fx(monkeypatch):
+    contract = SimpleNamespace(conId=314, symbol='VINIX', currency='USD', secType='FUND')
+    position = SimpleNamespace(account='DU1', contract=contract, position=12.5, avgCost=30)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=12.5,
+                                marketPrice=34, marketValue=425)
+    summary = [value('NetLiquidation', 20000, 'ILS')]
+    async def fx_quote(client, *, account, from_currency, to_currency):
+        assert (account, from_currency, to_currency) == ('DU1', 'USD', 'ILS')
+        now = datetime.now(UTC)
+        return SimpleNamespace(session_generation=1, estimated_conversion_rate=3.5, con_id=84001,
+                               bid_received_at=now, ask_received_at=now, inverse=False)
+    monkeypatch.setattr('app.services.trading.observe_fx_quote', fx_quote)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def observe_account_summary(self, *, account):
+            assert account == 'DU1'
+            return summary, datetime.now(UTC)
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.sec_type == 'FUND'
+    assert item.estimated_mark_price == 34
+    assert item.broker_market_value == 425
+    assert item.estimated_notional == 425
+    assert item.notional_base_currency == pytest.approx(1487.5)
+    assert item.fx_conversion_source == 'live_paper_quote'
+    assert result.total_gross_notional == pytest.approx(1487.5)
+    assert result.valuation_complete
+    assert not result.broker_value_freshness_verified
+    assert not result.broker_snapshot_verified
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(('sec_type', 'quantity', 'right', 'strike', 'mark', 'scenario', 'estimate'), [
     ('OPT', 2, 'C', 50, 2.5, 'current_long_option_mark_value', 500),
     ('OPT', -3, 'P', 50, 2.5, 'short_put_strike_notional', 15000),
@@ -502,10 +540,11 @@ async def test_cfd_gross_notional_fails_closed_when_contract_details_do_not_matc
 
 
 @pytest.mark.asyncio
-async def test_risk_snapshot_ignores_conflicting_cached_fx_but_rejects_wrong_currency_and_missing_equity(monkeypatch):
-    contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+@pytest.mark.parametrize('sec_type', ['STK', 'FUND'])
+async def test_risk_snapshot_ignores_conflicting_cached_fx_but_rejects_wrong_currency_and_missing_equity(monkeypatch, sec_type):
+    contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType=sec_type)
     position = SimpleNamespace(account='DU1', contract=contract, position=4, avgCost=10)
-    broker_contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType='STK')
+    broker_contract = SimpleNamespace(conId=42, symbol='ABC', currency='USD', secType=sec_type)
     item = SimpleNamespace(account='DU1', contract=broker_contract, position=4, marketPrice=11, marketValue=44)
     summary = [value('NetLiquidation', 1000, 'ILS'), value('ExchangeRate', 3, 'USD', 'All'),
                value('ExchangeRate', 4, 'USD', 'All')]

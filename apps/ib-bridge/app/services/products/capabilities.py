@@ -29,6 +29,9 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.guarded_paper_execution = 'blocked'
             item.notes.append('Stock and FX Paper order adapters exist, but submission is currently hard-blocked until account values and account-wide FX exposure are independently verified; this build has no runtime override.')
             item.notes.append('Risk preview is incomplete and is not execution approval.')
+        elif product_sec_type == 'FUND':
+            item.risk_preview = 'conditional'
+            item.notes.append('Portfolio risk may include the matched broker-reported position market value in gross notional, converted with a live account-bound Paper FX quote when needed. This is advisory valuation only; freshness, fund-specific loss scenarios, margin, and order authorization are not established.')
         elif product_sec_type == 'OPT':
             item.risk_preview = 'conditional'
             item.notes.append('Portfolio risk may report a per-position long-mark value, short-put strike notional, or unbounded short-call scenario when broker rows and contract metadata match. These scenarios are not total portfolio risk, margin, freshness verification, or order authorization.')

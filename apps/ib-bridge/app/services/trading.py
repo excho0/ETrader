@@ -2885,7 +2885,7 @@ class TradingService:
             warnings.append("CFD metadata observation limit exceeded; some gross exposure is unavailable.")
 
         # Cached account-summary ExchangeRate rows do not prove source freshness.
-        # Use one live, account-bound Paper observation per stock currency; a
+        # Use one live, account-bound Paper observation per supported asset currency; a
         # missing quote leaves this advisory snapshot incomplete, with no cache
         # or delayed-data fallback.
         fx_observations: dict[str, FxQuoteObservation | None] = {}
@@ -2896,7 +2896,7 @@ class TradingService:
                 cfd_underlying_type = (cfd_underlying_types.get(position_contract_id)
                                        if position_sec_type == 'CFD' else None)
                 if (position.account != account
-                        or (position_sec_type != 'STK'
+                        or (position_sec_type not in {'STK', 'FUND'}
                             and cfd_underlying_type not in {'STK', 'IND', 'FUT', 'CMDTY'})):
                     continue
                 if risk_number(position.position) in (None, 0):
@@ -2921,7 +2921,7 @@ class TradingService:
                         generation, accounts, "Broker session changed during portfolio FX observation",
                     )
                     fx_observations[currency] = None
-                    warnings.append("A live account-bound Paper FX quote is unavailable for a supported stock or non-FX CFD position.")
+                    warnings.append("A live account-bound Paper FX quote is unavailable for a supported stock, mutual fund, or non-FX CFD position.")
 
         # Neither broker collection alone proves that the other is complete.
         # Detect unmatched and ambiguous rows before reporting an aggregate.
@@ -3036,8 +3036,12 @@ class TradingService:
             # Broker market value is not a product-independent gross exposure:
             # e.g. option premium and futures market value do not bound risk.
             cfd_gross_supported = sec_type == 'CFD' and underlying_sec_type in {'STK', 'IND', 'FUT', 'CMDTY'}
-            basic_type = sec_type == 'STK' or cfd_gross_supported
-            if sec_type == 'STK':
+            basic_type = sec_type in {'STK', 'FUND'} or cfd_gross_supported
+            if sec_type in {'STK', 'FUND'}:
+                # IBKR's updatePortfolio marketValue is the total value of the
+                # uniquely matched position. FUND contracts expose their base
+                # currency; convert only with the live account-bound Paper FX
+                # observation used for stocks.
                 estimated_notional = abs(market_value) if market_value is not None and market_value != 0 else None
             elif cfd_gross_supported and estimated_mark_price is not None and estimated_mark_price != 0:
                 # IBKR documents a 1x CFD point value. For broker-confirmed
