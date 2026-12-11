@@ -115,12 +115,13 @@ async def test_error_correlation_and_cancel_ignore_late_callbacks():
 class FakeBroker:
     def __init__(self, mode='success'):
         self.mode = mode
-        self.wrapper = SimpleNamespace(reset=lambda: None)
+        self.library = IB()
+        self.wrapper = self.library.wrapper
+        self.decoder = self.library.client.decoder
         self.errorEvent = Event()
         self.client = self
         self.conn = SimpleNamespace(hasData=Event())
         self.conn.hasData.connect(self._onSocketHasData)
-        self.decoder = SimpleNamespace(handlers={11: lambda fields: None})
         self._data = b''
         self.disconnected = False
         self.request = None
@@ -151,15 +152,31 @@ class FakeBroker:
         elif self.mode == 'error':
             self.errorEvent.emit(request_id, 200, 'private detail', None)
         elif self.mode in ('decoder', 'malformed'):
-            fields = ['11', str(request_id), '10', '123', 'ABC', 'STK', '', '0', '',
-                '', 'SMART', 'USD', 'ABC', 'NMS', 'synthetic.01', '20261208 12:00:00 UTC',
-                'DU1', 'NYSE', 'BOT', '2', '10.5', '100', '1', '0', '2', '10.5', 'reference',
-                '', '0', '', '1', '0']
-            self.decoder.interpret(fields)
-            if self.mode == 'malformed':
-                fields[19] = 'invalid-sensitive-quantity'
-                self.decoder.interpret(fields)
-            self.decoder.handlers[55](['55', '1', str(request_id)])
+            frame = self.decoder._protoDispatch[11].protoClass(reqId=request_id)
+            frame.contract.conId = 123
+            frame.contract.symbol = 'ABC'
+            frame.contract.secType = 'STK'
+            frame.contract.exchange = 'SMART'
+            frame.contract.currency = 'USD'
+            frame.contract.localSymbol = 'ABC'
+            frame.contract.tradingClass = 'NMS'
+            frame.execution.orderId = 10
+            frame.execution.execId = 'synthetic.01'
+            frame.execution.time = '20261208 12:00:00 UTC'
+            frame.execution.acctNumber = 'DU1'
+            frame.execution.exchange = 'NYSE'
+            frame.execution.side = 'BOT'
+            frame.execution.shares = 'invalid-sensitive-quantity' if self.mode == 'malformed' else '2'
+            frame.execution.price = 10.5
+            frame.execution.permId = 100
+            frame.execution.clientId = 1
+            frame.execution.cumQty = '2'
+            frame.execution.avgPrice = 10.5
+            frame.execution.orderRef = 'reference'
+            frame.execution.lastLiquidity = 1
+            self.decoder.processProtoBuf(11, frame.SerializeToString())
+            end_frame = self.decoder._protoDispatch[55].protoClass(reqId=request_id)
+            self.decoder.processProtoBuf(55, end_frame.SerializeToString())
 
     def disconnect(self):
         self.disconnected = True

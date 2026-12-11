@@ -5,18 +5,14 @@ import math
 from ib_async.util import parseIBDatetime
 
 from app.core.errors import TradingConnectionError, TradingValidationError
+from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
 
 
 class RiskMarketDataDecoderGuard:
-    """Invalidate quote observations if ib_async drops a malformed tick row.
+    """Validate decoded protobuf observations before they reach shared caches."""
 
-    The decoder catches callback parsing failures and logs the raw frame. A
-    malformed tick can therefore disappear while a market-data request still
-    has enough other fields to look complete. Quote consumers must reconnect
-    before trusting another observation after such a failure.
-    """
-
-    _MESSAGE_IDS = (1, 2, 17, 21, 86, 87, 99)  # includes historicalNews and its end marker
+    _MESSAGE_IDS = (1, 2, 17, 21, 86, 87, 99)
+    _QUOTE_MESSAGE_IDS = (1, 2, 21, 99)
     _MAX_HISTORICAL_BARS_PER_FRAME = 5_000
     _MAX_HISTORICAL_FRAME_CHARS = 4_194_304
     _MAX_HISTORICAL_NEWS_FRAME_CHARS = 1_048_576
@@ -27,44 +23,181 @@ class RiskMarketDataDecoderGuard:
         self.broker = broker
         self.generation = generation
         self.decoder = broker.client.decoder
-        self.handlers = self.decoder.handlers
-        self.originals = {message_id: self.handlers.get(message_id) for message_id in self._MESSAGE_IDS}
-        if any(not callable(handler) for handler in self.originals.values()):
-            raise TradingConnectionError("Broker market-data decoder is unavailable")
+        self.wrapper = broker.wrapper
         self.failed = False
         self.historical_failed = False
         self.news_failed = False
         self.news_requests = {}
-        self.guards = {}
-        for message_id, original in self.originals.items():
-            def guarded(fields, _original=original, _message_id=message_id):
-                if _message_id == 2:
-                    return self._tick_size(fields)
-                if _message_id == 1:
-                    return self._price_size_tick(fields, _original)
-                if _message_id == 17 and not self._historical_frame_is_bounded(fields):
-                    self.historical_failed = True
-                    return None
-                if _message_id in (86, 87):
-                    return self._historical_news(fields, _message_id)
-                try:
-                    return _original(fields)
-                except Exception:
-                    # Decoder.interpret otherwise logs raw quote fields and
-                    # suppresses the exception, which can leave a partial tick.
-                    if _message_id == 17:
-                        self.historical_failed = True
-                    else:
-                        self.failed = True
-                    return None
+        self.original_news = self.wrapper.historicalNews
+        self.original_news_end = self.wrapper.historicalNewsEnd
+        self.wrapper.historicalNews = self._on_historical_news
+        self.wrapper.historicalNewsEnd = self._on_historical_news_end
+        validators = {
+            1: self._valid_price_tick,
+            2: self._valid_size_tick,
+            17: self._valid_historical_data,
+            21: self._valid_option_tick,
+            86: self._valid_historical_news,
+            87: self._valid_historical_news_end,
+            99: self._valid_tick_by_tick,
+        }
+        limits = {
+            17: self._MAX_HISTORICAL_FRAME_CHARS,
+            86: self._MAX_HISTORICAL_NEWS_FRAME_CHARS,
+            87: 1024,
+        }
+        self.proto_guard = ProtobufDecoderGuard(
+            self.decoder, self._MESSAGE_IDS, validators=validators,
+            max_payload_bytes=limits, on_failure=self._on_decode_failure,
+        )
 
-            self.guards[message_id] = guarded
-        for message_id, guarded in self.guards.items():
-            self.handlers[message_id] = guarded
+    @staticmethod
+    def _valid_req_id(proto) -> bool:
+        return proto.HasField("reqId") and 0 < proto.reqId < 2_147_483_647
+
+    @staticmethod
+    def _finite_text(value: str, *, maximum: int = 512, allow_empty: bool = True) -> bool:
+        if not isinstance(value, str) or len(value) > maximum or (not allow_empty and not value):
+            return False
+        if value == "":
+            return allow_empty
+        try:
+            return math.isfinite(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+    def _valid_price_tick(self, proto) -> bool:
+        return (self._valid_req_id(proto) and proto.HasField("tickType") and proto.HasField("price")
+                and math.isfinite(proto.price) and self._finite_text(proto.size))
+
+    def _valid_size_tick(self, proto) -> bool:
+        return (self._valid_req_id(proto) and proto.HasField("tickType") and proto.HasField("size")
+                and self._finite_text(proto.size))
+
+    def _valid_option_tick(self, proto) -> bool:
+        if not self._valid_req_id(proto) or not proto.HasField("tickType"):
+            return False
+        for descriptor, value in proto.ListFields():
+            if descriptor.type in (descriptor.TYPE_DOUBLE, descriptor.TYPE_FLOAT) and not math.isfinite(value):
+                return False
+        return True
+
+    def _valid_historical_data(self, proto) -> bool:
+        if (not self._valid_req_id(proto)
+                or len(proto.historicalDataBars) > self._MAX_HISTORICAL_BARS_PER_FRAME):
+            return False
+        chars = 0
+        for bar in proto.historicalDataBars:
+            if not bar.HasField("date") or len(bar.date) > 128:
+                return False
+            chars += len(bar.date)
+            if any(not math.isfinite(getattr(bar, name)) for name in ("open", "high", "low", "close")):
+                return False
+            if (not self._finite_text(bar.volume) or not self._finite_text(bar.WAP)
+                    or not bar.HasField("barCount") or bar.barCount < 0):
+                return False
+            chars += len(bar.volume) + len(bar.WAP)
+            if chars > self._MAX_HISTORICAL_FRAME_CHARS:
+                return False
+        return True
+
+    def _valid_historical_news(self, proto) -> bool:
+        valid = (self._valid_req_id(proto)
+                 and all(proto.HasField(name) for name in ("time", "providerCode", "articleId", "headline"))
+                 and all(isinstance(value, str) for value in
+                         (proto.time, proto.providerCode, proto.articleId, proto.headline))
+                 and bool(proto.providerCode) and len(proto.time) <= 128
+                 and len(proto.providerCode) <= 128 and len(proto.articleId) <= 256
+                 and len(proto.headline) <= self._MAX_HISTORICAL_NEWS_FRAME_CHARS
+                 and sum(map(len, (proto.time, proto.providerCode, proto.articleId, proto.headline)))
+                 <= self._MAX_HISTORICAL_NEWS_FRAME_CHARS)
+        if valid:
+            try:
+                parseIBDatetime(proto.time)
+            except Exception:
+                valid = False
+        if not valid:
+            return False
+        state = self.news_requests.get(proto.reqId)
+        if state is not None:
+            if state["failed"] or state["drained"]:
+                return False
+            if state["rows"] >= state["max_rows"]:
+                state["failed"] = True
+                return False
+            state["rows"] += 1
+        return True
+
+    def _valid_historical_news_end(self, proto) -> bool:
+        return self._valid_req_id(proto) and proto.HasField("hasMore")
+
+    def _valid_tick_by_tick(self, proto) -> bool:
+        if not self._valid_req_id(proto) or not proto.HasField("tickType"):
+            return False
+        variants = ("historicalTickLast", "historicalTickBidAsk", "historicalTickMidPoint")
+        present = [name for name in variants if proto.HasField(name)]
+        if len(present) != 1:
+            return False
+        event = getattr(proto, present[0])
+        chars = 0
+        for descriptor, value in event.ListFields():
+            if descriptor.type in (descriptor.TYPE_DOUBLE, descriptor.TYPE_FLOAT):
+                if not math.isfinite(value):
+                    return False
+            elif descriptor.type == descriptor.TYPE_STRING:
+                if not isinstance(value, str) or len(value) > 512:
+                    return False
+                if descriptor.name in ("size", "sizeBid", "sizeAsk") and not self._finite_text(value):
+                    return False
+                chars += len(value)
+            elif descriptor.type in (descriptor.TYPE_INT32, descriptor.TYPE_INT64,
+                                     descriptor.TYPE_UINT32, descriptor.TYPE_UINT64):
+                if value < 0:
+                    return False
+            elif descriptor.message_type is not None:
+                for nested_descriptor, nested_value in value.ListFields():
+                    if nested_descriptor.type == nested_descriptor.TYPE_STRING:
+                        if len(nested_value) > 512:
+                            return False
+                        if (nested_descriptor.name in ("size", "sizeBid", "sizeAsk")
+                                and not self._finite_text(nested_value)):
+                            return False
+                        chars += len(nested_value)
+                    elif nested_descriptor.type in (nested_descriptor.TYPE_DOUBLE, nested_descriptor.TYPE_FLOAT):
+                        if not math.isfinite(nested_value):
+                            return False
+            if chars > 2048:
+                return False
+        return True
+
+    def _on_decode_failure(self, message_id: int) -> None:
+        if message_id == 17:
+            self.historical_failed = True
+        elif message_id in (86, 87):
+            if self.news_requests:
+                next(iter(self.news_requests.values()))["failed"] = True
+            else:
+                self.news_failed = True
+        elif message_id in self._QUOTE_MESSAGE_IDS:
+            self.failed = True
+
+    def _on_historical_news(self, req_id, timestamp, provider_code, article_id, headline):
+        state = self.news_requests.get(req_id)
+        if state is None or not state["failed"]:
+            return self.original_news(req_id, timestamp, provider_code, article_id, headline)
+
+    def _on_historical_news_end(self, req_id, has_more):
+        result = self.original_news_end(req_id, has_more)
+        state = self.news_requests.get(req_id)
+        if state is not None:
+            state["drained"] = True
+            if state["abandoned"]:
+                self.news_requests.pop(req_id, None)
+        return result
 
     def begin_news_request(self, req_id: int, max_rows: int) -> None:
-        if (self.news_failed or req_id <= 0 or max_rows < 1
-                or max_rows > self._MAX_HISTORICAL_NEWS_ROWS or self.news_requests):
+        if (self.news_failed or type(req_id) is not int or req_id <= 0 or type(max_rows) is not int
+                or max_rows < 1 or max_rows > self._MAX_HISTORICAL_NEWS_ROWS or self.news_requests):
             raise TradingConnectionError("Broker historical-news observation is unavailable")
         self.news_requests[req_id] = {"max_rows": max_rows, "rows": 0, "failed": False, "drained": False,
                                       "abandoned": False}
@@ -77,53 +210,6 @@ class RiskMarketDataDecoderGuard:
         if not abandoned or state["drained"]:
             self.news_requests.pop(req_id, None)
 
-    def _historical_news(self, fields, message_id: int):
-        """Decode messages 86/87 without letting ib_async log malformed frames."""
-        request_id = None
-        try:
-            expected_fields = 6 if message_id == 86 else 3
-            if (not isinstance(fields, (list, tuple)) or len(fields) != expected_fields
-                    or any(type(value) is not str for value in fields)
-                    or sum(map(len, fields)) > self._MAX_HISTORICAL_NEWS_FRAME_CHARS
-                    or int(fields[0]) != message_id):
-                raise ValueError
-            request_id = int(fields[1])
-            if not 0 < request_id < 2_147_483_647:
-                raise ValueError
-            wrapper = self.decoder.wrapper
-            if message_id == 86:
-                parseIBDatetime(fields[2])
-                state = self.news_requests.get(request_id)
-                if state is not None:
-                    if state["failed"]:
-                        return None
-                    state["rows"] += 1
-                    if state["rows"] > state["max_rows"]:
-                        state["failed"] = True
-                        return None
-                wrapper.historicalNews(request_id, fields[2], fields[3], fields[4], fields[5])
-            else:
-                has_more = int(fields[2])
-                if has_more not in (0, 1):
-                    raise ValueError
-                wrapper.historicalNewsEnd(request_id, bool(has_more))
-                state = self.news_requests.get(request_id)
-                if state is not None:
-                    state["drained"] = True
-                    if state["abandoned"]:
-                        self.news_requests.pop(request_id, None)
-        except Exception:
-            state = self.news_requests.get(request_id)
-            if state is not None:
-                state["failed"] = True
-            elif self.news_requests:
-                # An unidentifiable malformed frame may belong to the one
-                # active request; fail that observation closed.
-                next(iter(self.news_requests.values()))["failed"] = True
-            else:
-                self.news_failed = True
-            return None
-
     def require_news_healthy(self, generation: int, req_id: int) -> None:
         if not self.intact():
             self.news_failed = True
@@ -133,70 +219,11 @@ class RiskMarketDataDecoderGuard:
                 "Broker historical-news observation is invalid after a callback or session change; reconnect required"
             )
 
-    @classmethod
-    def _historical_frame_is_bounded(cls, fields) -> bool:
-        """Bound historical bars before ib_async appends them to its result list."""
-        try:
-            if not isinstance(fields, (list, tuple)) or len(fields) < 5:
-                return False
-            if any(not isinstance(value, str) for value in fields):
-                return False
-            req_id = int(fields[1])
-            count = int(fields[4])
-            if req_id <= 0 or count < 0 or count > cls._MAX_HISTORICAL_BARS_PER_FRAME:
-                return False
-            expected_fields = 5 + count * 8
-            if len(fields) != expected_fields or sum(map(len, fields)) > cls._MAX_HISTORICAL_FRAME_CHARS:
-                return False
-            for index in range(5, expected_fields, 8):
-                for value in fields[index + 1:index + 7]:
-                    if not math.isfinite(float(value)):
-                        return False
-                int(fields[index + 7])
-            return True
-        except (TypeError, ValueError, OverflowError):
-            return False
-
-    def _price_size_tick(self, fields, original):
-        """Reject non-finite ticks before they can poison the shared Ticker cache."""
-        try:
-            if not isinstance(fields, (list, tuple)) or len(fields) != 7:
-                raise ValueError
-            price = float(fields[4])
-            size = float(fields[5] or 0)
-            if not math.isfinite(price) or not math.isfinite(size):
-                raise ValueError
-            return original(fields)
-        except Exception:
-            # Decoder.interpret normally logs the complete raw frame. Keep only
-            # the invalidation bit so malformed quote data never enters logs.
-            self.failed = True
-            return None
-
-    def _tick_size(self, fields):
-        """Decode tickSize explicitly because ib_async.wrap swallows parse errors."""
-        try:
-            if not isinstance(fields, (list, tuple)) or len(fields) < 5:
-                raise ValueError
-            req_id = int(fields[2] or 0)
-            tick_type = int(fields[3] or 0)
-            size = float(fields[4] or 0)
-            if not math.isfinite(size):
-                raise ValueError
-            method = getattr(self.decoder.wrapper, "tickSize", None)
-            if method is not None:
-                return method(req_id, tick_type, size)
-        except Exception:
-            # Decoder.wrap catches parse/callback errors and logs the raw frame.
-            # Reject this market-data session without retaining or logging it.
-            self.failed = True
-            return None
-
     def intact(self) -> bool:
-        return (self.client.ib is self.broker
-                and self.broker.client.decoder is self.decoder
-                and all(self.handlers.get(message_id) is guard
-                        for message_id, guard in self.guards.items()))
+        return (self.client.ib is self.broker and self.broker.client.decoder is self.decoder
+                and self.proto_guard.intact()
+                and self.wrapper.historicalNews == self._on_historical_news
+                and self.wrapper.historicalNewsEnd == self._on_historical_news_end)
 
     def require_healthy(self, generation: int) -> None:
         if not self.intact():
@@ -207,7 +234,6 @@ class RiskMarketDataDecoderGuard:
             )
 
     def require_historical_healthy(self, generation: int) -> None:
-        """Reject partial historical responses after a decoder failure."""
         if not self.intact():
             self.historical_failed = True
         if generation != self.generation or self.historical_failed:
@@ -216,7 +242,8 @@ class RiskMarketDataDecoderGuard:
             )
 
     def restore(self) -> None:
-        """Restore only callbacks still owned by this guard."""
-        for message_id, guard in self.guards.items():
-            if self.handlers.get(message_id) is guard:
-                self.handlers[message_id] = self.originals[message_id]
+        if self.wrapper.historicalNews == self._on_historical_news:
+            self.wrapper.historicalNews = self.original_news
+        if self.wrapper.historicalNewsEnd == self._on_historical_news_end:
+            self.wrapper.historicalNewsEnd = self.original_news_end
+        self.proto_guard.restore()

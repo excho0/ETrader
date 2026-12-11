@@ -96,6 +96,7 @@ class ContractDiscoveryRequest(BaseModel):
     local_symbol: str = Field(default="", max_length=128)
     trading_class: str = Field(default="", max_length=64)
     expiry: str = Field(default="", max_length=8, pattern=r"^([0-9]{6}|[0-9]{8})?$")
+    last_trade_date: str = Field(default="", max_length=8, pattern=r"^([0-9]{8})?$")
     strike: float = Field(default=0, allow_inf_nan=False)
     right: str = Field(default="", max_length=4)
     multiplier: str = Field(default="", max_length=24)
@@ -147,6 +148,7 @@ class DiscoveredContract(BaseModel):
     local_symbol: str
     trading_class: str
     expiry: str
+    last_trade_date: str = ""
     strike: float
     right: str
     multiplier: str
@@ -188,6 +190,31 @@ class DiscoveredContract(BaseModel):
     economic_value_multiplier: float | None = None
     security_identifiers: list[SecurityIdentifier] = Field(default_factory=list)
     bond: BondContractDetails | None = None
+    min_algo_size: float | None = None
+    last_price_precision: int | None = None
+    last_size_precision: int | None = None
+    fund_name: str = ""
+    fund_family: str = ""
+    fund_type: str = ""
+    fund_front_load: str = ""
+    fund_back_load: str = ""
+    fund_back_load_time_interval: str = ""
+    fund_management_fee: str = ""
+    fund_closed: bool = False
+    fund_closed_for_new_investors: bool = False
+    fund_closed_for_new_money: bool = False
+    fund_notify_amount: str = ""
+    fund_minimum_initial_purchase: str = ""
+    fund_subsequent_minimum_purchase: str = ""
+    fund_blue_sky_states: str = ""
+    fund_blue_sky_territories: str = ""
+    fund_distribution_policy_indicator: str = ""
+    fund_asset_type: str = ""
+    ineligibility_reasons: list[str] = Field(default_factory=list)
+    event_contract_id: str = ""
+    event_contract_description: str = ""
+    event_contract_description_secondary: str = ""
+    settlement_method: str = ""
     metadata_warnings: list[str] = Field(default_factory=list)
     include_expired: bool = False
 

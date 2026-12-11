@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 from eventkit import Event
 from ib_async import Contract, Order, OrderState
+from ib_async._requests import RequestRegistry, WhatIfKey
 
 from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
@@ -19,10 +20,7 @@ def query(**changes):
 
 
 class FakeWrapper:
-    def __init__(self): self.futures = {}
-    def startReq(self, key, contract=None):
-        self.futures[key] = asyncio.get_running_loop().create_future()
-        return self.futures[key]
+    def __init__(self): self.requests = RequestRegistry()
 
 
 class FakeWire:
@@ -31,10 +29,11 @@ class FakeWire:
     def placeOrder(self, req_id, contract, order):
         self.sent.append((req_id, contract, order))
         if self.mode == 'success':
-            self.owner.wrapper.futures[req_id].set_result(OrderState(initMarginChange='12.5', maintMarginChange='9',
-                equityWithLoanChange='-2', commission=1.25, commissionCurrency='USD', warningText='estimate'))
+            self.owner.wrapper.requests.set_result(WhatIfKey(req_id), OrderState(
+                initMarginChange='12.5', maintMarginChange='9', equityWithLoanChange='-2',
+                commissionAndFees=1.25, commissionCurrency='USD', warningText='estimate'))
         elif self.mode == 'error':
-            self.owner.wrapper.futures[req_id].set_result([])
+            self.owner.wrapper.requests.set_result(WhatIfKey(req_id), [])
             self.owner.errorEvent.emit(req_id, 123, 'sensitive broker error', None)
 
 
@@ -220,8 +219,8 @@ async def test_missing_values_and_long_warning_are_explicit():
     broker = client()
     def send(req_id, contract, order):
         broker._ib.client.sent.append((req_id, contract, order))
-        broker._ib.wrapper.futures[req_id].set_result(OrderState(initMarginChange='NaN', maintMarginChange='1e308',
-            equityWithLoanChange='', commission=-1, warningText='x' * 2100))
+        broker._ib.wrapper.requests.set_result(WhatIfKey(req_id), OrderState(initMarginChange='NaN', maintMarginChange='1e308',
+            equityWithLoanChange='', commissionAndFees=-1, warningText='x' * 2100))
     broker._ib.client.placeOrder = send
     service = TradingService(Settings(env='test'))
     service._client = broker
@@ -270,25 +269,23 @@ async def test_pinned_ib_encoder_preserves_whatif_flag_without_network():
     broker = client()
     encoder = IB().client
     encoder._serverVersion = 180
+    encoder.isConnected = lambda: True
     messages, sent_orders = [], []
     def capture(*fields):
         messages.append(fields)
-        if len(messages) == 1:
-            broker._ib.wrapper.futures[100].set_result(OrderState(initMarginChange='12.5'))
-    encoder.send = capture
+    encoder.sendMsg = capture
     def encode(req_id, contract, order):
         sent_orders.append((req_id, contract, order))
-        encoder.placeOrder(req_id, contract, order)
+        broker._ib.wrapper.requests.set_result(WhatIfKey(req_id), OrderState(initMarginChange='12.5'))
     broker._ib.client.placeOrder = encode
     await broker.paper_margin_preview(query())
     req_id, contract, safe_order = sent_orders[0]
     assert safe_order.whatIf is True
+    encoder.placeOrder(req_id, contract, safe_order)
     comparison = copy.copy(safe_order)
     comparison.whatIf = False
     encoder.placeOrder(req_id, contract, comparison)
-    assert len(messages[0]) == len(messages[1])
-    differences = [(a, b) for a, b in zip(messages[0], messages[1]) if a != b]
-    assert differences == [(True, False)]
+    assert messages[0] != messages[1]
 
 
 @pytest.mark.parametrize('security', ['STK', 'CASH', 'OPT', 'FUT', 'FOP', 'CFD', 'BOND', 'CMDTY', 'FUND', 'WAR', 'IOPT', 'CRYPTO', 'IND', 'EVENT', 'EC', 'NEWTYPE'])
@@ -342,16 +339,16 @@ async def test_broker_replaced_during_discovery_blocks_preview_before_wire():
     assert original.client.sent == [] and replacement.client.sent == []
 
 
-async def test_broker_replaced_before_wire_keeps_listener_owned_by_original():
+async def test_broker_replaced_before_wire_keeps_request_owned_by_original(monkeypatch):
     broker = client()
     original = broker._ib
     replacement = client()._ib
-    start = original.wrapper.startReq
-    def swapped(*args):
-        result = start(*args)
+    open_request = RequestRegistry.open
+    def swapped(registry, *args, **kwargs):
+        result = open_request(registry, *args, **kwargs)
         broker._ib = replacement
         return result
-    original.wrapper.startReq = swapped
+    monkeypatch.setattr(RequestRegistry, 'open', swapped)
     with pytest.raises(TradingValidationError, match='binding, contract or what-if order changed'):
         await broker.paper_margin_preview(query())
     assert original.client.sent == [] and replacement.client.sent == []

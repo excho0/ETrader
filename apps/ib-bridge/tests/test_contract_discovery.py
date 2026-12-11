@@ -34,6 +34,7 @@ def test_contract_discovery_request_and_response_cover_ib_async_contract_fields(
         "conId": ("con_id", "con_id"),
         "symbol": ("symbol", "symbol"),
         "lastTradeDateOrContractMonth": ("expiry", "expiry"),
+        "lastTradeDate": ("last_trade_date", "last_trade_date"),
         "strike": ("strike", "strike"),
         "right": ("right", "right"),
         "multiplier": ("multiplier", "multiplier"),
@@ -65,7 +66,7 @@ async def test_contract_discovery_round_trips_every_contract_field():
     )
     delta_neutral = DeltaNeutralFields(con_id=654, delta=0.25, price=123.45)
     query = ContractDiscoveryRequest(
-        sec_type="BAG", con_id=987, symbol="XYZ", expiry="202701", strike=123.5,
+        sec_type="BAG", con_id=987, symbol="XYZ", expiry="202701", last_trade_date="20270115", strike=123.5,
         right="C", multiplier="100", exchange="SMART", primary_exchange="NYSE",
         currency="USD", local_symbol="XYZ270101C00123500", trading_class="XYZ",
         include_expired=True, sec_id_type="ISIN", sec_id="US0378331005",
@@ -93,6 +94,7 @@ async def test_contract_discovery_round_trips_every_contract_field():
         "conId": ("con_id", 987),
         "symbol": ("symbol", "XYZ"),
         "lastTradeDateOrContractMonth": ("expiry", "202701"),
+        "lastTradeDate": ("last_trade_date", "20270115"),
         "strike": ("strike", 123.5),
         "right": ("right", "C"),
         "multiplier": ("multiplier", "100"),
@@ -152,7 +154,7 @@ async def test_discovery_preserves_contract_details_taxonomy_and_size_metadata()
     contract = Contract(secType="FUT", conId=123, symbol="ES", exchange="CME", currency="USD")
     item = ContractDetails(
         contract=contract, industry="Futures", category="Equity Index", subcategory="US Large Cap",
-        mdSizeMultiplier=50, aggGroup=3,
+        aggGroup=3,
     )
 
     async def discover(query): return [item]
@@ -162,8 +164,40 @@ async def test_discovery_preserves_contract_details_taxonomy_and_size_metadata()
     assert (result.industry, result.category, result.subcategory) == (
         "Futures", "Equity Index", "US Large Cap",
     )
-    assert result.md_size_multiplier == 50
+    assert result.md_size_multiplier is None
     assert result.agg_group == 3
+
+
+async def test_event_and_fund_metadata_from_ib_async_are_preserved():
+    contract = Contract(secType="EVENT", conId=778, symbol="ELECTION", currency="USD", exchange="FORECASTEX")
+    detail = ContractDetails(
+        contract=contract, minAlgoSize=1.0, lastPricePrecision=2, lastSizePrecision=0,
+        fundName="Example fund", fundFamily="Example family", fundType="ETF",
+        fundFrontLoad="0.0", fundBackLoad="0.0", fundBackLoadTimeInterval="None",
+        fundManagementFee="0.1", fundClosed=True, fundClosedForNewInvestors=False,
+        fundClosedForNewMoney=True, fundNotifyAmount="1000", fundMinimumInitialPurchase="500",
+        fundSubsequentMinimumPurchase="100", fundBlueSkyStates="CA,NY", fundBlueSkyTerritories="",
+        fundDistributionPolicyIndicator="Reinvest", fundAssetType="Equity",
+        ineligibilityReasonList=["Region restricted"], eventContract1="event-778",
+        eventContractDescription1="Will candidate A win?",
+        eventContractDescription2="Settlement by official result", settlementMethod="Cash",
+    )
+    service = TradingService(Settings(env="test"))
+
+    async def discover(_query):
+        return [detail]
+
+    service._client.discover_contracts = discover
+    result = await service.discover_contracts(ContractDiscoveryRequest(sec_type="EVENT", con_id=778))
+    observed = result.results[0]
+    assert (observed.event_contract_id, observed.event_contract_description,
+            observed.event_contract_description_secondary, observed.settlement_method) == (
+        "event-778", "Will candidate A win?", "Settlement by official result", "Cash")
+    assert observed.ineligibility_reasons == ["Region restricted"]
+    assert (observed.fund_name, observed.fund_family, observed.fund_type) == (
+        "Example fund", "Example family", "ETF")
+    assert observed.fund_closed is True and observed.fund_closed_for_new_money is True
+    assert (observed.min_algo_size, observed.last_price_precision, observed.last_size_precision) == (1.0, 2, 0)
 
 
 async def test_client_forwards_contract_identity_to_broker():
@@ -273,93 +307,104 @@ async def test_discovery_redacts_broker_exception():
     (18, ["18", "1", "88", "PRIVATE_MALFORMED_BOND_ROW"]),
 ])
 async def test_malformed_contract_details_callback_fails_closed(message_id, fields, caplog):
+    import asyncio
     from app.core.errors import TradingConnectionError
+    from ib_async._requests import ReqIdKey
 
     client = IBGatewayClient(Settings(env="test"))
     broker = _connected_client(client)
-    decoder = broker.client.decoder
+    original_details = broker.wrapper.contractDetails
+    loop = asyncio.get_running_loop()
 
-    async def request(contract):
-        # ib_async normally catches and logs exceptions thrown by decoder handlers.
-        decoder.interpret(fields)
-        return []
+    def request(contract):
+        pending = broker.wrapper.requests.open(ReqIdKey(88), contract=contract)
+        loop.call_soon(broker.wrapper.contractDetails, 88, fields[-1])
+        loop.call_soon(broker.wrapper.contractDetailsEnd, 88)
+        return pending.future
 
     broker.reqContractDetailsAsync = request
     with pytest.raises(TradingConnectionError, match="malformed contract-details"):
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
     assert "PRIVATE_MALFORMED" not in caplog.text
-    assert decoder.handlers[message_id] is not None
+    assert broker.wrapper.contractDetails == original_details
 
 
 async def test_contract_details_callback_collection_stops_at_hard_cap():
+    import asyncio
     from app.core.errors import TradingValidationError
     from app.services.ib_client import _MAX_CONTRACT_DETAILS_CALLBACKS
+    from ib_async._requests import ReqIdKey
 
     client = IBGatewayClient(Settings(env="test"))
     broker = _connected_client(client)
-    decoder = broker.client.decoder
-    seen = []
-    decoder.handlers[10] = lambda fields: seen.append(fields)
-    decoder.handlers[18] = lambda fields: seen.append(fields)
-    original_handler = decoder.handlers[10]
+    loop = asyncio.get_running_loop()
+    contract_rows = []
 
-    async def request(contract):
+    def request(contract):
+        pending = broker.wrapper.requests.open(ReqIdKey(88), contract=contract)
+        contract_rows.append(pending)
         for index in range(_MAX_CONTRACT_DETAILS_CALLBACKS + 1):
-            decoder.handlers[10](["10", "8", "123", str(index)])
-        return []
+            loop.call_soon(broker.wrapper.contractDetails, 88, ContractDetails(contract=Contract(conId=index + 1)))
+        loop.call_soon(broker.wrapper.contractDetailsEnd, 88)
+        return pending.future
 
     broker.reqContractDetailsAsync = request
     with pytest.raises(TradingValidationError, match="more than 512"):
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
-    assert len(seen) == _MAX_CONTRACT_DETAILS_CALLBACKS
-    assert decoder.handlers[10] is original_handler
+    assert len(contract_rows[0].container) == _MAX_CONTRACT_DETAILS_CALLBACKS
 
 
 async def test_oversized_contract_details_frame_is_rejected_before_decoder():
+    import asyncio
     from app.core.errors import TradingConnectionError
+    from ib_async._requests import ReqIdKey
 
     client = IBGatewayClient(Settings(env="test"))
     broker = _connected_client(client)
     decoder = broker.client.decoder
-    seen = []
-    decoder.handlers[10] = lambda fields: seen.append(fields)
+    original = decoder.processProtoBuf
+    loop = asyncio.get_running_loop()
 
-    async def request(contract):
-        decoder.handlers[10](["10", "8", "123", "x" * 16_385])
-        return []
+    def request(contract):
+        pending = broker.wrapper.requests.open(ReqIdKey(88), contract=contract)
+        loop.call_soon(decoder.processProtoBuf, 10, b"x" * 16_385)
+        loop.call_soon(broker.wrapper.contractDetailsEnd, 88)
+        return pending.future
 
     broker.reqContractDetailsAsync = request
     with pytest.raises(TradingConnectionError, match="malformed contract-details"):
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
-    assert seen == []
+    assert decoder.processProtoBuf == original
 
 
 async def test_timed_out_contract_details_request_keeps_guard_until_future_drains():
     import asyncio
     from app.core.errors import TradingConnectionError
+    from ib_async._requests import ReqIdKey
 
     settings = Settings(env="test").model_copy(update={"ib_request_timeout_seconds": 0.01})
     client = IBGatewayClient(settings)
     broker = _connected_client(client)
     decoder = broker.client.decoder
-    original_handler = decoder.handlers[10]
-    future = asyncio.get_running_loop().create_future()
+    original_process = decoder.processProtoBuf
+    futures = []
 
     def request(contract):
-        broker.wrapper._futures[88] = future
-        return future
+        pending = broker.wrapper.requests.open(ReqIdKey(88), contract=contract)
+        futures.append(pending.future)
+        return pending.future
 
     broker.reqContractDetailsAsync = request
     with pytest.raises(TradingConnectionError, match="timed out"):
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
     assert client._session_generation in client._contract_details_pending_generations
-    assert decoder.handlers[10] is not original_handler
+    assert decoder.processProtoBuf is not original_process
     with pytest.raises(TradingConnectionError, match="still draining"):
         await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
 
-    future.set_result([])
+    futures[0].set_result([])
     await asyncio.sleep(0)
-    assert decoder.handlers[10] is original_handler
+    assert decoder.processProtoBuf == original_process
     assert client._session_generation not in client._contract_details_pending_generations
 
 

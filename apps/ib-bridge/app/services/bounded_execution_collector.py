@@ -10,10 +10,12 @@ import math
 import struct
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from ib_async import ComboLeg, CommissionReport, Contract, DeltaNeutralContract, Execution, ExecutionFilter, Fill, IB
 
 from app.core.errors import TradingConnectionError
+from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
 
 
 _MAX_WIRE_BUFFER = 65540
@@ -108,6 +110,10 @@ class BoundedExecutionCollector:
                 if value.bit_length() > 128:
                     raise ValueError("Oversized execution integer")
                 continue
+            if isinstance(value, Decimal):
+                if not value.is_finite():
+                    raise ValueError("Non-finite execution metadata")
+                continue
             if type(value) is float:
                 if not math.isfinite(value):
                     raise ValueError("Non-finite execution metadata")
@@ -154,6 +160,55 @@ class BoundedExecutionCollector:
         if request_id == self.request_id and not self.future.done():
             self.future.set_exception(TradingConnectionError("Broker rejected the execution snapshot request"))
 
+    def valid_execution_proto(self, proto) -> bool:
+        if (not proto.HasField("reqId") or proto.reqId != self.request_id
+                or not proto.HasField("contract") or not proto.HasField("execution")):
+            return False
+        stack = [(proto, 0)]
+        items = 0
+        chars = 0
+        while stack:
+            message, depth = stack.pop()
+            items += 1
+            if items > _MAX_METADATA_ITEMS or depth > 8:
+                return False
+            for descriptor, value in message.ListFields():
+                if descriptor.is_repeated:
+                    if (descriptor.name == "comboLegs" and len(value) > _MAX_COMBO_LEGS
+                            or len(value) > _MAX_METADATA_ITEMS):
+                        return False
+                    if descriptor.message_type is not None:
+                        stack.extend((item, depth + 1) for item in value)
+                    elif descriptor.type == descriptor.TYPE_STRING:
+                        for item in value:
+                            if len(item) > self.max_text:
+                                return False
+                            chars += len(item)
+                    continue
+                if descriptor.message_type is not None:
+                    stack.append((value, depth + 1))
+                elif descriptor.type == descriptor.TYPE_STRING:
+                    if len(value) > self.max_text:
+                        return False
+                    if descriptor.name in ("shares", "cumQty"):
+                        try:
+                            if not Decimal(value).is_finite():
+                                return False
+                        except Exception:
+                            return False
+                    chars += len(value)
+                elif descriptor.type in (descriptor.TYPE_DOUBLE, descriptor.TYPE_FLOAT):
+                    if not math.isfinite(value):
+                        return False
+                elif descriptor.type in (descriptor.TYPE_INT32, descriptor.TYPE_INT64,
+                                         descriptor.TYPE_UINT32, descriptor.TYPE_UINT64,
+                                         descriptor.TYPE_SINT32, descriptor.TYPE_SINT64):
+                    if value.bit_length() > 128:
+                        return False
+                if chars > _MAX_RECORD_TEXT:
+                    return False
+        return True
+
 
 async def observe_isolated_executions(*, host: str, port: int, client_id: int, account: str,
                                       timeout: float, broker_factory=IB) -> tuple[BoundedExecutions, bool]:
@@ -198,23 +253,18 @@ async def observe_isolated_executions(*, host: str, port: int, client_id: int, a
         collector = BoundedExecutionCollector(request_id, requested_since=requested_since)
         broker.wrapper.execDetails = collector.on_execution
         broker.wrapper.execDetailsEnd = collector.on_end
-        # Decoder.interpret normally logs and swallows malformed execution
-        # messages, allowing a later end marker to look like a valid snapshot.
-        # Intercept the dedicated decoder's execution handler and fail closed.
-        original_execution_handler = broker.client.decoder.handlers[11]
-        def decode_execution(fields):
-            try:
-                original_execution_handler(fields)
-            except Exception:
-                if not collector.future.done():
-                    collector.future.set_exception(TradingConnectionError("Broker execution message could not be decoded"))
-        broker.client.decoder.handlers[11] = decode_execution
+        decoder_guard = ProtobufDecoderGuard(
+            broker.client.decoder, (11,), validators={11: collector.valid_execution_proto},
+            max_payload_bytes={11: _MAX_WIRE_BUFFER - 4},
+        )
         broker.errorEvent.connect(collector.on_error)
         broker.client.reqExecutions(
             request_id,
             ExecutionFilter(acctCode=account, time=requested_since.strftime("%Y%m%d-%H:%M:%S")),
         )
         result = await asyncio.wait_for(collector.future, timeout=timeout)
+        if decoder_guard.failed or not decoder_guard.intact():
+            raise TradingConnectionError("Broker execution message could not be decoded")
         if (not broker.client.isReady() or tuple(broker.client.getAccounts()) != accounts
                 or tuple(broker.managedAccounts()) != accounts):
             raise TradingConnectionError("Isolated broker session changed during execution observation")
@@ -235,4 +285,6 @@ async def observe_isolated_executions(*, host: str, port: int, client_id: int, a
                 if not collector.future.done():
                     collector.future.cancel()
         finally:
+            if collector is not None and 'decoder_guard' in locals():
+                decoder_guard.restore()
             broker.client.disconnect()

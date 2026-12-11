@@ -1,11 +1,14 @@
 """Detect startup-request failures swallowed by the pinned ib_async client."""
 import asyncio
+import math
 import threading
 from contextlib import contextmanager
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
+
+from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
 
 _REQUESTS = ('reqPositionsAsync', 'reqOpenOrdersAsync', 'reqCompletedOrdersAsync',
              'reqAccountUpdatesAsync', 'reqAccountUpdatesMultiAsync', 'reqExecutionsAsync')
@@ -97,24 +100,66 @@ def _record_is_bounded(values):
     return True
 
 
+def _proto_is_bounded(proto):
+    """Bound startup protobuf structure before ib_async builds cache records."""
+    stack = [(proto, 0)]
+    chars = 0
+    items = 0
+
+    def scalar_is_bounded(descriptor, value):
+        nonlocal chars
+        if descriptor.type == descriptor.TYPE_STRING:
+            chars += len(value)
+            return chars <= _MAX_STARTUP_RECORD_CHARS
+        if descriptor.type in (descriptor.TYPE_FLOAT, descriptor.TYPE_DOUBLE):
+            return math.isfinite(value)
+        return True
+
+    while stack:
+        value, depth = stack.pop()
+        items += 1
+        if items > 512 or depth > 4:
+            return False
+        for descriptor, field_value in value.ListFields():
+            if descriptor.is_repeated:
+                if len(field_value) > _MAX_STARTUP_RECORD_ITEMS:
+                    return False
+                if descriptor.message_type is not None:
+                    stack.extend((item, depth + 1) for item in field_value)
+                elif not all(scalar_is_bounded(descriptor, item) for item in field_value):
+                    return False
+            elif descriptor.message_type is not None:
+                stack.append((field_value, depth + 1))
+            elif not scalar_is_bounded(descriptor, field_value):
+                return False
+    return True
+
+
 @contextmanager
 def guard_startup_sync(broker, *, is_current=lambda: True):
     """Guard one connection attempt and restore only hooks owned by it."""
     state = {'failed': False, 'emitted': False}
     installed = []
-    installed_handlers = []
+    proto_guard = None
     callback_counts = {}
     total_callbacks = 0
     callback_budget_lock = threading.Lock()
-    event = broker.connectedEvent
-    original_emit = event.emit
-    old_emit = event.__dict__.get('emit', _MISSING)
+    original_event = broker.connectedEvent
 
     def checked_emit(*args):
         if state['failed'] or not is_current():
             raise ConnectionError('Broker startup synchronization failed')
         state['emitted'] = True
-        return original_emit(*args)
+        return original_event.emit(*args)
+
+    class GuardedConnectedEvent:
+        def __getattr__(self, name):
+            return getattr(original_event, name)
+
+        def emit(self, *args):
+            return checked_emit(*args)
+
+    guarded_event = GuardedConnectedEvent()
 
     def watch(task):
         if task.cancelled():
@@ -160,46 +205,14 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
             setattr(wrapper, name, bounded_callback)
             installed.append((wrapper, name, old, bounded_callback))
 
-        # ib_async.Decoder caches bound wrapper methods in its handler table
-        # when the client is constructed. Patching wrapper.<name> alone does
-        # not guard callbacks received from the socket.
-        handlers = broker.client.decoder.handlers
         decoder = broker.client.decoder
-        original_logger = decoder.logger
-
-        class StartupDecoderLogger:
-            def __getattr__(self, name):
-                return getattr(original_logger, name)
-
-            def exception(self, *args, **kwargs):
-                # Decoder methods catch parse/callback failures internally and
-                # log the entire raw frame. Record the failure without logging
-                # potentially sensitive account/order fields.
-                state['failed'] = True
-
-        decoder_logger = StartupDecoderLogger()
-        decoder.logger = decoder_logger
-        installed.append((decoder, 'logger', original_logger, decoder_logger))
-        for message_id, original_handler in tuple(handlers.items()):
-            def guarded_handler(fields, _original=original_handler, _message_id=message_id):
-                callback_name = _STARTUP_DECODER_CALLBACKS.get(_message_id)
-                if callback_name is not None:
-                    if (state['failed']
-                            or callback_counts.get(callback_name, 0) >= _STARTUP_CALLBACK_LIMITS[callback_name]
-                            or total_callbacks >= _MAX_STARTUP_CALLBACKS
-                            or not _wire_frame_is_bounded(fields)):
-                        state['failed'] = True
-                        return None
-                try:
-                    return _original(fields)
-                except BaseException:
-                    # Decoder.interpret normally logs and swallows callback
-                    # errors, including the full wire frame. Fail startup
-                    # closed without leaking the broker payload.
-                    state['failed'] = True
-                    return None
-            handlers[message_id] = guarded_handler
-            installed_handlers.append((handlers, message_id, original_handler, guarded_handler))
+        proto_guard = ProtobufDecoderGuard(
+            decoder,
+            tuple(_STARTUP_DECODER_CALLBACKS),
+            validators={message_id: _proto_is_bounded for message_id in _STARTUP_DECODER_CALLBACKS},
+            max_payload_bytes={message_id: _MAX_STARTUP_RECORD_CHARS for message_id in _STARTUP_DECODER_CALLBACKS},
+            on_failure=lambda _message_id: state.__setitem__('failed', True),
+        )
 
         for name in _REQUESTS:
             original = getattr(broker, name)
@@ -214,27 +227,27 @@ def guard_startup_sync(broker, *, is_current=lambda: True):
                 return task
             setattr(broker, name, guarded)
             installed.append((broker, name, old, guarded))
-        event.emit = checked_emit
-        yield state
+        broker.connectedEvent = guarded_event
+        try:
+            yield state
+        except Exception:
+            if state['failed']:
+                raise ConnectionError('Broker startup synchronization failed') from None
+            raise
         if (state['failed'] or not state['emitted'] or not is_current()
-                or broker.connectedEvent is not event or event.emit is not checked_emit
+                or broker.connectedEvent is not guarded_event
                 or any(getattr(owner, name) is not hook
                        for owner, name, _, hook in installed)
-                or any(mapping.get(key) is not hook
-                       for mapping, key, _, hook in installed_handlers)):
+                or proto_guard is None or not proto_guard.intact()):
             raise ConnectionError('Broker startup synchronization failed')
     finally:
-        if event.emit is checked_emit:
-            if old_emit is _MISSING:
-                del event.emit
-            else:
-                event.emit = old_emit
+        if broker.connectedEvent is guarded_event:
+            broker.connectedEvent = original_event
         for owner, name, old, hook in installed:
             if getattr(owner, name, None) is hook:
                 if old is _MISSING:
                     delattr(owner, name)
                 else:
                     setattr(owner, name, old)
-        for mapping, key, old, hook in installed_handlers:
-            if mapping.get(key) is hook:
-                mapping[key] = old
+        if proto_guard is not None:
+            proto_guard.restore()

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from ib_async import Contract, ContractDescription
+from ib_async._requests import ReqIdKey
 from pydantic import ValidationError
 
 from app.core.config import Settings
@@ -20,6 +21,23 @@ def symbol_samples_frame(req_id, *, con_id='123', type_count='1', derivative='OP
     if server_version >= 176:
         fields.extend(['Example issuer', 'issuer-1'])
     return fields
+
+
+def process_symbol_samples(decoder, req_id, *, con_id='123', derivative='OPT', malformed=False,
+                           description_count=1, canary_text=None):
+    proto_class = decoder._protoDispatch[79].protoClass
+    message = proto_class(reqId=req_id)
+    for index in range(description_count):
+        description = message.contractDescriptions.add()
+        description.contract.conId = int(con_id) + index
+        description.contract.symbol = 'ABC'
+        description.contract.secType = '' if malformed else 'STK'
+        description.contract.primaryExch = 'NYSE'
+        description.contract.currency = 'USD'
+        description.contract.description = canary_text or 'Example issuer'
+        description.contract.issuerId = 'issuer-1'
+        description.derivativeSecTypes.append(derivative)
+    decoder.processProtoBuf(79, message.SerializeToString())
 
 
 def descriptions(count):
@@ -75,7 +93,9 @@ async def test_stock_search_paces_requests_and_distinguishes_timeout_from_empty(
                                           return_exceptions=True)
     assert first == [] and isinstance(second, TradingConnectionError)
     assert calls[1] - calls[0] >= 1.0
-    assert 101 not in client.ib.wrapper._results and 102 in client.ib.wrapper._futures
+    assert client.ib.wrapper.requests.get(ReqIdKey(101)) is None
+    assert not client.ib.wrapper.requests.answering(ReqIdKey(101))
+    assert client.ib.wrapper.requests.answering(ReqIdKey(102))
 
 
 def test_stock_search_rejects_empty_and_control_characters():
@@ -148,13 +168,15 @@ async def test_late_result_cleanup_and_foreign_collision():
     client.ib.client.getReqId = lambda: 102
     client.ib.client.reqMatchingSymbols = lambda req_id, _: client.ib.wrapper.symbolSamples(req_id, [])
     assert await client.search_stock_symbols('ABC') == []
-    assert 101 not in client.ib.wrapper._results and 102 not in client.ib.wrapper._results
+    assert client.ib.wrapper.requests.get(ReqIdKey(101)) is None
+    assert not client.ib.wrapper.requests.answering(ReqIdKey(101))
+    assert not client.ib.wrapper.requests.answering(ReqIdKey(102))
     client._last_symbol_search_at = None
     client.ib.client.getReqId = lambda: 103
-    foreign = client.ib.wrapper.startReq(103)
+    foreign = client.ib.wrapper.requests.open(ReqIdKey(103)).future
     with pytest.raises(TradingConnectionError, match='identity'):
         await client.search_stock_symbols('ABC')
-    assert client.ib.wrapper._futures[103] is foreign
+    assert client.ib.wrapper.requests.get(ReqIdKey(103)).future is foreign
 
 
 def test_search_endpoint_requires_read_access():
@@ -185,8 +207,9 @@ async def test_pending_and_lifetime_request_limits_fail_closed():
     client.is_connected = lambda: True
     client._symbol_search_generation = client._session_generation
     for req_id in range(1, 65):
-        future = client.ib.wrapper.startReq(req_id)
-        client._symbol_search_pending[req_id] = (future, client.ib.wrapper._results[req_id])
+        key = ReqIdKey(req_id)
+        request = client.ib.wrapper.requests.open(key)
+        client._symbol_search_pending[req_id] = (request.future, key)
     with pytest.raises(TradingConnectionError, match='pending limit'):
         await client.search_stock_symbols('ABC')
     client._symbol_search_pending.clear()
@@ -250,11 +273,11 @@ async def test_late_search_callback_cannot_complete_foreign_future_after_reconne
     client.ib.client.reqMatchingSymbols = lambda req_id, _: client.ib.wrapper.symbolSamples(req_id, [])
     assert await client.search_stock_symbols('ABC') == []
     client._session_generation += 1
-    foreign = client.ib.wrapper.startReq(101)
+    foreign = client.ib.wrapper.requests.open(ReqIdKey(101)).future
     client.ib.wrapper.symbolSamples(101, [])
     assert not foreign.done()
-    assert client.ib.wrapper._futures[101] is foreign
-    client.ib.wrapper._endReq(101)
+    assert client.ib.wrapper.requests.get(ReqIdKey(101)).future is foreign
+    client.ib.wrapper.requests.cancel(ReqIdKey(101), 'test cleanup', sent=False)
 
 
 async def test_real_decoder_bounds_symbol_sample_frames_and_preserves_valid_rows():
@@ -265,7 +288,7 @@ async def test_real_decoder_bounds_symbol_sample_frames_and_preserves_valid_rows
     client.ib.client.decoder.serverVersion = 176
     client.ib.client.getReqId = lambda: 101
     decoder = client.ib.client.decoder
-    client.ib.client.reqMatchingSymbols = lambda req_id, _: decoder.interpret(symbol_samples_frame(req_id))
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: process_symbol_samples(decoder, req_id)
 
     rows = await client.search_stock_symbols('ABC')
     assert len(rows) == 1
@@ -273,10 +296,10 @@ async def test_real_decoder_bounds_symbol_sample_frames_and_preserves_valid_rows
     assert rows[0].contract.description == 'Example issuer'
     assert rows[0].derivativeSecTypes == ['OPT']
 
-    foreign = client.ib.wrapper.startReq(102)
-    decoder.interpret(symbol_samples_frame(102, con_id='456', derivative='WAR'))
+    foreign = client.ib.wrapper.requests.open(ReqIdKey(102)).future
+    process_symbol_samples(decoder, 102, con_id='456', derivative='WAR')
     assert (await foreign)[0].contract.conId == 456
-    assert client._symbol_search_decoder.handlers[79] == client._decode_symbol_samples_frame
+    assert client._symbol_search_proto_guard.intact()
 
 
 async def test_real_decoder_accepts_legacy_symbol_sample_frame_shape():
@@ -287,9 +310,7 @@ async def test_real_decoder_accepts_legacy_symbol_sample_frame_shape():
     client.ib.client.decoder.serverVersion = 175
     client.ib.client.getReqId = lambda: 101
     decoder = client.ib.client.decoder
-    client.ib.client.reqMatchingSymbols = lambda req_id, _: decoder.interpret(
-        symbol_samples_frame(req_id, server_version=175)
-    )
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: process_symbol_samples(decoder, req_id)
 
     rows = await client.search_stock_symbols('ABC')
     assert len(rows) == 1 and rows[0].contract.conId == 123
@@ -305,18 +326,18 @@ async def test_malformed_symbol_sample_decoder_cannot_return_partial_results_or_
     decoder.serverVersion = 176
 
     def matching(req_id, _pattern):
-        decoder.interpret(symbol_samples_frame(req_id))
-        decoder.interpret(symbol_samples_frame(req_id, con_id='PRIVATE_SYMBOL_CANARY'))
-        decoder.interpret(['79', str(req_id), '0'])
+        process_symbol_samples(decoder, req_id)
+        process_symbol_samples(decoder, req_id, malformed=True, canary_text='PRIVATE_SYMBOL_CANARY')
+        decoder.processProtoBuf(79, b'not a valid protobuf')
 
     client.ib.client.reqMatchingSymbols = matching
     with caplog.at_level(logging.ERROR, logger='ib_async.Decoder'):
         with pytest.raises(TradingConnectionError, match='search failed'):
             await client.search_stock_symbols('ABC')
 
-    assert 101 in client._symbol_search_decode_errors
+    assert client._symbol_search_proto_guard.failed
     assert 'PRIVATE_SYMBOL_CANARY' not in caplog.text
-    assert 101 not in client.ib.wrapper._futures and 101 not in client.ib.wrapper._results
+    assert not client.ib.wrapper.requests.answering(ReqIdKey(101))
 
 
 async def test_symbol_sample_description_count_is_bounded_before_sdk_allocation(caplog):
@@ -326,13 +347,15 @@ async def test_symbol_sample_description_count_is_bounded_before_sdk_allocation(
     client.is_connected = lambda: True
     client.ib.client.getReqId = lambda: 101
     decoder = client.ib.client.decoder
-    client.ib.client.reqMatchingSymbols = lambda req_id, _: decoder.interpret(['79', str(req_id), '4097'])
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: process_symbol_samples(
+        decoder, req_id, description_count=4097
+    )
 
     with caplog.at_level(logging.ERROR, logger='ib_async.Decoder'):
-        with pytest.raises(TradingConnectionError, match='timed out'):
+        with pytest.raises(TradingConnectionError, match='failed'):
             await client.search_stock_symbols('ABC')
 
-    assert 101 in client._symbol_search_decode_errors
+    assert client._symbol_search_proto_guard.failed
     assert 'Error handling fields' not in caplog.text
 
 
@@ -345,7 +368,7 @@ async def test_search_rejects_callback_replacement_during_request():
     client.ib.client.getReqId = lambda: 101
     def matching(req_id, _pattern):
         client.ib.wrapper.symbolSamples = lambda *_: None
-        client.ib.wrapper._endReq(req_id, [])
+        client.ib.wrapper.requests.set_result(ReqIdKey(req_id), [])
     client.ib.client.reqMatchingSymbols = matching
     with pytest.raises(TradingValidationError, match='session changed'):
         await client.search_stock_symbols('ABC')
@@ -371,13 +394,14 @@ async def test_reconnect_retires_owned_timed_out_future_and_discards_late_reply(
     client.ib.client.reqMatchingSymbols = lambda *_: None
     with pytest.raises(TradingConnectionError, match='timed out'):
         await client.search_stock_symbols('ABC')
-    assert 101 in client.ib.wrapper._futures
+    assert client.ib.wrapper.requests.answering(ReqIdKey(101))
     client._session_generation += 1
     client._last_symbol_search_at = None
     client.ib.client.reqMatchingSymbols = lambda req_id, _: client.ib.wrapper.symbolSamples(req_id, [])
     assert await client.search_stock_symbols('ABC') == []
-    assert 101 not in client.ib.wrapper._futures and 101 not in client.ib.wrapper._results
-    foreign = client.ib.wrapper.startReq(101)
+    assert client.ib.wrapper.requests.get(ReqIdKey(101)) is None
+    assert client.ib.wrapper.requests.answering(ReqIdKey(101))
+    foreign = client.ib.wrapper.requests.open(ReqIdKey(101)).future
     client.ib.wrapper.symbolSamples(101, [])
     assert not foreign.done()
-    client.ib.wrapper._endReq(101)
+    client.ib.wrapper.requests.cancel(ReqIdKey(101), 'test cleanup', sent=False)

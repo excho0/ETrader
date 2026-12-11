@@ -177,24 +177,28 @@ async def test_quote_receipt_times_are_per_side_and_subscription():
 
     client = IBGatewayClient(Settings(env='test', ib_market_data_timeout_seconds=0.5))
     ticker = Ticker(contract=Contract(conId=10), bid=99, ask=101, close=100)
-    ticker._etrader_bid_received_at = 'from-old-subscription'
-    ticker._etrader_ask_received_at = 'from-old-subscription'
+    client._remember_ticker_metadata(ticker, {
+        'bid_received_at': 'from-old-subscription', 'ask_received_at': 'from-old-subscription',
+        'bid_received_price': 1, 'ask_received_price': 1, 'errors': [],
+    })
     ib = SimpleNamespace(errorEvent=Event(), wrapper=SimpleNamespace(tickers={}, ticker2ReqId={'mktData': {ticker: 1}}),
                          reqMarketDataType=lambda _: None, cancelMktData=lambda _: None)
     async def emit():
         await asyncio.sleep(0.02)
-        assert ticker._etrader_bid_received_at is None and ticker._etrader_ask_received_at is None
+        assert client.ticker_side_receipt(ticker, 'bid') == (None, None)
+        assert client.ticker_side_receipt(ticker, 'ask') == (None, None)
         ticker.ticks = [SimpleNamespace(tickType=9)]  # Previous close, not a current bid or ask.
         ticker.updateEvent.emit(ticker)
-        assert ticker._etrader_bid_received_at is None and ticker._etrader_ask_received_at is None
+        assert client.ticker_side_receipt(ticker, 'bid') == (None, None)
+        assert client.ticker_side_receipt(ticker, 'ask') == (None, None)
         ticker.ticks = [SimpleNamespace(tickType=1, price=99)]
         ticker.updateEvent.emit(ticker)
-        first_bid = ticker._etrader_bid_received_at
+        first_bid, _ = client.ticker_side_receipt(ticker, 'bid')
         await asyncio.sleep(0.02)
         ticker.ticks = [SimpleNamespace(tickType=0), SimpleNamespace(tickType=2, price=101)]
         ticker.updateEvent.emit(ticker)
-        assert ticker._etrader_bid_received_at == first_bid
-        assert ticker._etrader_ask_received_at > first_bid
+        assert client.ticker_side_receipt(ticker, 'bid')[0] == first_bid
+        assert client.ticker_side_receipt(ticker, 'ask')[0] > first_bid
     def request(*_):
         asyncio.create_task(emit())
         return ticker
@@ -203,7 +207,8 @@ async def test_quote_receipt_times_are_per_side_and_subscription():
     async def connected(): pass
     client.ensure_connected = connected
     result = await client.request_market_data(ticker.contract, market_data_type=1)
-    assert result._etrader_bid_received_at and result._etrader_ask_received_at
+    assert client.ticker_side_receipt(result, 'bid')[0]
+    assert client.ticker_side_receipt(result, 'ask')[0]
     assert len(ticker.updateEvent) == 0
 
 
@@ -229,17 +234,20 @@ async def test_delayed_price_ticks_never_supply_live_receipt_times():
     async def connected(): pass
     client.ensure_connected = connected
     result = await client.request_market_data(ticker.contract, market_data_type=1)
-    assert result._etrader_bid_received_at is None and result._etrader_ask_received_at is None
+    assert client.ticker_side_receipt(result, 'bid') == (None, None)
+    assert client.ticker_side_receipt(result, 'ask') == (None, None)
     assert len(ticker.updateEvent) == 0
 
 
 def test_mutated_price_does_not_inherit_previous_tick_timestamp():
     from datetime import UTC, datetime
     stamp = datetime.now(UTC)
-    ticker = SimpleNamespace(bid=101, _etrader_bid_received_price=100, _etrader_bid_received_at=stamp)
-    assert TradingService._ticker_side_received_at(ticker, 'bid') is None
+    ticker = SimpleNamespace(bid=101)
+    service = TradingService(Settings(env='test'))
+    service._client = SimpleNamespace(ticker_side_receipt=lambda _ticker, _side: (stamp, 100))
+    assert service._ticker_side_received_at(ticker, 'bid') is None
     ticker.bid = 100
-    assert TradingService._ticker_side_received_at(ticker, 'bid') == stamp
+    assert service._ticker_side_received_at(ticker, 'bid') == stamp
 
 
 @pytest.mark.asyncio
@@ -265,7 +273,6 @@ async def test_cancelled_quote_request_unsubscribes_and_removes_listener():
 
 @pytest.mark.asyncio
 async def test_reused_broker_ticker_cannot_supply_a_new_delayed_quote():
-    import math
     from eventkit import Event
     from ib_async import Contract, Ticker
 
@@ -285,11 +292,11 @@ async def test_reused_broker_ticker_cannot_supply_a_new_delayed_quote():
     async def connected(): pass
     client.ensure_connected = connected
     result = await client.request_market_data(contract, market_data_type=3)
-    assert result is not old and math.isnan(result.bid) and math.isnan(result.last)
+    assert result is not old and result.bid is None and result.last is None
     assert result.modelGreeks is None and result.marketDataType == 3
     assert not client.ticker_has_value(result)
     wrapper.tickers[hash(contract)].bid = 200
-    assert math.isnan(result.bid)  # Later ticks cannot mutate a returned observation.
+    assert result.bid is None  # Later ticks cannot mutate a returned observation.
 
 
 @pytest.mark.asyncio
@@ -363,8 +370,8 @@ async def test_market_broker_error_payload_is_not_retained_or_exposed(caplog):
     client.ensure_connected = connected
     with caplog.at_level(logging.INFO, logger='uvicorn.app.ib'):
         snapshot = await client.request_market_data(contract, market_data_type=3)
-    assert snapshot._etrader_market_data_errors == [(354, 'Broker details withheld')]
-    assert secret not in repr(snapshot._etrader_market_data_errors)
+    assert client.market_data_errors(snapshot) == [(354, 'Broker details withheld')]
+    assert secret not in repr(client.market_data_errors(snapshot))
     assert secret not in caplog.text
     with pytest.raises(ValueError, match='Market data error 354') as error:
         await client.request_delayed_market_data_with_retry(contract, symbol='ABC')

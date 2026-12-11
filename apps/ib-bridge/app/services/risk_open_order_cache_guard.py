@@ -1,94 +1,63 @@
-"""Fail-closed guard for the long-lived IB open-order cache."""
+"""Fail closed on malformed IB open-order protobuf callbacks."""
 
-import threading
+from decimal import Decimal, InvalidOperation
 
 from app.core.errors import TradingConnectionError
+from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
+
+
+def _decimal_text(value: str) -> bool:
+    try:
+        return bool(value) and Decimal(value).is_finite()
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+
+def _valid_open_order(proto) -> bool:
+    return (proto.HasField("contract") and proto.HasField("order") and proto.HasField("orderState")
+            and proto.contract.secType != "" and proto.order.orderId > 0
+            and proto.order.action in {"BUY", "SELL"})
+
+
+def _valid_order_status(proto) -> bool:
+    return (proto.HasField("orderId") and proto.orderId > 0
+            and proto.HasField("status") and bool(proto.status)
+            and _decimal_text(proto.filled) and _decimal_text(proto.remaining))
 
 
 class RiskOpenOrderCacheDecoderGuard:
     """Invalidate cached orders after malformed live order callbacks."""
 
     _MESSAGE_IDS = (5,)
-    _LOGGED_MESSAGE_IDS = (3,)  # orderStatus uses Decoder.wrap, which swallows errors.
+    _LOGGED_MESSAGE_IDS = (3,)  # orderStatus
 
     def __init__(self, client, broker, generation: int):
         self.client = client
         self.broker = broker
         self.generation = generation
         self.decoder = broker.client.decoder
-        self.handlers = self.decoder.handlers
-        self.original_logger = self.decoder.logger
-        self.original_interpret = self.decoder.interpret
-        self.dispatch_local = threading.local()
-        self.originals = {message_id: self.handlers.get(message_id) for message_id in self._MESSAGE_IDS}
-        if any(not callable(handler) for handler in self.originals.values()):
-            raise TradingConnectionError("Broker open-order cache decoder is unavailable")
-        self.failed = False
-        self.guards = {}
-        for message_id, original in self.originals.items():
-            def guarded(fields, _original=original):
-                try:
-                    return _original(fields)
-                except Exception:
-                    # Decoder.interpret normally logs the raw order frame and
-                    # suppresses this error; retain only the failure state.
-                    self.failed = True
-                    return None
+        self.protobuf_guard = ProtobufDecoderGuard(
+            self.decoder, (*self._MESSAGE_IDS, *self._LOGGED_MESSAGE_IDS),
+            validators={5: _valid_open_order, 3: _valid_order_status},
+        )
 
-            self.guards[message_id] = guarded
-        for message_id, guarded in self.guards.items():
-            self.handlers[message_id] = guarded
-
-        guard = self
-
-        class SanitizedDecoderLogger:
-            def __getattr__(self, name):
-                return getattr(guard.original_logger, name)
-
-            def exception(self, *args, **kwargs):
-                if getattr(guard.dispatch_local, "message_id", None) in guard._LOGGED_MESSAGE_IDS:
-                    guard.failed = True
-                    return None
-                return guard.original_logger.exception(*args, **kwargs)
-
-        self.logger_hook = SanitizedDecoderLogger()
-        self.decoder.logger = self.logger_hook
-        self.interpret_hook = self._guard_interpret
-        self.decoder.interpret = self.interpret_hook
-
-    def _guard_interpret(self, fields):
-        previous = getattr(self.dispatch_local, "message_id", None)
-        try:
-            try:
-                self.dispatch_local.message_id = int(fields[0])
-            except (IndexError, TypeError, ValueError, OverflowError):
-                self.dispatch_local.message_id = None
-            return self.original_interpret(fields)
-        finally:
-            self.dispatch_local.message_id = previous
+    @property
+    def failed(self) -> bool:
+        return self.protobuf_guard.failed
 
     def intact(self) -> bool:
         return (self.client.ib is self.broker
                 and self.broker.client.decoder is self.decoder
-                and self.decoder.logger is self.logger_hook
-                and self.decoder.interpret is self.interpret_hook
-                and all(self.handlers.get(message_id) is guard
-                        for message_id, guard in self.guards.items()))
+                and self.protobuf_guard.intact())
 
     def require_healthy(self, generation: int) -> None:
         if not self.intact():
-            self.failed = True
-        if generation != self.generation or self.failed:
+            self.protobuf_guard.failed = True
+        if generation != self.generation or self.protobuf_guard.failed:
             raise TradingConnectionError(
                 "Broker open-order cache is invalid after a callback or session change; reconnect required"
             )
 
     def restore(self) -> None:
-        """Restore only callbacks still owned by this guard."""
-        for message_id, guard in self.guards.items():
-            if self.handlers.get(message_id) is guard:
-                self.handlers[message_id] = self.originals[message_id]
-        if self.decoder.logger is self.logger_hook:
-            self.decoder.logger = self.original_logger
-        if self.decoder.interpret is self.interpret_hook:
-            self.decoder.interpret = self.original_interpret
+        """Restore only protobuf hooks still owned by this guard."""
+        self.protobuf_guard.restore()
