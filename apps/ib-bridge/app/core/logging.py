@@ -82,6 +82,13 @@ class BrokerPrivacyFilter(logging.Filter):
         application = name == "uvicorn.app" or name.startswith("uvicorn.app.")
         framework_error = name in {"uvicorn", "uvicorn.error", "asyncio"} and record.levelno >= logging.WARNING
         if not (library or database or transport or broker or trading or audit or application or framework_error):
+            # New or third-party loggers are untrusted by default. Keep the
+            # event and severity, but never pass arbitrary dependency payloads.
+            record.msg = "Unclassified diagnostic details withheld"
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
             return True
 
         safe_message = "Sensitive diagnostic details withheld"
