@@ -14,26 +14,26 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-12
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:47f4e876948b00e0de898feccae31de15aced06a5f4b75450e061abd5e625be1`,
-built from merged source revision `a078d5814ac9fb0cf8c9188fbd2a6622ca118322`.
-Post-merge Bridge CI [#48864522229](https://github.com/excho0/ETrader/actions/runs/48864522229)
-and CodeQL [#48864522117](https://github.com/excho0/ETrader/runs/150260167185)
-passed. The image's SLSA provenance ([attestation #80005532](https://github.com/excho0/ETrader/attestations/80005532))
-and SPDX 2.3 SBOM ([attestation #80005583](https://github.com/excho0/ETrader/attestations/80005583))
-were verified with `gh attestation verify`; both attestations name this exact
-image digest and the expected repository workflow. The provenance was reverified
-and the digest-pinned image was pulled locally for the latest preflight. CI also passed tests,
-dependency audit, the configured High/Critical image scan, isolated non-root
-execution, and container smoke checks. PR #722 redacts `uvicorn.app.*` loggers
-by default. It has not been deployed. The running bridge remains on its local
-image with an unknown source revision and is restarting.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:4ea56f9a242393d9607d3df42058f8e5f220d0ab80b4e1f420d67cef6ff51007`,
+built from merged source revision `29f74998856a49fb7f03dbca864009abb9cdae7e`.
+Post-merge Bridge CI [#49022495330](https://github.com/excho0/ETrader/actions/runs/49022495330)
+and CodeQL [#49022495452](https://github.com/excho0/ETrader/actions/runs/49022495452)
+passed. The image's SLSA provenance ([attestation #80364532](https://github.com/excho0/ETrader/attestations/80364532))
+and SPDX SBOM ([attestation #80364559](https://github.com/excho0/ETrader/attestations/80364559))
+were verified with `gh attestation verify` against this exact digest, source
+revision, `dev` ref, and repository workflow. CI also passed tests, dependency
+audit, the configured High/Critical image scan, isolated non-root execution,
+and container smoke checks. PR #730 makes unclassified logger records fail
+closed in the bridge's managed handlers. The candidate has not been deployed.
+The running bridge remains on its local image with an unknown source revision
+and is restarting.
 
-A fresh read-only preflight on 2026-12-12 against this exact image found **19
-blockers**. Besides the restart loop and unknown running image revision, the
-active configuration has unsafe bridge/broker logging, missing or unsafe auth
-and read-only settings, invalid production tokens/environment, unsafe or
-unverified order safeguards, and candidate-UID access failure on the configured
-data directory. The detailed sanitized findings are recorded in
+A fresh read-only preflight on 2026-12-12 against this exact candidate found
+**20 blockers**. It confirmed the bridge restart loop; unsafe logging on the
+active bridge and broker; a broker API that is not explicitly read-only; missing
+or unsafe authentication, environment, tokens, and order safeguards; and failed
+candidate-UID access checks for both the proposed data directory and active data
+mount. The detailed sanitized findings are recorded in
 [issue #12](https://github.com/excho0/ETrader/issues/12). No protected
 off-host backup/restore target or approved maintenance window is available.
 Do not migrate, restart, alter the active data permissions, or enable LIVE until
