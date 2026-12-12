@@ -354,6 +354,32 @@ def test_candidate_data_directory_is_checked_without_writing(returncode, expecte
     assert kwargs["timeout"] == 30
 
 
+@pytest.mark.parametrize(
+    ("probe_output", "expected_message"),
+    [
+        ("ETRADER_DATA_ACCESS:root_access",
+         "Candidate UID/GID cannot access the data-directory root; make the mount root traversable by the service identity."),
+        ("ETRADER_DATA_ACCESS:entry_access",
+         "Candidate UID/GID cannot read and write every regular file and directory under the data mount."),
+    ],
+)
+def test_candidate_access_diagnostic_identifies_root_or_contents_without_paths(probe_output, expected_message, monkeypatch):
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate",
+                        lambda _image: ("10001:10001", EXPECTED_REVISION))
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stdout=probe_output))
+
+    findings = _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, "/srv/private-data", EXPECTED_REVISION)
+
+    assert findings == [{
+        "severity": "blocker",
+        "code": "candidate_data_dir_access_unsafe",
+        "message": expected_message,
+    }]
+    assert "/srv/private-data" not in str(findings)
+
+
 def test_candidate_image_must_be_digest_pinned_and_data_path_absolute(monkeypatch):
     def unexpected(*_args, **_kwargs):
         raise AssertionError("candidate image should not be inspected")
