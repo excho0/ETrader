@@ -14,26 +14,26 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-12
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:4ea56f9a242393d9607d3df42058f8e5f220d0ab80b4e1f420d67cef6ff51007`,
-built from merged source revision `29f74998856a49fb7f03dbca864009abb9cdae7e`.
-Post-merge Bridge CI [#49022495330](https://github.com/excho0/ETrader/actions/runs/49022495330)
-and CodeQL [#49022495452](https://github.com/excho0/ETrader/actions/runs/49022495452)
-passed. The image's SLSA provenance ([attestation #80364532](https://github.com/excho0/ETrader/attestations/80364532))
-and SPDX SBOM ([attestation #80364559](https://github.com/excho0/ETrader/attestations/80364559))
+`ghcr.io/excho0/etrader/ib-bridge@sha256:21bb57f3af39b0a78d7c8f4fb4178ea8b7c625136bef22a093955a86db63d03e`,
+built from merged source revision `0e4d3deff79f6630ed96e32f3177b90f89988a56`.
+Post-merge Bridge CI [#49027481535](https://github.com/excho0/ETrader/actions/runs/49027481535)
+and CodeQL [#49027481656](https://github.com/excho0/ETrader/actions/runs/49027481656)
+passed. The image's SLSA provenance ([attestation #80377169](https://github.com/excho0/ETrader/attestations/80377169))
+and SPDX SBOM ([attestation #80377195](https://github.com/excho0/ETrader/attestations/80377195))
 were verified with `gh attestation verify` against this exact digest, source
 revision, `dev` ref, and repository workflow. CI also passed tests, dependency
 audit, the configured High/Critical image scan, isolated non-root execution,
-and container smoke checks. PR #730 makes unclassified logger records fail
-closed in the bridge's managed handlers. The candidate has not been deployed.
+and container smoke checks. PR #733 improves short futures-option risk
+reporting when strike metadata is unavailable. The candidate has not been deployed.
 The running bridge remains on its local image with an unknown source revision
 and is restarting.
 
-A fresh read-only preflight on 2026-12-12 against this exact candidate found
-**20 blockers**. It confirmed the bridge restart loop; unsafe logging on the
-active bridge and broker; a broker API that is not explicitly read-only; missing
-or unsafe authentication, environment, tokens, and order safeguards; and failed
-candidate-UID access checks for both the proposed data directory and active data
-mount. The detailed sanitized findings are recorded in
+Fresh read-only preflight on 2026-12-12 against this exact candidate and the
+active bridge data mount found **19 blockers**. It confirmed the bridge restart
+loop; unsafe logging on the active bridge and broker; a broker API that is not
+explicitly read-only; missing or unsafe authentication, environment, tokens,
+and order safeguards; and failed candidate-UID access to the active data mount.
+The detailed sanitized findings are recorded in
 [issue #12](https://github.com/excho0/ETrader/issues/12). No protected
 off-host backup/restore target or approved maintenance window is available.
 Do not migrate, restart, alter the active data permissions, or enable LIVE until

@@ -2999,8 +2999,7 @@ class TradingService:
                 elif quantity > 0 and estimated_mark_price is not None and estimated_mark_price >= 0:
                     option_downside_scenario = 'current_long_option_mark_value'
                     option_downside_estimate = abs(quantity) * estimated_mark_price * option_multiplier
-                elif (sec_type == 'FOP' and quantity < 0 and option_right in {'C', 'P'}
-                      and option_strike is not None):
+                elif sec_type == 'FOP' and quantity < 0 and option_right in {'C', 'P'}:
                     # Futures can move in either direction without a finite
                     # contract-level bound; a short futures option therefore
                     # has no finite downside estimate, regardless of right.
