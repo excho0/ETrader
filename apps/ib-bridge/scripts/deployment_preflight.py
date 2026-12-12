@@ -42,27 +42,33 @@ _REVISION = re.compile(r"^[0-9a-f]{40}$")
 _IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _REVISION_LABEL = "org.opencontainers.image.revision"
 _DATA_ACCESS_CHECK = """import os, stat, sys
+def reject(reason):
+    print("ETRADER_DATA_ACCESS:" + reason)
+    sys.exit(1)
+
 stack = [(\"/candidate\", 0)]
 visited = 0
 while stack:
     path, depth = stack.pop()
-    if depth > 16 or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
-        sys.exit(1)
+    if depth > 16:
+        reject("depth_limit")
+    if not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+        reject("root_access" if path == "/candidate" else "entry_access")
     try:
         with os.scandir(path) as entries:
             for entry in entries:
                 visited += 1
                 if visited > 10000 or entry.is_symlink():
-                    sys.exit(1)
+                    reject("unsafe_entry")
                 if entry.is_dir(follow_symlinks=False):
                     stack.append((entry.path, depth + 1))
                 elif entry.is_file(follow_symlinks=False):
                     if not os.access(entry.path, os.R_OK | os.W_OK):
-                        sys.exit(1)
+                        reject("entry_access")
                 else:
-                    sys.exit(1)
+                    reject("unsafe_entry")
     except OSError:
-        sys.exit(1)
+        reject("root_access" if path == "/candidate" else "entry_access")
 """
 _DATA_COPY_CHECK = r'''import hashlib, os, sys
 
@@ -412,7 +418,13 @@ def _candidate_findings(image: str | None, data_dir: str | None,
             add(code + "_unknown", message)
         else:
             if result.returncode != 0:
-                add(code + "_unsafe", message)
+                diagnostic = (getattr(result, "stdout", "") or "").strip()
+                if diagnostic == "ETRADER_DATA_ACCESS:root_access":
+                    add(code + "_unsafe", "Candidate UID/GID cannot access the data-directory root; make the mount root traversable by the service identity.")
+                elif diagnostic == "ETRADER_DATA_ACCESS:entry_access":
+                    add(code + "_unsafe", "Candidate UID/GID cannot read and write every regular file and directory under the data mount.")
+                else:
+                    add(code + "_unsafe", message)
 
     check_access(data_dir, "candidate_data_dir_access",
                  "Candidate UID/GID cannot read and write the configured bridge data directory.")
