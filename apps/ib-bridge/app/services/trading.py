@@ -572,12 +572,20 @@ class TradingService:
         try:
             async with self._request_lock:
                 contract, bars = await self._client.combo_contract_history(query)
-        except ValueError:
-            failed = True
-        else:
-            failed = False
-        if failed:
-            raise TradingValidationError("Combination history request failed")
+        except ValueError as exc:
+            message = str(exc) if str(exc).startswith("Unable to load historical bars:") else ""
+            broker_error_codes = sorted({int(code) for code in re.findall(r"\bcode (\d{1,6})\b", message)})
+            leg_history = await self.get_combo_leg_history(query)
+            return ComboHistoryResponse(
+                symbol=query.symbol.upper(), currency=query.currency.upper(), exchange=query.exchange.upper(),
+                legs=[leg.model_copy(update={"exchange": leg.exchange.upper()}) for leg in query.legs],
+                timeframe=query.timeframe, duration=query.duration, what_to_show=query.what_to_show.upper(),
+                use_rth=query.use_rth, total_bars=0, truncated=False, bars=[],
+                representation="independent_leg_histories", leg_history=leg_history,
+                broker_combo_error_codes=broker_error_codes,
+                notice=("IBKR did not return broker combination bars. Independent leg histories are provided when available; "
+                        "they are not synchronized, combined, or an execution quote."),
+            )
         selected = bars[-query.max_bars:]
         return ComboHistoryResponse(
             symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,

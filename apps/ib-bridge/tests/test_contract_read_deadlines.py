@@ -67,7 +67,7 @@ async def test_rest_contract_reads_use_operation_budgets(monkeypatch):
     await routes.generic_contract_history(generic_history, service, object())
 
     assert observed == [service.combo_quote_total_timeout_seconds(2),
-                        service.historical_request_timeout_seconds,
+                        service.historical_total_timeout_seconds(3),
                         service.historical_total_timeout_seconds(2),
                         service.historical_request_timeout_seconds]
 
@@ -100,7 +100,7 @@ async def test_mcp_contract_reads_use_operation_budgets(monkeypatch):
     await mcp_server.news_article(provider_code="BRF", article_id="1")
 
     assert observed == [service.combo_quote_total_timeout_seconds(2),
-                        service.historical_request_timeout_seconds,
+                        service.historical_total_timeout_seconds(3),
                         service.historical_total_timeout_seconds(2),
                         service.historical_request_timeout_seconds,
                         service.single_broker_request_timeout_seconds,
