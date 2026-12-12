@@ -761,23 +761,6 @@ class ComboHistoryRequest(ComboQuoteRequest):
     max_bars: int = Field(default=500, ge=1, le=5000)
 
 
-class ComboHistoryResponse(BaseModel):
-    symbol: str
-    currency: str
-    exchange: str
-    legs: list[ContractComboLeg]
-    timeframe: str
-    duration: str
-    what_to_show: str
-    use_rth: bool
-    total_bars: int
-    truncated: bool
-    bars: list[HistoricalBarResponse]
-    data_mode: str = "unknown"
-    notice: str = ("IBKR historical combo data is derived from leg data, not a separate traded combo history. "
-                   "Availability depends on contract, venue, entitlements and broker retention; response limits do not cap upstream data; not execution approval.")
-
-
 class GenericHistoryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     contract: ContractDiscoveryRequest
@@ -815,6 +798,26 @@ class ComboLegHistoryResponse(BaseModel):
     notice: str = ("Each leg is an independent broker history request, not a combo price or synchronized "
                    "execution quote. Bar timestamps, currencies and data availability can differ. "
                    "Results do not establish product risk, entitlement or execution support.")
+
+
+class ComboHistoryResponse(BaseModel):
+    symbol: str
+    currency: str
+    exchange: str
+    legs: list[ContractComboLeg]
+    timeframe: str
+    duration: str
+    what_to_show: str
+    use_rth: bool
+    total_bars: int
+    truncated: bool
+    bars: list[HistoricalBarResponse]
+    representation: Literal["broker_combo", "independent_leg_histories"] = "broker_combo"
+    leg_history: ComboLegHistoryResponse | None = None
+    broker_combo_error_codes: list[int] = Field(default_factory=list)
+    data_mode: str = "unknown"
+    notice: str = ("Broker-returned combination bars are derived from leg data, not a separate traded combo history. "
+                   "Availability depends on contract, venue, entitlements and broker retention; response limits do not cap upstream data; not execution approval.")
 
 
 class GenericHistoryResponse(BaseModel):
