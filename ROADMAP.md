@@ -2,11 +2,15 @@
 
 ETrader is a self-hosted Interactive Brokers bridge with REST and MCP interfaces. This roadmap separates source-code delivery from broker verification and deployment. A merged PR, passing CI, or published image does not establish that the running service is ready to trade.
 
-## Current readiness — 2026-12-11
+## Current readiness — 2026-12-12
 
 > **Production and LIVE trading are not ready.** The last recorded read-only runtime check (2026-12-10) found the bridge restarting and unsafe effective settings. There has been no fresh host check since; keep real orders disabled.
 
 The latest CI-published registry candidate is [`ghcr.io/excho0/etrader/ib-bridge@sha256:47f4e876948b00e0de898feccae31de15aced06a5f4b75450e061abd5e625be1`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), from merged source revision [`a078d581`](https://github.com/excho0/ETrader/commit/a078d5814ac9fb0cf8c9188fbd2a6622ca118322). Bridge CI [#48864522229](https://github.com/excho0/ETrader/actions/runs/48864522229) and CodeQL [#48864522117](https://github.com/excho0/ETrader/runs/150260167185) passed. The image has verified SLSA provenance ([attestation #80005532](https://github.com/excho0/ETrader/attestations/80005532)) and SPDX 2.3 SBOM ([attestation #80005583](https://github.com/excho0/ETrader/attestations/80005583)); both subjects match the pinned image digest. PR #722 redacts `uvicorn.app.*` loggers by default. Earlier risk-preview work remains advisory and does not establish custody, liquidity, broker-value freshness, complete product risk, or order authorization. The candidate has not been independently pulled or deployed, and there has been no fresh host preflight. No protected off-host backup/restore target or approved maintenance window is available; keep LIVE disabled.
+
+### TWS compatibility candidate — 2026-12-12
+
+A draft migration candidate pins upstream TWS `10.53.1c` to digest `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`. Cosign verification matched the upstream `publish.yml` workflow at `v10.53.1c-latest`; the OCI index supports amd64 and arm64. This clears the documented TWS major-version prerequisite for `ib_async` 3, but does not establish Paper connectivity or runtime readiness. Do not recreate TWS without the matching bridge migration, verified backup/restore, rollback, approved window, and fresh preflight.
 
 PRs #719 and #720 introduced the earlier event-contract explanation and candidate pin. PR #722 adds the application-logger redaction fix. Latest Bridge CI and CodeQL passed, and the image's provenance and SPDX attestations were verified against its exact digest. These results confirm source and image checks only; the candidate remains undeployed pending the production gates tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
 
