@@ -179,3 +179,28 @@ def isolate_other_controls_from_temporary_account_gate(monkeypatch):
     """Exercise existing controls independently; the real gate has dedicated tests."""
     from app.services.risk import account_value_execution_gate
     monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)
+
+
+def test_guard_storage_failure_never_enters_execution_scope(db, monkeypatch):
+    import sqlite3
+
+    original_execute_sql = database.execute_sql
+    entered = False
+
+    def fail_guard_insert(sql, *args, **kwargs):
+        if "INSERT INTO execution_guard" in sql:
+            raise sqlite3.OperationalError("disk I/O error")
+        return original_execute_sql(sql, *args, **kwargs)
+
+    monkeypatch.setattr(database, "execute_sql", fail_guard_insert)
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        with execution_guard.hold("storage-failure"):
+            entered = True
+
+    assert not entered
+    monkeypatch.setattr(database, "execute_sql", original_execute_sql)
+    assert original_execute_sql(
+        "SELECT COUNT(*) FROM execution_guard WHERE slot = 1"
+    ).fetchone()[0] == 0
+    with pytest.raises(TradingValidationError, match="durable execution guard"):
+        execution_guard.assert_owned()
