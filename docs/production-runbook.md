@@ -353,6 +353,16 @@ A copy on another local disk is a second local copy, not an off-host backup. If
 no approved destination or independently recoverable key exists, record the
 backup gate as incomplete and do not migrate the running services.
 
+## Cross-process execution guard
+
+Paper order submission, reduction, position close and cancellation paths acquire a durable execution guard before evaluating account and position risk. The guard is stored in the bridge SQLite database and paired with a POSIX liveness lock file. Database transactions end before broker I/O; guard ownership and database identity are checked again at broker side-effect boundaries.
+
+This coordinates only updated bridge processes that share the same reliable local SQLite database and lock-file semantics. Upgrade all workers together. Separate databases, older bridge processes, other broker API clients, manual TWS/Gateway activity, broker-side races, and network or distributed filesystem behavior are outside this guarantee. The guard does not establish freshness or completeness of broker account observations. Order replacement remains disabled, and OCA submission remains blocked pending its separate risk and recovery controls.
+
+A process exit can leave a durable guard. Do not delete the database row or lock file manually. Use the authenticated guard status diagnostic to inspect its phase and unresolved submission intents. Recovery is limited to an inactive `pre_effect` guard when the liveness lock can be acquired and there are no unresolved intents; the recovery is written to the audit log. The operator label is self-reported.
+
+Treat `effect_possible`, unknown or legacy phases, a changed or missing lock, and any unresolved intent as manual investigation. Reconcile broker orders, executions, account and position state before any recovery decision, and keep submissions blocked until the outcome is independently understood. A missing broker record does not prove that an order was never accepted.
+
 ## Broker startup synchronization limits
 
 The pinned `ib_async` startup path accepts only bounded initial observations.
