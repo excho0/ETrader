@@ -31,7 +31,21 @@ async def test_preserves_corrected_executions_and_signed_prices():
     assert [item.execution_id for item in result.executions] == ['e.01', 'e.02']
     assert [item.price for item in result.executions] == ['-2.5', '0']
     assert result.executions[0].multiplier == '100' and result.observed_count == 2
+    assert result.possible_correction_groups == [['e.01', 'e.02']]
     assert not result.history_complete and not result.authorizes_trading and not result.truncated
+
+
+async def test_correction_grouping_requires_matching_order_and_contract_identity():
+    rows = [fill(execution_id='e.01'), fill(execution_id='e.02')]
+    other_order = fill(execution_id='e.03')
+    other_order.execution.orderId = 11
+    other_contract = fill(execution_id='e.04')
+    other_contract.contract.conId = 456
+    unrelated_root = fill(execution_id='x.02')
+    result = await fake_service(rows + [other_order, other_contract, unrelated_root]).get_broker_execution_snapshot()
+    assert result.possible_correction_groups == [['e.01', 'e.02']]
+    assert len(result.executions) == 5
+    assert [row.execution_id for row in result.executions] == ['e.01', 'e.02', 'e.03', 'e.04', 'x.02']
 
 
 async def test_scope_validation_and_account_change_fail_closed():
@@ -66,7 +80,8 @@ async def test_snapshot_limit_is_explicit():
 
 
 async def test_bounded_snapshot_reports_count_as_lower_bound():
-    rows = tuple(fill(execution_id=f'e.{i}') for i in range(2000))
+    rows = (fill(execution_id='e.01'), fill(execution_id='e.02'),
+            *(fill(execution_id=f'x{i}.01') for i in range(1998)))
     service = fake_service([])
     async def snapshot(*, account):
         return BoundedExecutions(rows, 2001, True), True
@@ -74,6 +89,7 @@ async def test_bounded_snapshot_reports_count_as_lower_bound():
     result = await service.get_broker_execution_snapshot()
     assert len(result.executions) == 2000 and result.observed_count == 2001
     assert result.truncated and result.observed_count_is_lower_bound
+    assert result.possible_correction_groups == [['e.01', 'e.02']]
     assert not result.history_complete and not result.authorizes_trading
 
 

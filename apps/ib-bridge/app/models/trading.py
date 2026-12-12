@@ -1646,11 +1646,13 @@ class BrokerExecutionSnapshot(BaseModel):
     observed_count_is_lower_bound: bool = False
     truncated: bool
     executions: list[BrokerExecutionObservation]
+    possible_correction_groups: list[list[str]] = Field(default_factory=list)
     history_complete: bool = False
     authorizes_trading: bool = False
     notice: str = ("The request uses a bounded seven-day UTC lookback; returned history is limited by account permissions, API session and TWS/Gateway history settings; "
                    "an empty result is not proof of complete history. A separate client ID is used and may have different visibility. "
-                   "When truncated, observed_count is a lower bound. Mode reflects the connection target, not independent account verification. Corrections are separate records. "
+                   "When truncated, observed_count is a lower bound. Mode reflects the connection target, not independent account verification. "
+                   "Possible correction groups preserve the original records and IDs; they are not resolved or a count of effective fills. "
                    "Contract metadata, combination legs and delta-neutral terms may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
