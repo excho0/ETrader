@@ -126,6 +126,22 @@ def test_unclassified_application_loggers_are_redacted_by_default(tmp_path):
     assert output.count('Sensitive diagnostic details withheld') == 3
 
 
+def test_unclassified_third_party_loggers_are_redacted_from_stream_and_file(tmp_path, capsys):
+    path = tmp_path / 'third-party.log'
+    configure_logging('DEBUG', log_path=str(path))
+    marker = 'PRIVATE_DEPENDENCY_CANARY_897'
+    try:
+        raise RuntimeError(marker)
+    except RuntimeError:
+        logging.getLogger('unreviewed_dependency.transport').exception('payload=%s', marker)
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    text = path.read_text() + capsys.readouterr().err
+    assert marker not in text
+    assert 'Unclassified diagnostic details withheld' in text
+    assert 'RuntimeError' not in text
+
+
 def test_log_directory_files_and_rotations_are_private(tmp_path):
     path = tmp_path / 'private-logs' / 'bridge.log'
     configure_logging('DEBUG', log_path=str(path), max_bytes=100, backup_count=2)
