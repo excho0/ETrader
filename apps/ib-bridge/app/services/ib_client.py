@@ -1,11 +1,14 @@
 import asyncio
 import copy
+import dataclasses
 import logging
 import math
-import threading
+from collections import OrderedDict
+from decimal import Decimal
 from datetime import UTC, datetime
 from typing import Literal, TypedDict
 from ib_async import AccountValue, ComboLeg, Contract, ContractDetails, DeltaNeutralContract, Fill, IB, Order, OrderState, PnL, PnLSingle, PortfolioItem, Position, StartupFetch, StartupFetchALL, Ticker, Trade, util
+from ib_async._requests import ReqIdKey, SingletonKey, WhatIfKey
 
 from app.core.config import Settings
 from app.core.contract_types import DISCOVERY_ONLY_SEC_TYPES
@@ -18,15 +21,15 @@ from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
 from app.services.startup_sync_guard import guard_startup_sync
 from app.services.bounded_execution_collector import BoundedExecutions, observe_isolated_executions
+from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
+from app.services.risk_open_order_cache_guard import _valid_open_order, _valid_order_status
 
 
 _MAX_CONTRACT_DETAILS_CALLBACKS = 512
-_MAX_CONTRACT_DETAILS_FRAME_FIELDS = 512
 _MAX_CONTRACT_DETAILS_FRAME_CHARS = 16_384
 _MAX_SYMBOL_SAMPLE_DESCRIPTIONS = 4_096
 _MAX_SYMBOL_SAMPLE_TYPES_PER_DESCRIPTION = 128
 _MAX_SYMBOL_SAMPLE_TYPES_PER_FRAME = 16_384
-_MAX_SYMBOL_SAMPLE_FRAME_FIELDS = 65_536
 _MAX_SYMBOL_SAMPLE_FRAME_CHARS = 4_194_304
 _MAX_DEPTH_VENUES = 4_096
 _MAX_DEPTH_VENUE_FRAME_CHARS = 1_048_576
@@ -37,41 +40,58 @@ _CONTRACT_DETAILS_MESSAGE_IDS = (10, 18)  # contractDetails, bondContractDetails
 _SYMBOL_SAMPLES_MESSAGE_ID = 79  # symbolSamples
 
 
+def _valid_symbol_samples_proto(proto) -> bool:
+    if not proto.HasField("reqId") or not 0 < proto.reqId < 2_147_483_647:
+        return False
+    if len(proto.contractDescriptions) > _MAX_SYMBOL_SAMPLE_DESCRIPTIONS:
+        return False
+    total_types = 0
+    for description in proto.contractDescriptions:
+        if not description.HasField("contract"):
+            return False
+        contract = description.contract
+        strings = (contract.symbol, contract.secType, contract.lastTradeDateOrContractMonth,
+                   contract.right, contract.exchange, contract.primaryExch,
+                   contract.currency, contract.localSymbol, contract.tradingClass,
+                   contract.secIdType, contract.secId, contract.description, contract.issuerId,
+                   contract.comboLegsDescrip, contract.lastTradeDate)
+        if (not contract.secType or any(not isinstance(value, str) or len(value) > 256 for value in strings)
+                or len(contract.comboLegs) > 100):
+            return False
+        count = len(description.derivativeSecTypes)
+        total_types += count
+        if (count > _MAX_SYMBOL_SAMPLE_TYPES_PER_DESCRIPTION
+                or total_types > _MAX_SYMBOL_SAMPLE_TYPES_PER_FRAME
+                or any(not isinstance(value, str) or len(value) > 64 for value in description.derivativeSecTypes)):
+            return False
+    return True
+
+
 class _NewsArticleDecoderGuard:
-    """Bound article bodies before the pinned SDK materializes NewsArticle."""
+    """Bound article bodies before the SDK materializes NewsArticle."""
 
     _MESSAGE_ID = 83
 
     def __init__(self, decoder) -> None:
         self.decoder = decoder
-        self.original = decoder.handlers.get(self._MESSAGE_ID)
-        if not callable(self.original):
-            raise TradingConnectionError("News-article decoder is unavailable")
-        self.abandoned_req_ids: set[int] = set()
         self.failed = False
+        self.proto_guard = ProtobufDecoderGuard(
+            decoder, (self._MESSAGE_ID,), validators={self._MESSAGE_ID: self._valid},
+            max_payload_bytes={self._MESSAGE_ID: _MAX_NEWS_ARTICLE_CHARS + 256},
+            on_failure=lambda _message_id: setattr(self, "failed", True),
+        )
 
-    def decode(self, fields):
-        try:
-            if (not isinstance(fields, (list, tuple)) or len(fields) != 5
-                    or any(type(value) is not str for value in fields)
-                    or int(fields[0]) != 83):
-                raise ValueError
-            req_id, article_type = int(fields[2]), int(fields[3])
-            if not 0 < req_id < 2_147_483_647 or article_type not in (0, 1):
-                raise ValueError
-            if req_id in self.abandoned_req_ids:
-                self.abandoned_req_ids.discard(req_id)
-                return None
-            if (len(fields[4]) > _MAX_NEWS_ARTICLE_CHARS
-                    or sum(map(len, fields)) > _MAX_NEWS_ARTICLE_CHARS + 256):
-                raise ValueError
-            return self.original(fields)
-        except Exception:
-            self.failed = True
-            return None
+    @staticmethod
+    def _valid(proto):
+        return (proto.HasField("reqId") and 0 < proto.reqId < 2_147_483_647
+                and proto.HasField("articleType") and proto.articleType in (0, 1)
+                and proto.HasField("articleText") and len(proto.articleText) <= _MAX_NEWS_ARTICLE_CHARS)
 
     def intact(self) -> bool:
-        return self.decoder.handlers.get(self._MESSAGE_ID) == self.decode
+        return self.proto_guard.intact()
+
+    def restore(self) -> None:
+        self.proto_guard.restore()
 
 
 class _MarketDepthVenueDecoderGuard:
@@ -81,45 +101,31 @@ class _MarketDepthVenueDecoderGuard:
 
     def __init__(self, decoder) -> None:
         self.decoder = decoder
-        self.original = decoder.handlers.get(self._MESSAGE_ID)
-        if not callable(self.original):
-            raise TradingConnectionError("Market-depth venue decoder is unavailable")
         self.failed = False
-        self.in_request = False
         self.poisoned = False
+        self.proto_guard = ProtobufDecoderGuard(
+            decoder, (self._MESSAGE_ID,), validators={self._MESSAGE_ID: self._valid},
+            max_payload_bytes={self._MESSAGE_ID: _MAX_DEPTH_VENUE_FRAME_CHARS},
+            on_failure=lambda _message_id: setattr(self, "failed", True),
+        )
 
-    def decode(self, fields):
-        # This response has no request ID. Once our request is retired after a
-        # timeout, discard its late reply instead of completing a later future.
-        if self.poisoned:
-            return None
-        if not self.in_request:
-            return self.original(fields)
-        try:
-            if (not isinstance(fields, (list, tuple)) or len(fields) < 2
-                    or len(fields) > 2 + _MAX_DEPTH_VENUES * 5
-                    or any(type(value) is not str for value in fields)):
-                raise ValueError
-            if sum(map(len, fields)) > _MAX_DEPTH_VENUE_FRAME_CHARS:
-                raise ValueError
-            if int(fields[0]) != 80:
-                raise ValueError
-            count = int(fields[1])
-            if not 0 <= count <= _MAX_DEPTH_VENUES or len(fields) != 2 + count * 5:
-                raise ValueError
-            if any(len(value) > 256 for value in fields[2:]):
-                raise ValueError
-            for index in range(6, len(fields), 5):
-                int(fields[index])
-            return self.original(fields)
-        except Exception:
-            # Decoder.interpret otherwise logs malformed raw frames and
-            # suppresses parsing failures, potentially ending with partial rows.
-            self.failed = True
-            return None
+    @staticmethod
+    def _valid(proto):
+        if len(proto.depthMarketDataDescriptions) > _MAX_DEPTH_VENUES:
+            return False
+        for item in proto.depthMarketDataDescriptions:
+            if any(len(getattr(item, name)) > 256 for name in
+                   ("exchange", "secType", "listingExch", "serviceDataType")):
+                return False
+            if item.HasField("aggGroup") and item.aggGroup < 0:
+                return False
+        return True
 
     def intact(self) -> bool:
-        return self.decoder.handlers.get(self._MESSAGE_ID) == self.decode
+        return self.proto_guard.intact()
+
+    def restore(self) -> None:
+        self.proto_guard.restore()
 
 
 class _NewsProvidersDecoderGuard:
@@ -129,94 +135,162 @@ class _NewsProvidersDecoderGuard:
 
     def __init__(self, decoder) -> None:
         self.decoder = decoder
-        self.original = decoder.handlers.get(self._MESSAGE_ID)
-        if not callable(self.original):
-            raise TradingConnectionError("News-provider decoder is unavailable")
         self.failed = False
-        self.in_request = False
         self.poisoned = False
+        self.proto_guard = ProtobufDecoderGuard(
+            decoder, (self._MESSAGE_ID,), validators={self._MESSAGE_ID: self._valid},
+            max_payload_bytes={self._MESSAGE_ID: _MAX_NEWS_PROVIDER_FRAME_CHARS},
+            on_failure=lambda _message_id: setattr(self, "failed", True),
+        )
 
-    def decode(self, fields):
-        if self.poisoned:
-            return None
-        if not self.in_request:
-            return self.original(fields)
-        try:
-            if (not isinstance(fields, (list, tuple)) or len(fields) < 2
-                    or len(fields) > 2 + _MAX_NEWS_PROVIDER_ROWS * 2
-                    or any(type(value) is not str for value in fields)):
-                raise ValueError
-            if sum(map(len, fields)) > _MAX_NEWS_PROVIDER_FRAME_CHARS or int(fields[0]) != 85:
-                raise ValueError
-            count = int(fields[1])
-            if not 0 <= count <= _MAX_NEWS_PROVIDER_ROWS or len(fields) != 2 + count * 2:
-                raise ValueError
-            for index in range(2, len(fields), 2):
-                if len(fields[index]) > 128 or len(fields[index + 1]) > 512:
-                    raise ValueError
-            return self.original(fields)
-        except Exception:
-            # Prevent Decoder.interpret from logging a raw malformed frame or
-            # completing the shared catalog future with partial provider rows.
-            self.failed = True
-            return None
+    @staticmethod
+    def _valid(proto):
+        if len(proto.newsProviders) > _MAX_NEWS_PROVIDER_ROWS:
+            return False
+        return all(len(item.providerCode) <= 128 and len(item.providerName) <= 512
+                   and bool(item.providerCode) for item in proto.newsProviders)
 
     def intact(self) -> bool:
-        return self.decoder.handlers.get(self._MESSAGE_ID) == self.decode
+        return self.proto_guard.intact()
+
+    def restore(self) -> None:
+        self.proto_guard.restore()
 
 
-def _contract_details_frame_is_bounded(fields: object) -> bool:
-    """Reject oversized broker rows before they become cached Python objects."""
-    if not isinstance(fields, (list, tuple)) or len(fields) > _MAX_CONTRACT_DETAILS_FRAME_FIELDS:
+def _contract_details_value_is_bounded(value: object, *, depth: int = 0,
+                                       budget: list[int] | None = None,
+                                       chars: list[int] | None = None) -> bool:
+    """Bound decoded contract metadata before it enters request caches."""
+    budget = [0] if budget is None else budget
+    chars = [0] if chars is None else chars
+    budget[0] += 1
+    if budget[0] > 2_048 or depth > 8:
         return False
-    chars = 0
-    for value in fields:
-        if type(value) is not str:
-            return False
-        chars += len(value)
-        if chars > _MAX_CONTRACT_DETAILS_FRAME_CHARS:
-            return False
-    return True
+    if value is None or type(value) is bool:
+        return True
+    if type(value) is int:
+        return -(2**63) <= value < 2**63
+    if type(value) is float:
+        return math.isfinite(value)
+    if isinstance(value, Decimal):
+        return value.is_finite()
+    if isinstance(value, str):
+        chars[0] += len(value)
+        return len(value) <= _MAX_CONTRACT_DETAILS_FRAME_CHARS and chars[0] <= _MAX_CONTRACT_DETAILS_FRAME_CHARS
+    if isinstance(value, (list, tuple)):
+        return len(value) <= _MAX_CONTRACT_DETAILS_CALLBACKS and all(
+            _contract_details_value_is_bounded(item, depth=depth + 1, budget=budget, chars=chars)
+            for item in value
+        )
+    if dataclasses.is_dataclass(value):
+        return all(
+            _contract_details_value_is_bounded(getattr(value, field.name), depth=depth + 1,
+                                               budget=budget, chars=chars)
+            for field in dataclasses.fields(value)
+        )
+    # ib_async contract details should consist only of dataclasses, primitive
+    # values and bounded sequences. Unknown shapes are rejected closed.
+    return False
 
 
-def _symbol_samples_frame_is_bounded(fields: object, server_version: int) -> bool:
-    """Bound message 79 before ib_async builds all ContractDescription rows."""
-    if (not isinstance(fields, (list, tuple)) or len(fields) < 3
-            or len(fields) > _MAX_SYMBOL_SAMPLE_FRAME_FIELDS):
-        return False
-    chars = 0
-    for value in fields:
-        if type(value) is not str:
-            return False
-        chars += len(value)
-        if chars > _MAX_SYMBOL_SAMPLE_FRAME_CHARS:
-            return False
-    try:
-        if int(fields[0]) != 79 or not 0 < int(fields[1]) < 2_147_483_647:
-            return False
-        count = int(fields[2])
-        if not 0 <= count <= _MAX_SYMBOL_SAMPLE_DESCRIPTIONS:
-            return False
-        cursor = 3
-        total_types = 0
-        extra_fields = 2 if server_version >= 176 else 0
-        for _ in range(count):
-            if len(fields) - cursor < 6:
-                return False
-            con_id = int(fields[cursor])
-            type_count = int(fields[cursor + 5])
-            if (not 0 <= con_id < 2_147_483_647
-                    or not 0 <= type_count <= _MAX_SYMBOL_SAMPLE_TYPES_PER_DESCRIPTION):
-                return False
-            total_types += type_count
-            if total_types > _MAX_SYMBOL_SAMPLE_TYPES_PER_FRAME:
-                return False
-            cursor += 6 + type_count + extra_fields
-            if cursor > len(fields):
-                return False
-        return cursor == len(fields)
-    except (IndexError, TypeError, ValueError, OverflowError):
-        return False
+class _ContractDetailsCallbackGuard:
+    """Bound ib_async 3.x protobuf contract callbacks before request caching."""
+
+    def __init__(self, wrapper, decoder, generation: int) -> None:
+        self.wrapper = wrapper
+        self.decoder = decoder
+        self.generation = generation
+        self.original_details = wrapper.contractDetails
+        self.original_bond_details = wrapper.bondContractDetails
+        self.original_end = wrapper.contractDetailsEnd
+        self.original_process = decoder.processProtoBuf
+        self.request_id: int | None = None
+        self.request_key = None
+        self.callback_count = 0
+        self.malformed = False
+        self.overflow = False
+
+        def details(req_id, item):
+            if req_id != self.request_id:
+                return self.original_details(req_id, item)
+            if (type(req_id) is not int or req_id <= 0 or not isinstance(item, ContractDetails)
+                    or not _contract_details_value_is_bounded(item)):
+                self.malformed = True
+                return None
+            if self.callback_count >= _MAX_CONTRACT_DETAILS_CALLBACKS:
+                self.overflow = True
+                return None
+            self.callback_count += 1
+            return self.original_details(req_id, item)
+
+        def bond_details(req_id, item):
+            if req_id != self.request_id:
+                return self.original_bond_details(req_id, item)
+            if (type(req_id) is not int or req_id <= 0 or not isinstance(item, ContractDetails)
+                    or not _contract_details_value_is_bounded(item)):
+                self.malformed = True
+                return None
+            if self.callback_count >= _MAX_CONTRACT_DETAILS_CALLBACKS:
+                self.overflow = True
+                return None
+            self.callback_count += 1
+            return self.original_bond_details(req_id, item)
+
+        def end(req_id):
+            if req_id != self.request_id:
+                return self.original_end(req_id)
+            if self.malformed:
+                self.wrapper.requests.set_error(self.request_key, TradingConnectionError(
+                    "Broker returned malformed contract-details data"))
+                return None
+            if self.overflow:
+                self.wrapper.requests.set_error(self.request_key, TradingValidationError(
+                    "Broker returned more than 512 contract details; narrow the query"))
+                return None
+            return self.original_end(req_id)
+
+        def process_proto_buf(message_id, payload):
+            if (message_id in _CONTRACT_DETAILS_MESSAGE_IDS and self.request_id is not None
+                    and (not isinstance(payload, bytes) or len(payload) > _MAX_CONTRACT_DETAILS_FRAME_CHARS)):
+                self.malformed = True
+                return None
+            return self.original_process(message_id, payload)
+
+        self.details_callback = details
+        self.bond_details_callback = bond_details
+        self.end_callback = end
+        self.process_callback = process_proto_buf
+        wrapper.contractDetails = details
+        wrapper.bondContractDetails = bond_details
+        wrapper.contractDetailsEnd = end
+        decoder.processProtoBuf = process_proto_buf
+
+    def bind_request(self, request) -> None:
+        for pending in self.wrapper.requests:
+            if pending.future is request:
+                request_id = getattr(pending.key, "reqId", None)
+                if type(request_id) is int and request_id > 0:
+                    self.request_id = request_id
+                    self.request_key = pending.key
+                    return
+        if isinstance(request, asyncio.Future):
+            raise TradingConnectionError("Contract details request identity is unavailable")
+
+    def intact(self) -> bool:
+        return (self.wrapper.contractDetails is self.details_callback
+                and self.wrapper.bondContractDetails is self.bond_details_callback
+                and self.wrapper.contractDetailsEnd is self.end_callback
+                and self.decoder.processProtoBuf is self.process_callback)
+
+    def restore(self) -> None:
+        if self.wrapper.contractDetails is self.details_callback:
+            self.wrapper.contractDetails = self.original_details
+        if self.wrapper.bondContractDetails is self.bond_details_callback:
+            self.wrapper.bondContractDetails = self.original_bond_details
+        if self.wrapper.contractDetailsEnd is self.end_callback:
+            self.wrapper.contractDetailsEnd = self.original_end
+        if self.decoder.processProtoBuf is self.process_callback:
+            self.decoder.processProtoBuf = self.original_process
 
 
 class QuoteResult(TypedDict):
@@ -272,17 +346,18 @@ class IBGatewayClient:
         self._depth_venues_decoder = None
         self._depth_venues_decoder_guard: _MarketDepthVenueDecoderGuard | None = None
         self._market_data_lock = asyncio.Lock()
+        self._ticker_metadata: OrderedDict[Ticker, dict[str, object]] = OrderedDict()
         self._symbol_search_lock = asyncio.Lock()
         self._symbol_search_broker = None
         self._symbol_search_wrapper = None
         self._symbol_search_original = None
         self._symbol_search_decoder = None
-        self._symbol_search_original_decoder = None
+        self._symbol_search_proto_guard = None
         self._last_symbol_search_at: float | None = None
         self._symbol_search_generation: int | None = None
         self._symbol_search_pending: dict[int, tuple[object, object]] = {}
+        self._symbol_search_abandoned_ids: set[int] = set()
         self._symbol_search_used_ids: set[int] = set()
-        self._symbol_search_decode_errors: set[int] = set()
         self._paper_whatif_lock = asyncio.Lock()
         self._paper_whatif_poisoned_generation: int | None = None
         self._paper_whatif_last_request: float | None = None
@@ -720,39 +795,23 @@ class IBGatewayClient:
             if self._risk_open_order_cache_guard is not None:
                 self._risk_open_order_cache_guard.require_healthy(generation)
             decoder = broker.client.decoder
-            handlers = decoder.handlers
-            open_order_handler = handlers.get(5)  # openOrder
-            if not callable(open_order_handler):
-                self._observation_poisoned_generation = generation
-                raise TradingValidationError("Broker order snapshot decoder is unavailable")
-            decoder_errors: list[bool] = []
-
-            def guarded_open_order(fields):
-                try:
-                    return open_order_handler(fields)
-                except Exception:
-                    # Decoder.interpret logs and suppresses callback errors by
-                    # default. Do not expose the order frame or accept a partial
-                    # risk snapshot when one open-order row could not be parsed.
-                    decoder_errors.append(True)
-                    return None
+            snapshot_guard = None
+            if self._risk_open_order_cache_guard is None:
+                snapshot_guard = ProtobufDecoderGuard(
+                    decoder, (5, 3), validators={5: _valid_open_order, 3: _valid_order_status}
+                )
 
             try:
                 before = list(broker.openTrades())
                 if self._ib is not broker or self._session_generation != generation or not self.is_connected():
                     raise SessionChanged()
-                if self._risk_open_order_cache_guard is None:
-                    handlers[5] = guarded_open_order
-                try:
-                    snapshot = await asyncio.wait_for(broker.reqAllOpenOrdersAsync(),
-                                                      timeout=self._settings.ib_request_timeout_seconds)
-                finally:
-                    if (self._risk_open_order_cache_guard is None
-                            and handlers.get(5) is guarded_open_order):
-                        handlers[5] = open_order_handler
+                snapshot = await asyncio.wait_for(broker.reqAllOpenOrdersAsync(),
+                                                  timeout=self._settings.ib_request_timeout_seconds)
                 if self._risk_open_order_cache_guard is not None:
                     self._risk_open_order_cache_guard.require_healthy(generation)
-                elif decoder_errors or handlers.get(5) is not open_order_handler:
+                elif snapshot_guard is not None and (
+                    snapshot_guard.failed or not snapshot_guard.intact()
+                ):
                     raise ValueError("Broker returned malformed open-order data")
                 if not isinstance(snapshot, (list, tuple)):
                     raise ValueError("Broker returned no snapshot")
@@ -770,6 +829,9 @@ class IBGatewayClient:
             except Exception:
                 self._observation_poisoned_generation = generation
                 raise TradingValidationError("Broker order snapshot failed; reconnect before retrying") from None
+            finally:
+                if snapshot_guard is not None:
+                    snapshot_guard.restore()
             # ib_async commonly returns the same Trade object through both
             # paths. Distinct objects are retained, even if duplicated, to
             # avoid accidentally dropping a real order under ambiguous IDs.
@@ -801,8 +863,11 @@ class IBGatewayClient:
         except Exception:
             return False
 
-    async def request_execution_snapshot(self, *, account: str) -> tuple[BoundedExecutions, bool]:
+    async def request_execution_snapshot(self, *, account: str,
+                                         include_completed_orders: bool = False) -> tuple[BoundedExecutions, bool]:
         """Read bounded observations on a reserved connection to the same target."""
+        if type(include_completed_orders) is not bool:
+            raise ValueError("include_completed_orders must be a boolean")
         async with self._execution_snapshot_lock:
             await self.ensure_connected()
             broker = self._ib
@@ -821,7 +886,8 @@ class IBGatewayClient:
             self._execution_snapshot_last_request = now
             result, revision_supported = await observe_isolated_executions(
                 host=host, port=port, client_id=observer_id, account=account,
-                timeout=self._settings.ib_request_timeout_seconds)
+                timeout=self._settings.ib_request_timeout_seconds,
+                include_completed_orders=include_completed_orders)
             if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
                     or (self._connected_host, self._connected_port, self._connected_mode) != (host, port, mode)):
                 raise TradingConnectionError("Broker session changed during execution snapshot")
@@ -838,18 +904,18 @@ class IBGatewayClient:
                 self._risk_pnl_cache_guard.require_healthy(generation)
             if self._generic_pnl_poisoned_generation == generation:
                 raise TradingValidationError("P&L observation requires reconnect")
-            key = (account, model_code) if con_id is None else (account, model_code, con_id)
-            candidates = self._ib.pnl(account) if con_id is None else self._ib.pnlSingle(account, conId=con_id)
-            existing = [p for p in candidates if p.account == account and p.modelCode == model_code
-                        and (con_id is None or p.conId == con_id)]
+            subscriptions = self._ib.wrapper.subscriptions
+            existing_sub = (subscriptions.get_pnl(account, model_code) if con_id is None
+                            else subscriptions.get_pnl_single(account, model_code, con_id))
+            existing = None if existing_sub is None else (existing_sub.pnl if con_id is None
+                                                           else existing_sub.pnlSingle)
             event = self._ib.pnlEvent if con_id is None else self._ib.pnlSingleEvent
-            if len(existing) > 1:
-                raise TradingValidationError("Ambiguous P&L subscription")
             changed = asyncio.Event()
             target = None
             observed = None
             received = None
             created = False
+            created_sub = None
             def on_update(value):
                 nonlocal observed, received
                 if value is target:
@@ -858,8 +924,8 @@ class IBGatewayClient:
                     changed.set()
             event.connect(on_update)
             try:
-                if existing:
-                    target = existing[0]
+                if existing is not None:
+                    target = existing
                 else:
                     if len(self._ib.pnl()) + len(self._ib.pnlSingle()) >= self._settings.pnl_max_active_subscriptions:
                         raise TradingValidationError("P&L subscription limit reached")
@@ -872,6 +938,12 @@ class IBGatewayClient:
                         request_failed = True
                     if request_failed:
                         raise TradingValidationError("P&L subscription request failed")
+                    created_sub = (subscriptions.get_pnl(account, model_code) if con_id is None
+                                   else subscriptions.get_pnl_single(account, model_code, con_id))
+                    if (created_sub is None or (created_sub.pnl if con_id is None
+                                                else created_sub.pnlSingle) is not target):
+                        self._generic_pnl_poisoned_generation = generation
+                        raise TradingValidationError("P&L subscription identity changed")
                 try:
                     await asyncio.wait_for(changed.wait(), timeout=self._settings.ib_market_data_timeout_seconds)
                 except TimeoutError:
@@ -883,12 +955,11 @@ class IBGatewayClient:
                 event.disconnect(on_update)
                 if created and self.is_connected() and self._session_generation == generation:
                     try:
-                        wrapper = self._ib.wrapper
-                        key_map = wrapper.pnlKey2ReqId if con_id is None else wrapper.pnlSingleKey2ReqId
-                        object_map = wrapper.reqId2PnL if con_id is None else wrapper.reqId2PnlSingle
-                        req_id = key_map.get(key)
-                        if req_id is not None:
-                            if target is not None and object_map.get(req_id) is not target:
+                        current_sub = (subscriptions.get_pnl(account, model_code) if con_id is None
+                                       else subscriptions.get_pnl_single(account, model_code, con_id))
+                        if current_sub is not None:
+                            current_value = current_sub.pnl if con_id is None else current_sub.pnlSingle
+                            if target is not None and (current_sub is not created_sub or current_value is not target):
                                 raise RuntimeError("Subscription identity changed")
                             if con_id is None:
                                 self._ib.cancelPnL(account, model_code)
@@ -934,19 +1005,15 @@ class IBGatewayClient:
             if (not self.is_connected() or self._session_generation != expected_generation
                     or accounts != expected_accounts or account not in accounts):
                 raise TradingValidationError("Broker session changed before P&L cancellation")
-            candidates = self._ib.pnl(account) if con_id is None else self._ib.pnlSingle(account, conId=con_id)
-            matches = [item for item in candidates if item.account == account and item.modelCode == model_code
-                       and (con_id is None or item.conId == con_id)]
-            if len(matches) > 1:
-                raise TradingValidationError("Ambiguous broker P&L subscription")
-            if not matches:
+            subscriptions = self._ib.wrapper.subscriptions
+            subscription = (subscriptions.get_pnl(account, model_code) if con_id is None
+                            else subscriptions.get_pnl_single(account, model_code, con_id))
+            if subscription is None:
                 return False
-            key = (account, model_code) if con_id is None else (account, model_code, con_id)
-            wrapper = self._ib.wrapper
-            key_map = wrapper.pnlKey2ReqId if con_id is None else wrapper.pnlSingleKey2ReqId
-            object_map = wrapper.reqId2PnL if con_id is None else wrapper.reqId2PnlSingle
-            req_id = key_map.get(key)
-            if req_id is None or object_map.get(req_id) is not matches[0]:
+            current = subscription.pnl if con_id is None else subscription.pnlSingle
+            matches = self._ib.pnl(account) if con_id is None else self._ib.pnlSingle(account, conId=con_id)
+            if not any(item is current and item.account == account and item.modelCode == model_code
+                       and (con_id is None or item.conId == con_id) for item in matches):
                 self._generic_pnl_poisoned_generation = expected_generation
                 raise TradingValidationError("P&L subscription identity changed; reconnect before retrying")
             failed = False
@@ -958,6 +1025,12 @@ class IBGatewayClient:
             except Exception:
                 self._generic_pnl_poisoned_generation = expected_generation
                 failed = True
+            if not failed:
+                current_sub = (subscriptions.get_pnl(account, model_code) if con_id is None
+                               else subscriptions.get_pnl_single(account, model_code, con_id))
+                if current_sub is subscription:
+                    self._generic_pnl_poisoned_generation = expected_generation
+                    failed = True
             if failed:
                 raise TradingValidationError("P&L cancellation failed; reconnect before retrying")
             if not self.is_connected() or self._session_generation != expected_generation:
@@ -997,9 +1070,8 @@ class IBGatewayClient:
             if self._news_providers_decoder is not decoder:
                 previous = self._news_providers_decoder_guard
                 if previous is not None and previous.intact():
-                    previous.decoder.handlers[_NewsProvidersDecoderGuard._MESSAGE_ID] = previous.original
+                    previous.restore()
                 guard = _NewsProvidersDecoderGuard(decoder)
-                decoder.handlers[_NewsProvidersDecoderGuard._MESSAGE_ID] = guard.decode
                 self._news_providers_decoder = decoder
                 self._news_providers_decoder_guard = guard
             guard = self._news_providers_decoder_guard
@@ -1008,16 +1080,13 @@ class IBGatewayClient:
                 raise TradingConnectionError("News-provider decoder changed; reconnect before retrying")
             if guard.poisoned and self._news_providers_poisoned_generation != generation:
                 guard.poisoned = False
-            key = "newsProviders"
-            if key in broker.wrapper._futures or key in broker.wrapper._results:
+                guard.failed = False
+            key = SingletonKey("newsProviders")
+            if broker.wrapper.requests.answering(key):
                 raise TradingConnectionError("News-provider request already in progress")
-            guard.failed = False
-            guard.in_request = True
             request = None
-            future = None
             try:
                 request = broker.reqNewsProvidersAsync()
-                future = broker.wrapper._futures.get(key)
                 rows = await asyncio.wait_for(request, timeout=timeout)
                 if rows is None or guard.failed or not guard.intact():
                     raise TradingConnectionError("Broker returned malformed news-provider data")
@@ -1028,14 +1097,17 @@ class IBGatewayClient:
                 self._news_providers_poisoned_generation = generation
                 guard.poisoned = True
                 raise
+            except asyncio.TimeoutError:
+                self._news_providers_poisoned_generation = generation
+                guard.poisoned = True
+                raise TradingConnectionError("News-provider request timed out; reconnect before retrying") from None
             except Exception:
                 self._news_providers_poisoned_generation = generation
                 guard.poisoned = True
                 raise TradingConnectionError("News-provider request failed; reconnect before retrying") from None
             finally:
-                guard.in_request = False
-                if future is not None and broker.wrapper._futures.get(key) is future:
-                    broker.wrapper._endReq(key, success=False)
+                if request is not None and request.cancelled():
+                    self._news_providers_poisoned_generation = generation
         finally:
             self._news_providers_lock.release()
 
@@ -1063,9 +1135,13 @@ class IBGatewayClient:
                 raise TradingValidationError("Historical-news result limit is invalid")
 
             req_id = broker.client.getReqId()
+            request_key = ReqIdKey(req_id) if type(req_id) is int and req_id > 0 else None
+            if (request_key is None or req_id >= 2_147_483_647
+                    or broker.wrapper.requests.answering(request_key)):
+                raise TradingConnectionError("Historical-news request identity is invalid")
             guard.begin_news_request(req_id, total_results)
             try:
-                future = broker.wrapper.startReq(req_id)
+                future = broker.wrapper.requests.open(request_key, container=[]).future
             except Exception:
                 guard.finish_news_request(req_id)
                 raise TradingConnectionError("Historical-news request could not be initialized") from None
@@ -1076,6 +1152,7 @@ class IBGatewayClient:
                     errors.append(code)
 
             broker.errorEvent.connect(on_error)
+            sent = False
             try:
                 broker.client.reqHistoricalNews(
                     req_id,
@@ -1086,6 +1163,7 @@ class IBGatewayClient:
                     total_results,
                     [],
                 )
+                sent = True
                 payload = await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
                 guard.require_news_healthy(generation, req_id)
                 if errors:
@@ -1098,18 +1176,42 @@ class IBGatewayClient:
             except asyncio.CancelledError:
                 self._historical_news_poisoned_generation = generation
                 guard.finish_news_request(req_id, abandoned=True)
+                if future is not None and not future.done():
+                    if sent:
+                        future.cancel("historical-news request abandoned")
+                    else:
+                        broker.wrapper.requests.cancel(request_key, "historical-news request not sent", sent=False)
                 raise
             except asyncio.TimeoutError:
                 self._historical_news_poisoned_generation = generation
                 guard.finish_news_request(req_id, abandoned=True)
+                if future is not None and not future.done():
+                    if sent:
+                        future.cancel("historical-news request timed out")
+                    else:
+                        broker.wrapper.requests.cancel(request_key, "historical-news request not sent", sent=False)
                 raise TradingConnectionError("Broker historical-news request timed out; reconnect before retrying") from None
             except TradingConnectionError:
                 self._historical_news_poisoned_generation = generation
                 guard.finish_news_request(req_id, abandoned=not future.done())
+                if future is not None and not future.done():
+                    if sent:
+                        future.cancel("historical-news request failed")
+                    else:
+                        broker.wrapper.requests.cancel(request_key, "historical-news request not sent", sent=False)
                 raise
             except Exception:
                 self._historical_news_poisoned_generation = generation
                 guard.finish_news_request(req_id, abandoned=not future.done())
+                if future is not None and not future.done():
+                    if sent:
+                        future.cancel("historical-news request failed")
+                    else:
+                        broker.wrapper.requests.cancel(request_key, "historical-news request not sent", sent=False)
+                try:
+                    guard.require_news_healthy(generation, req_id)
+                except TradingConnectionError:
+                    raise
                 raise TradingConnectionError("Broker historical-news request failed; reconnect before retrying") from None
             finally:
                 broker.errorEvent.disconnect(on_error)
@@ -1141,40 +1243,38 @@ class IBGatewayClient:
             if self._news_article_decoder is not decoder:
                 previous = self._news_article_decoder_guard
                 if previous is not None and previous.intact():
-                    previous.decoder.handlers[_NewsArticleDecoderGuard._MESSAGE_ID] = previous.original
+                    previous.restore()
                 guard = _NewsArticleDecoderGuard(decoder)
-                decoder.handlers[_NewsArticleDecoderGuard._MESSAGE_ID] = guard.decode
                 self._news_article_decoder, self._news_article_decoder_guard = decoder, guard
             guard = self._news_article_decoder_guard
             if guard is None or not guard.intact():
                 self._news_article_poisoned_generation = generation
                 raise TradingConnectionError("News-article decoder changed; reconnect before retrying")
             if self._news_article_guard_generation != generation:
-                guard.abandoned_req_ids.clear()
+                guard.failed = False
                 self._news_article_guard_generation = generation
-            req_id = broker.client.getReqId()
             guard.failed = False
-            future = broker.wrapper.startReq(req_id)
-            broker.client.reqNewsArticle(req_id, provider_code, article_id, [])
+            future = broker.reqNewsArticleAsync(provider_code, article_id, [])
             try:
-                result = await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
+                result = await asyncio.wait_for(future, timeout=timeout)
                 if guard.failed or not self.is_connected() or self._session_generation != generation:
                     self._news_article_poisoned_generation = generation
                     raise TradingConnectionError("Broker returned an invalid news-article response")
                 return result
             except asyncio.CancelledError:
                 self._news_article_poisoned_generation = generation
-                guard.abandoned_req_ids.add(req_id)
                 raise
             except asyncio.TimeoutError:
                 self._news_article_poisoned_generation = generation
-                guard.abandoned_req_ids.add(req_id)
                 raise TradingConnectionError(
                     "Broker news-article request timed out; reconnect before retrying"
                 ) from None
-            finally:
-                broker.wrapper._futures.pop(req_id, None)
-                broker.wrapper._results.pop(req_id, None)
+            except TradingConnectionError:
+                self._news_article_poisoned_generation = generation
+                raise
+            except Exception:
+                self._news_article_poisoned_generation = generation
+                raise TradingConnectionError("Broker news-article request failed; reconnect before retrying") from None
         finally:
             self._news_article_lock.release()
 
@@ -1252,67 +1352,14 @@ class IBGatewayClient:
             if not self.is_connected() or type(generation) is not int or generation <= 0:
                 raise TradingConnectionError("Contract details session is unavailable")
 
-            decoder = broker.client.decoder
-            handlers = decoder.handlers
-            message_ids = _CONTRACT_DETAILS_MESSAGE_IDS
-            originals = {message_id: handlers.get(message_id) for message_id in message_ids}
-            if any(not callable(handler) for handler in originals.values()):
-                raise TradingConnectionError("Contract details decoder is unavailable")
-
-            decoder_errors: list[bool] = []
-            callback_count = 0
-            overflow = False
-            callback_lock = threading.Lock()
-            request_id: int | None = None
+            guard = _ContractDetailsCallbackGuard(broker.wrapper, broker.client.decoder, generation)
             request = None
             keep_guards = False
-            guards = {}
-            for message_id, original in originals.items():
-                def guarded(fields, _original=original):
-                    nonlocal callback_count, overflow
-                    if not _contract_details_frame_is_bounded(fields):
-                        decoder_errors.append(True)
-                        return None
-                    try:
-                        callback_request_id = int(fields[1])
-                    except (IndexError, TypeError, ValueError):
-                        decoder_errors.append(True)
-                        return None
-                    if request_id is not None and callback_request_id != request_id:
-                        return _original(fields)
-                    try:
-                        with callback_lock:
-                            if callback_count >= _MAX_CONTRACT_DETAILS_CALLBACKS:
-                                overflow = True
-                                return None
-                            callback_count += 1
-                            return _original(fields)
-                    except Exception:
-                        # Decoder.interpret normally logs and swallows callback
-                        # errors, including the raw broker fields. Preserve the
-                        # failure without exposing the payload or accepting a
-                        # partial contract-details result.
-                        decoder_errors.append(True)
-                        return None
-
-                guards[message_id] = guarded
-
             try:
-                for message_id, guarded in guards.items():
-                    handlers[message_id] = guarded
                 request = broker.reqContractDetailsAsync(contract)
-                if isinstance(request, asyncio.Future):
-                    request_id = next((key for key, future in broker.wrapper._futures.items()
-                                       if future is request), None)
+                guard.bind_request(request)
                 result = await asyncio.wait_for(asyncio.shield(request), timeout=timeout)
-                if decoder_errors:
-                    raise TradingConnectionError("Broker returned malformed contract-details data")
-                if overflow:
-                    raise TradingValidationError(
-                        "Broker returned more than 512 contract details; narrow the query"
-                    )
-                if any(handlers.get(message_id) is not guarded
-                       for message_id, guarded in guards.items()):
+                if not guard.intact():
                     raise TradingConnectionError("Contract details decoder changed during request")
                 if (not self.is_connected() or self._session_generation != generation
                         or self._ib is not broker):
@@ -1323,9 +1370,7 @@ class IBGatewayClient:
                     keep_guards = True
                     self._contract_details_pending_generations.add(generation)
                     request.add_done_callback(
-                        lambda _future: self._restore_contract_details_guards(
-                            handlers, guards, originals, generation
-                        )
+                        lambda _future: self._restore_contract_details_guards(guard, generation)
                     )
                 raise
             except asyncio.TimeoutError:
@@ -1333,9 +1378,7 @@ class IBGatewayClient:
                     keep_guards = True
                     self._contract_details_pending_generations.add(generation)
                     request.add_done_callback(
-                        lambda _future: self._restore_contract_details_guards(
-                            handlers, guards, originals, generation
-                        )
+                        lambda _future: self._restore_contract_details_guards(guard, generation)
                     )
                 raise TradingConnectionError(
                     "Broker contract details request failed or timed out"
@@ -1348,14 +1391,10 @@ class IBGatewayClient:
                 raise TradingConnectionError("Broker contract details request failed or timed out") from None
             finally:
                 if not keep_guards:
-                    for message_id, guarded in guards.items():
-                        if handlers.get(message_id) is guarded:
-                            handlers[message_id] = originals[message_id]
+                    guard.restore()
 
-    def _restore_contract_details_guards(self, handlers, guards, originals, generation: int) -> None:
-        for message_id, guarded in guards.items():
-            if handlers.get(message_id) is guarded:
-                handlers[message_id] = originals[message_id]
+    def _restore_contract_details_guards(self, guard, generation: int) -> None:
+        guard.restore()
         self._contract_details_pending_generations.discard(generation)
 
     async def contract_details(self, contract: Contract) -> ContractDetails | None:
@@ -1392,9 +1431,8 @@ class IBGatewayClient:
             if self._depth_venues_decoder is not decoder:
                 previous = self._depth_venues_decoder_guard
                 if previous is not None and previous.intact():
-                    previous.decoder.handlers[_MarketDepthVenueDecoderGuard._MESSAGE_ID] = previous.original
+                    previous.restore()
                 guard = _MarketDepthVenueDecoderGuard(decoder)
-                decoder.handlers[_MarketDepthVenueDecoderGuard._MESSAGE_ID] = guard.decode
                 self._depth_venues_decoder = decoder
                 self._depth_venues_decoder_guard = guard
             guard = self._depth_venues_decoder_guard
@@ -1405,11 +1443,11 @@ class IBGatewayClient:
                 # The prior session's socket has been replaced; no uncorrelated
                 # callback from it can be matched to this new request.
                 guard.poisoned = False
-            key = "mktDepthExchanges"
-            if key in broker.wrapper._futures or key in broker.wrapper._results:
+                guard.failed = False
+            key = SingletonKey("mktDepthExchanges")
+            if broker.wrapper.requests.answering(key):
                 raise TradingValidationError("Market-depth venue request already in progress")
             guard.failed = False
-            guard.in_request = True
             try:
                 rows = await asyncio.wait_for(broker.reqMktDepthExchangesAsync(),
                                               timeout=timeout)
@@ -1426,8 +1464,6 @@ class IBGatewayClient:
                 if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
                     raise TradingValidationError("Broker session changed during market-depth venue request")
                 return list(rows)
-            finally:
-                guard.in_request = False
             raise TradingValidationError("Market-depth venue request failed; reconnect before retrying")
 
     def _on_symbol_samples(self, req_id, descriptions):
@@ -1435,39 +1471,17 @@ class IBGatewayClient:
             self._symbol_search_original(req_id, descriptions)
             return
         pending = self._symbol_search_pending.get(req_id)
-        if pending is not None and self._symbol_search_wrapper._futures.get(req_id) is pending[0]:
+        if pending is not None:
+            request = self._symbol_search_wrapper.requests.get(pending[1])
+            if request is not None and request.future is pending[0]:
+                self._symbol_search_original(req_id, descriptions)
+                return
+        if req_id in self._symbol_search_abandoned_ids:
+            # Consume exactly one RequestRegistry owed answer. Its _finish
+            # path discards it without settling a replacement future.
+            self._symbol_search_abandoned_ids.discard(req_id)
             self._symbol_search_original(req_id, descriptions)
-        # Owned IDs without our matching pending future are tombstones. In
-        # particular, a late symbol reply must not finish a foreign future.
-
-    def _decode_symbol_samples_frame(self, fields):
-        """Bound broker symbol results before the SDK allocates contract rows."""
-        try:
-            if not isinstance(fields, (list, tuple)) or len(fields) < 2 or len(fields[1]) > 10:
-                raise ValueError
-            req_id = int(fields[1])
-        except (IndexError, TypeError, ValueError, OverflowError):
-            # A frame with no usable request identity could belong to the one
-            # active serialized search, so fail that observation closed.
-            self._symbol_search_decode_errors.update(self._symbol_search_pending)
-            return None
-
-        owned = req_id in self._symbol_search_used_ids
-        if owned and (req_id not in self._symbol_search_pending
-                      or req_id in self._symbol_search_decode_errors):
-            return None
-        if not _symbol_samples_frame_is_bounded(fields, self._symbol_search_decoder.serverVersion):
-            if owned:
-                self._symbol_search_decode_errors.add(req_id)
-            return None
-        try:
-            return self._symbol_search_original_decoder(fields)
-        except Exception:
-            # Decoder.interpret otherwise logs the entire frame and suppresses
-            # the parser error. Retain only a bounded request ID failure bit.
-            if owned:
-                self._symbol_search_decode_errors.add(req_id)
-            return None
+        # Duplicate replies for completed/retired owned IDs are tombstones.
 
     async def search_stock_symbols(self, pattern: str):
         timeout = self._settings.ib_request_timeout_seconds
@@ -1483,36 +1497,30 @@ class IBGatewayClient:
                 self._symbol_search_wrapper = broker.wrapper
                 self._symbol_search_original = broker.wrapper.symbolSamples
                 self._symbol_search_decoder = broker.client.decoder
-                self._symbol_search_original_decoder = self._symbol_search_decoder.handlers.get(
-                    _SYMBOL_SAMPLES_MESSAGE_ID
+                self._symbol_search_proto_guard = ProtobufDecoderGuard(
+                    self._symbol_search_decoder, (_SYMBOL_SAMPLES_MESSAGE_ID,),
+                    validators={_SYMBOL_SAMPLES_MESSAGE_ID: _valid_symbol_samples_proto},
+                    max_payload_bytes={_SYMBOL_SAMPLES_MESSAGE_ID: _MAX_SYMBOL_SAMPLE_FRAME_CHARS},
                 )
-                if not callable(self._symbol_search_original_decoder):
-                    raise TradingConnectionError("Symbol search decoder is unavailable")
-                self._symbol_search_decoder.handlers[
-                    _SYMBOL_SAMPLES_MESSAGE_ID
-                ] = self._decode_symbol_samples_frame
                 broker.wrapper.symbolSamples = self._on_symbol_samples
             elif (self._symbol_search_broker is not broker or self._symbol_search_wrapper is not broker.wrapper
                     or broker.wrapper.symbolSamples != self._on_symbol_samples
                     or broker.client.decoder is not self._symbol_search_decoder
-                    or self._symbol_search_decoder.handlers.get(
-                        _SYMBOL_SAMPLES_MESSAGE_ID
-                    ) != self._decode_symbol_samples_frame):
+                    or not self._symbol_search_proto_guard.intact()
+                    or self._symbol_search_proto_guard.failed):
                 raise TradingValidationError("Symbol search client changed; create a new client")
             wrapper = broker.wrapper
             if self._symbol_search_generation != generation:
                 self._symbol_search_generation = generation
-                for old_id, (old_future, old_result) in self._symbol_search_pending.items():
-                    if wrapper._futures.get(old_id) is old_future:
-                        wrapper._endReq(old_id)
-                    elif old_id not in wrapper._futures and wrapper._results.get(old_id) is old_result:
-                        wrapper._results.pop(old_id, None)
+                for old_id, (old_future, old_key) in self._symbol_search_pending.items():
+                    pending = wrapper.requests.get(old_key)
+                    if pending is not None and pending.future is old_future:
+                        wrapper.requests.cancel(old_key, "symbol search session changed", sent=True)
                 self._symbol_search_pending.clear()
                 # Late replies can survive reconnect; never reuse an ID for this client object.
-            for old_id, (old_future, old_result) in list(self._symbol_search_pending.items()):
-                if wrapper._futures.get(old_id) is not old_future:
-                    if old_id not in wrapper._futures and wrapper._results.get(old_id) is old_result:
-                        wrapper._results.pop(old_id, None)
+            for old_id, (old_future, old_key) in list(self._symbol_search_pending.items()):
+                pending = wrapper.requests.get(old_key)
+                if pending is None or pending.future is not old_future:
                     self._symbol_search_pending.pop(old_id, None)
             if len(self._symbol_search_pending) >= 64 or len(self._symbol_search_used_ids) >= 4096:
                 raise TradingConnectionError("Symbol search pending limit or lifetime limit reached; create a new client")
@@ -1524,25 +1532,26 @@ class IBGatewayClient:
             if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
                     or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples
                     or broker.client.decoder is not self._symbol_search_decoder
-                    or self._symbol_search_decoder.handlers.get(
-                        _SYMBOL_SAMPLES_MESSAGE_ID
-                    ) != self._decode_symbol_samples_frame):
+                    or not self._symbol_search_proto_guard.intact()
+                    or self._symbol_search_proto_guard.failed):
                 raise TradingValidationError("Broker session changed during symbol search")
             req_id = broker.client.getReqId()
+            request_key = ReqIdKey(req_id) if type(req_id) is int and req_id > 0 else None
             if (not isinstance(req_id, int) or isinstance(req_id, bool) or not 0 < req_id < 2_147_483_647
-                    or req_id in wrapper._futures or req_id in wrapper._results or req_id in self._symbol_search_used_ids):
+                    or request_key is None or wrapper.requests.answering(request_key)
+                    or req_id in self._symbol_search_used_ids):
                 raise TradingConnectionError("Invalid broker symbol search request identity")
             self._symbol_search_used_ids.add(req_id)
-            future = wrapper.startReq(req_id)
-            result_slot = wrapper._results[req_id]
-            self._symbol_search_pending[req_id] = (future, result_slot)
+            pending = wrapper.requests.open(request_key, container=[])
+            future = pending.future
+            self._symbol_search_pending[req_id] = (future, request_key)
             self._last_symbol_search_at = loop.time()
             failed = False
             timed_out = False
             try:
                 broker.client.reqMatchingSymbols(req_id, pattern)
                 result = await asyncio.wait_for(future, timeout=timeout)
-                if req_id in self._symbol_search_decode_errors:
+                if self._symbol_search_proto_guard.failed:
                     failed = True
             except asyncio.CancelledError:
                 raise
@@ -1551,9 +1560,12 @@ class IBGatewayClient:
             except Exception:
                 failed = True
             finally:
-                if wrapper._futures.get(req_id) is not future:
-                    if req_id not in wrapper._futures and wrapper._results.get(req_id) is result_slot:
-                        wrapper._results.pop(req_id, None)
+                current = wrapper.requests.get(request_key)
+                if current is not None and current.future is future and future.done():
+                    wrapper.requests.cancel(request_key, "symbol search complete", sent=True)
+                if timed_out and future.cancelled():
+                    self._symbol_search_abandoned_ids.add(req_id)
+                if future.done() or self._symbol_search_proto_guard.failed:
                     self._symbol_search_pending.pop(req_id, None)
             if timed_out:
                 raise TradingConnectionError("Broker symbol search timed out")
@@ -1562,9 +1574,8 @@ class IBGatewayClient:
             if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
                     or broker.wrapper is not wrapper or wrapper.symbolSamples != self._on_symbol_samples
                     or broker.client.decoder is not self._symbol_search_decoder
-                    or self._symbol_search_decoder.handlers.get(
-                        _SYMBOL_SAMPLES_MESSAGE_ID
-                    ) != self._decode_symbol_samples_frame):
+                    or not self._symbol_search_proto_guard.intact()
+                    or self._symbol_search_proto_guard.failed):
                 raise TradingValidationError("Broker session changed during symbol search")
             if result is None:
                 raise TradingConnectionError("Broker symbol search returned no response")
@@ -1579,6 +1590,7 @@ class IBGatewayClient:
             exchange=query.exchange.upper(), currency=query.currency.upper(),
             primaryExchange=query.primary_exchange.upper(), localSymbol=query.local_symbol,
             tradingClass=query.trading_class, lastTradeDateOrContractMonth=query.expiry,
+            lastTradeDate=query.last_trade_date,
             strike=query.strike, right=query.right.upper(), multiplier=query.multiplier,
             secIdType=query.sec_id_type.upper(), secId=query.sec_id, includeExpired=query.include_expired,
             description=query.description, issuerId=query.issuer_id,
@@ -1670,7 +1682,11 @@ class IBGatewayClient:
             order = Order(action=query.action, totalQuantity=query.quantity, orderType="LMT", lmtPrice=query.limit_price,
                           account=query.account, whatIf=True, transmit=True, tif="DAY")
             req_id = broker.client.getReqId()
-            future = broker.wrapper.startReq(req_id, contract)
+            request_key = WhatIfKey(req_id) if type(req_id) is int and req_id > 0 else None
+            if (request_key is None or req_id >= 2_147_483_647
+                    or broker.wrapper.requests.answering(request_key)):
+                raise TradingConnectionError("Paper margin preview request identity is invalid")
+            future = broker.wrapper.requests.open(request_key, contract=contract).future
             errors: list[int] = []
             def on_error(event_req_id, code, _message, _contract):
                 if event_req_id == req_id:
@@ -1780,12 +1796,12 @@ class IBGatewayClient:
         ticker = await self.request_market_data(contract, market_data_type=1, signed_quotes=True, require_sized_sides=True)
         if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during combination quote")
-        errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
+        errors.extend(self.market_data_errors(ticker))
         if not self.combo_ticker_has_value(ticker):
             ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True, require_sized_sides=True)
             if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
                 raise TradingValidationError("Broker session changed during combination quote")
-            errors.extend(getattr(ticker, "_etrader_market_data_errors", []))
+            errors.extend(self.market_data_errors(ticker))
         if self.combo_ticker_has_value(ticker):
             return contract, ticker, self.ticker_data_mode(ticker), None, resolved_legs
         note = (f"IB market data error code {errors[-1][0]}" if errors
@@ -2203,28 +2219,27 @@ class IBGatewayClient:
         captured_errors: list[tuple[int, str]] = []
         # A Ticker may be reused by ib_async. Only ticks observed on this
         # subscription can establish a side's local receipt time.
-        ticker._etrader_bid_received_at = None
-        ticker._etrader_ask_received_at = None
-        ticker._etrader_bid_received_price = None
-        ticker._etrader_ask_received_price = None
+        metadata: dict[str, object] = {
+            "bid_received_at": None, "ask_received_at": None,
+            "bid_received_price": None, "ask_received_price": None, "errors": [],
+        }
+        self._remember_ticker_metadata(ticker, metadata)
 
         def on_tick(updated):
             if any(tick.tickType in {66, 67, 68, 75} for tick in updated.ticks):
                 updated.marketDataType = 3
             if self.ticker_data_mode(updated) != "live":
-                updated._etrader_bid_received_at = None
-                updated._etrader_ask_received_at = None
-                updated._etrader_bid_received_price = None
-                updated._etrader_ask_received_price = None
+                metadata.update(bid_received_at=None, ask_received_at=None,
+                                bid_received_price=None, ask_received_price=None)
                 return
             now = datetime.now(UTC)
             for tick in updated.ticks:
                 if tick.tickType == 1:
-                    updated._etrader_bid_received_at = now
-                    updated._etrader_bid_received_price = tick.price
+                    metadata["bid_received_at"] = now
+                    metadata["bid_received_price"] = tick.price
                 elif tick.tickType == 2:
-                    updated._etrader_ask_received_at = now
-                    updated._etrader_ask_received_price = tick.price
+                    metadata["ask_received_at"] = now
+                    metadata["ask_received_price"] = tick.price
 
         ticker.updateEvent.connect(on_tick)
 
@@ -2247,8 +2262,8 @@ class IBGatewayClient:
                     self._risk_market_data_decoder_guard.require_healthy(generation)
                 if ((self.combo_ticker_has_value(ticker) if require_sized_sides else
                      any(generic_quote_values(ticker)[name] is not None for name in ("bid", "ask", "last", "close")) if signed_quotes else self.ticker_has_value(ticker)) and
-                    (market_data_type != 1 or (ticker._etrader_bid_received_at is not None
-                                               and ticker._etrader_ask_received_at is not None))):
+                    (market_data_type != 1 or (metadata["bid_received_at"] is not None
+                                               and metadata["ask_received_at"] is not None))):
                     self._logger.info(
                         "Market data resolved con_id=%s req_id=%s market_data_type=%s data_mode=%s bid=%s ask=%s last=%s close=%s",
                         contract_id,
@@ -2260,10 +2275,12 @@ class IBGatewayClient:
                         ticker.last,
                         ticker.close,
                     )
-                    return copy.copy(ticker)
+                    result = copy.copy(ticker)
+                    self._remember_ticker_metadata(result, metadata)
+                    return result
 
                 if captured_errors:
-                    setattr(ticker, "_etrader_market_data_errors", list(captured_errors))
+                    metadata["errors"] = list(captured_errors)
                     if any(code in self._NONFATAL_MARKET_DATA_ERROR_CODES for code, _ in captured_errors):
                         self._logger.info(
                             "Market data returning after nonfatal error con_id=%s req_id=%s market_data_type=%s errors=%s",
@@ -2272,11 +2289,13 @@ class IBGatewayClient:
                             market_data_type,
                             captured_errors,
                         )
-                        return copy.copy(ticker)
+                        result = copy.copy(ticker)
+                        self._remember_ticker_metadata(result, metadata)
+                        return result
 
                 if asyncio.get_running_loop().time() >= deadline:
                     if captured_errors:
-                        setattr(ticker, "_etrader_market_data_errors", list(captured_errors))
+                        metadata["errors"] = list(captured_errors)
                     self._logger.warning(
                         "Market data timed out con_id=%s req_id=%s market_data_type=%s errors=%s bid=%s ask=%s last=%s close=%s",
                         contract_id,
@@ -2288,7 +2307,9 @@ class IBGatewayClient:
                         ticker.last,
                         ticker.close,
                     )
-                    return copy.copy(ticker)
+                    result = copy.copy(ticker)
+                    self._remember_ticker_metadata(result, metadata)
+                    return result
 
                 await asyncio.sleep(0.2)
         finally:
@@ -2331,7 +2352,7 @@ class IBGatewayClient:
                         attempts,
                     )
                 return last_ticker
-            captured_errors = getattr(last_ticker, "_etrader_market_data_errors", [])
+            captured_errors = self.market_data_errors(last_ticker)
             if captured_errors:
                 code, _ = captured_errors[-1]
                 raise ValueError(
@@ -2376,6 +2397,30 @@ class IBGatewayClient:
         if market_data_type in {2, 3, 4}:
             return "delayed"
         return "unknown"
+
+    def _remember_ticker_metadata(self, ticker: Ticker, metadata: dict[str, object]) -> None:
+        self._ticker_metadata[ticker] = metadata.copy()
+        self._ticker_metadata.move_to_end(ticker)
+        while len(self._ticker_metadata) > 512:
+            self._ticker_metadata.popitem(last=False)
+
+    def market_data_errors(self, ticker: Ticker) -> list[tuple[int, str]]:
+        try:
+            metadata = self._ticker_metadata.get(ticker)
+        except TypeError:
+            metadata = None
+        if metadata is None:
+            metadata = {}
+        return list(metadata.get("errors", getattr(ticker, "_etrader_market_data_errors", [])))
+
+    def ticker_side_receipt(self, ticker: Ticker, side: str) -> tuple[datetime | None, float | None]:
+        if side not in ("bid", "ask"):
+            raise ValueError("side must be bid or ask")
+        try:
+            metadata = self._ticker_metadata.get(ticker, {})
+        except TypeError:
+            metadata = {}
+        return metadata.get(f"{side}_received_at"), metadata.get(f"{side}_received_price")
 
     async def qualify_contract(self, spec: InstrumentContractSpec) -> Contract:
         return await get_product_adapter(spec.instrument_type).qualify_contract(self, spec)

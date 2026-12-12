@@ -479,6 +479,7 @@ class TradingService:
                 exchange=contract.exchange, primary_exchange=contract.primaryExchange,
                 currency=contract.currency, local_symbol=contract.localSymbol,
                 trading_class=contract.tradingClass, expiry=contract.lastTradeDateOrContractMonth,
+                last_trade_date=contract.lastTradeDate,
                 strike=contract.strike, right=contract.right, multiplier=contract.multiplier,
                 sec_id_type=contract.secIdType or "", sec_id=contract.secId or "",
                 description=contract.description or "", issuer_id=contract.issuerId or "",
@@ -499,7 +500,7 @@ class TradingService:
                 contract_month=item.contractMonth, real_expiration_date=item.realExpirationDate,
                 last_trade_time=item.lastTradeTime, market_name=item.marketName, stock_type=item.stockType,
                 industry=item.industry, category=item.category, subcategory=item.subcategory,
-                md_size_multiplier=(item.mdSizeMultiplier if type(item.mdSizeMultiplier) is int
+                md_size_multiplier=(item.mdSizeMultiplier if type(getattr(item, "mdSizeMultiplier", None)) is int
                                     and 0 < item.mdSizeMultiplier < 2147483647 else None),
                 agg_group=(item.aggGroup if type(item.aggGroup) is int
                            and 0 <= item.aggGroup < 2147483647 else None),
@@ -507,7 +508,31 @@ class TradingService:
                 suggested_size_increment=(value if (value := self._normalize_optional_float(item.suggestedSizeIncrement)) is not None and value > 0 else None),
                 economic_value_rule=item.evRule,
                 economic_value_multiplier=self._normalize_optional_float(item.evMultiplier) or None,
+                min_algo_size=self._normalize_optional_float(item.minAlgoSize),
+                last_price_precision=(item.lastPricePrecision if type(item.lastPricePrecision) is int
+                                      and 0 <= item.lastPricePrecision <= 18 else None),
+                last_size_precision=(item.lastSizePrecision if type(item.lastSizePrecision) is int
+                                     and 0 <= item.lastSizePrecision <= 18 else None),
                 security_identifiers=identifiers, bond=bond, metadata_warnings=warnings,
+                fund_name=item.fundName, fund_family=item.fundFamily, fund_type=item.fundType,
+                fund_front_load=item.fundFrontLoad, fund_back_load=item.fundBackLoad,
+                fund_back_load_time_interval=item.fundBackLoadTimeInterval,
+                fund_management_fee=item.fundManagementFee, fund_closed=bool(item.fundClosed),
+                fund_closed_for_new_investors=bool(item.fundClosedForNewInvestors),
+                fund_closed_for_new_money=bool(item.fundClosedForNewMoney),
+                fund_notify_amount=item.fundNotifyAmount,
+                fund_minimum_initial_purchase=item.fundMinimumInitialPurchase,
+                fund_subsequent_minimum_purchase=item.fundSubsequentMinimumPurchase,
+                fund_blue_sky_states=item.fundBlueSkyStates,
+                fund_blue_sky_territories=item.fundBlueSkyTerritories,
+                fund_distribution_policy_indicator=item.fundDistributionPolicyIndicator,
+                fund_asset_type=item.fundAssetType,
+                ineligibility_reasons=[str(reason) for reason in (item.ineligibilityReasonList or [])
+                                       if isinstance(reason, str)],
+                event_contract_id=item.eventContract1,
+                event_contract_description=item.eventContractDescription1,
+                event_contract_description_secondary=item.eventContractDescription2,
+                settlement_method=item.settlementMethod,
                 include_expired=bool(contract.includeExpired),
             ))
         return ContractDiscoveryResponse(results=results, returned_count=len(results),
@@ -533,7 +558,7 @@ class TradingService:
             initial_margin_change=amount(getattr(state, "initMarginChange", None)),
             maintenance_margin_change=amount(getattr(state, "maintMarginChange", None)),
             equity_with_loan_change=amount(getattr(state, "equityWithLoanChange", None)),
-            commission=amount(getattr(state, "commission", None), nonnegative=True),
+            commission=amount(getattr(state, "commissionAndFees", None), nonnegative=True),
             commission_currency=str(getattr(state, "commissionCurrency", "") or "") or None,
             warning=warning[:2048] or None, warning_truncated=len(warning) > 2048)
 
@@ -2412,13 +2437,16 @@ class TradingService:
         self._assert_quote_session(generation)
         return result
 
-    @staticmethod
-    def _ticker_side_received_at(ticker: object, side: str) -> datetime | None:
+    def _ticker_side_received_at(self, ticker: object, side: str) -> datetime | None:
         # A ticker can mutate after an event; do not attach an earlier timestamp
         # to a different current price.
         price = getattr(ticker, side, None)
-        observed = getattr(ticker, f"_etrader_{side}_received_price", None)
-        stamp = getattr(ticker, f"_etrader_{side}_received_at", None)
+        receipt = getattr(self._client, "ticker_side_receipt", None)
+        if callable(receipt):
+            stamp, observed = receipt(ticker, side)
+        else:
+            observed = getattr(ticker, f"_etrader_{side}_received_price", None)
+            stamp = getattr(ticker, f"_etrader_{side}_received_at", None)
         return stamp if isinstance(stamp, datetime) and price is not None and price == observed else None
 
     @staticmethod
@@ -2884,6 +2912,81 @@ class TradingService:
         if len(cfd_positions) > 32:
             warnings.append("CFD metadata observation limit exceeded; some gross exposure is unavailable.")
 
+        # IBKR represents event contracts as OPT. Their payout can differ from
+        # a conventional option's strike-based payoff, so inspect broker
+        # metadata before assigning a numeric short-put scenario. Missing or
+        # ambiguous details must not fall back to the conventional-option rule.
+        short_put_positions = []
+        for position in positions:
+            quantity = risk_number(getattr(position, 'position', None))
+            if (position.account == account and quantity is not None and quantity < 0
+                    and str(getattr(position.contract, 'secType', '') or '').upper() == 'OPT'
+                    and str(getattr(position.contract, 'right', '') or '').strip().upper() == 'P'):
+                short_put_positions.append(position)
+        short_put_contract_metadata: dict[int, str | None] = {}
+        option_details_deadline = asyncio.get_running_loop().time() + self._settings.ib_request_timeout_seconds
+        for position in short_put_positions[:32]:
+            contract_id = getattr(position.contract, 'conId', None)
+            if type(contract_id) is not int or not 0 < contract_id < 2147483647:
+                continue
+            if contract_id in short_put_contract_metadata:
+                continue
+            remaining = option_details_deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                warnings.append("Option metadata observation timed out; short-put payoff scenarios are unavailable.")
+                break
+            try:
+                details = await asyncio.wait_for(
+                    self._client.contract_details(position.contract), timeout=remaining,
+                )
+                await self._verify_risk_session(
+                    generation, accounts, "Broker session changed during option metadata observation",
+                )
+                details_contract = getattr(details, 'contract', None)
+                details_strike = contract_number(getattr(details_contract, 'strike', None))
+                position_strike = contract_number(getattr(position.contract, 'strike', None))
+                metadata_values = [getattr(details, field, None) for field in
+                                  ('eventContract1', 'eventContractDescription1', 'eventContractDescription2')]
+                identity_matches = (
+                    details_contract is not None
+                    and type(getattr(details_contract, 'conId', None)) is int
+                    and details_contract.conId == contract_id
+                    and str(getattr(details_contract, 'secType', '') or '').upper() == 'OPT'
+                    and getattr(details_contract, 'currency', None) == getattr(position.contract, 'currency', None)
+                    and str(getattr(details_contract, 'right', '') or '').strip().upper()
+                        == str(getattr(position.contract, 'right', '') or '').strip().upper()
+                    and details_strike is not None and position_strike is not None
+                    and details_strike == position_strike
+                    and str(getattr(details_contract, 'multiplier', '') or '')
+                        == str(getattr(position.contract, 'multiplier', '') or '')
+                )
+                valid_metadata = all(isinstance(value, str) and len(value) <= 2048 for value in metadata_values)
+                if identity_matches and valid_metadata:
+                    short_put_contract_metadata[contract_id] = (
+                        'event' if any(value.strip() for value in metadata_values) else 'standard'
+                    )
+                else:
+                    short_put_contract_metadata[contract_id] = None
+                    warnings.append("Broker option metadata did not confirm exact contract identity and event classification.")
+            except TimeoutError:
+                short_put_contract_metadata[contract_id] = None
+                warnings.append("Option metadata observation timed out; short-put payoff scenarios are unavailable.")
+                break
+            except (TradingConnectionError, TradingValidationError):
+                await self._verify_risk_session(
+                    generation, accounts, "Broker session changed during option metadata observation",
+                )
+                short_put_contract_metadata[contract_id] = None
+                warnings.append("Broker option metadata is unavailable; short-put payoff scenarios are unavailable.")
+            except Exception:
+                await self._verify_risk_session(
+                    generation, accounts, "Broker session changed during option metadata observation",
+                )
+                short_put_contract_metadata[contract_id] = None
+                warnings.append("Broker option metadata is unavailable; short-put payoff scenarios are unavailable.")
+        if len(short_put_positions) > 32:
+            warnings.append("Option metadata observation limit exceeded; some short-put payoff scenarios are unavailable.")
+
         # Cached account-summary ExchangeRate rows do not prove source freshness.
         # Use one live, account-bound Paper observation per supported asset currency; a
         # missing quote leaves this advisory snapshot incomplete, with no cache
@@ -3009,8 +3112,14 @@ class TradingService:
                     option_downside_scenario = 'short_call_unbounded'
                 elif (sec_type == 'OPT' and quantity < 0 and option_right == 'P'
                       and option_strike is not None and option_strike > 0):
-                    option_downside_scenario = 'short_put_strike_notional'
-                    option_downside_estimate = abs(quantity) * option_strike * option_multiplier
+                    metadata_state = short_put_contract_metadata.get(contract_id)
+                    if metadata_state == 'event':
+                        option_downside_scenario = 'event_contract_payoff_unmodeled'
+                    elif metadata_state == 'standard':
+                        option_downside_scenario = 'short_put_strike_notional'
+                        option_downside_estimate = abs(quantity) * option_strike * option_multiplier
+                    else:
+                        option_downside_scenario = 'short_put_payoff_unverified'
                 else:
                     warnings.append(f"Option downside scenario is unavailable for {position.contract.symbol}: contract metadata or mark is invalid.")
                 if option_downside_estimate is not None and not math.isfinite(option_downside_estimate):
@@ -4954,7 +5063,8 @@ class TradingService:
             if intent.account not in accounts:
                 raise TradingValidationError("Recorded account is not visible in this broker session")
             trades = await self._client.risk_open_trades()
-            observed, _revision_supported = await self._client.request_execution_snapshot(account=intent.account)
+            observed, _revision_supported = await self._client.request_execution_snapshot(
+                account=intent.account, include_completed_orders=True)
             fills = observed.fills if isinstance(observed, BoundedExecutions) else observed
             await self._verify_risk_session(generation, accounts,
                                             "Broker session changed or managed accounts changed while reading observations")
@@ -4963,6 +5073,12 @@ class TradingService:
         orders = [ObservedSubmissionOrder(order_id=str(trade.order.orderId), order_reference=trade.order.orderRef,
                     status=str(trade.orderStatus.status), contract_id=int(trade.contract.conId))
                   for trade in trades if trade.order.account == intent.account and trade.order.orderRef in allowed]
+        completed_rows = getattr(observed, "completed_orders", ())
+        completed_orders = [ObservedSubmissionOrder(
+                    order_id=str(row.order_id), order_reference=row.order_reference, status=row.status,
+                    contract_id=row.contract_id, source="completed")
+                for row in completed_rows if row.account == intent.account
+                and row.order_reference in allowed]
         observed_fills = [ObservedSubmissionFill(execution_id=str(fill.execution.execId),
                            order_reference=fill.execution.orderRef, order_id=str(fill.execution.orderId),
                            quantity=self._normalize_optional_float(fill.execution.shares),
@@ -4970,8 +5086,14 @@ class TradingService:
                           for fill in fills if fill.execution.acctNumber == intent.account
                           and fill.execution.orderRef in allowed]
         observation = SubmissionBrokerObservation(request_id=request_id, account=intent.account,
-                                                   broker_reference=intent.broker_reference, orders=orders, fills=observed_fills,
+                                                   broker_reference=intent.broker_reference, orders=orders,
+                                                   completed_orders=completed_orders,
+                                                   completed_orders_observed_at_least=getattr(observed, "completed_orders_observed_at_least", 0),
+                                                   completed_orders_truncated=getattr(observed, "completed_orders_truncated", False),
+                                                   fills=observed_fills,
                                                    observed_at=datetime.now(UTC))
+        if observation.completed_orders_truncated:
+            observation.notice += " Completed-order history reached its observation bound; absence of a match is inconclusive."
         if not intent.broker_reference:
             observation.notice += " Replacements retain the original order reference and are not matched by this tool."
         return observation
@@ -5616,7 +5738,7 @@ class TradingService:
             return None
         if isinstance(value, bool):
             return float(value)
-        if isinstance(value, (int, float)):
+        if isinstance(value, (int, float, Decimal)):
             numeric = float(value)
             if not math.isfinite(numeric):
                 return None

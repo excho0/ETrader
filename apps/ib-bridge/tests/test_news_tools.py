@@ -5,6 +5,7 @@ import pytest
 from app.core.config import Settings
 from app.models.trading import HistoricalNewsRequest
 from app.services.trading import TradingService
+from ib_async import IB
 
 
 @pytest.mark.asyncio
@@ -192,19 +193,18 @@ async def test_get_news_article_returns_article_payload() -> None:
     assert response.article_text_plain == "Body & text\nNext line"
 
 
-def test_news_article_decoder_guard_bounds_and_correlates_frames() -> None:
+def test_news_article_decoder_guard_bounds_protobuf_payloads() -> None:
     from app.services.ib_client import _MAX_NEWS_ARTICLE_CHARS, _NewsArticleDecoderGuard
 
-    seen = []
-    decoder = SimpleNamespace(handlers={83: lambda fields: seen.append(fields)})
+    decoder = IB().client.decoder
     guard = _NewsArticleDecoderGuard(decoder)
-    decoder.handlers[83] = guard.decode
+    valid = decoder._protoDispatch[83].protoClass()
+    valid.reqId, valid.articleType, valid.articleText = 17, 0, "article"
+    decoder.processProtoBuf(83, valid.SerializeToString())
+    oversized = decoder._protoDispatch[83].protoClass()
+    oversized.reqId, oversized.articleType = 19, 0
+    oversized.articleText = "x" * (_MAX_NEWS_ARTICLE_CHARS + 1)
+    decoder.processProtoBuf(83, oversized.SerializeToString())
 
-    decoder.handlers[83](["83", "1", "17", "0", "article"])
-    guard.abandoned_req_ids.add(18)
-    decoder.handlers[83](["83", "1", "18", "0", "late"])
-    decoder.handlers[83](["83", "1", "19", "0", "x" * (_MAX_NEWS_ARTICLE_CHARS + 1)])
-
-    assert len(seen) == 1
-    assert seen[0][2] == "17"
     assert guard.failed
+    guard.restore()

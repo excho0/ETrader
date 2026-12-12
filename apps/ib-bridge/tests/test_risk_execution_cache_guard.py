@@ -35,8 +35,15 @@ def make_client():
 )
 async def test_malformed_persistent_execution_callback_invalidates_fill_reads(message_id, fields, caplog):
     client, broker, guard = make_client()
-
-    broker.client.decoder.interpret(fields)
+    decoder = broker.client.decoder
+    proto = decoder._protoDispatch[message_id].protoClass()
+    if message_id == 11:
+        proto.reqId = 1
+        proto.execution.execId = fields[-1]
+    else:
+        proto.execId = fields[3]
+        proto.currency = "USD"
+    decoder.processProtoBuf(message_id, proto.SerializeToString())
 
     with pytest.raises(TradingConnectionError, match="execution cache is invalid"):
         await client.fills()
@@ -47,12 +54,15 @@ async def test_malformed_persistent_execution_callback_invalidates_fill_reads(me
 async def test_malformed_primary_execution_invalidates_isolated_snapshot(caplog):
     client, broker, guard = make_client()
     decoder = broker.client.decoder
-    decoder.interpret(["11", "1", "PRIVATE_MALFORMED_EXECUTION_ROW"])
+    proto = decoder._protoDispatch[11].protoClass()
+    proto.reqId = 1
+    proto.execution.execId = "PRIVATE_MALFORMED_EXECUTION_ROW"
+    decoder.processProtoBuf(11, proto.SerializeToString())
 
     with pytest.raises(TradingConnectionError, match="execution cache is invalid"):
         await client.request_execution_snapshot(account="DU1")
     assert "PRIVATE_MALFORMED" not in caplog.text
-    assert decoder.handlers[11] is guard.guards[11]
+    assert decoder._protoDispatch[11] is guard.protobuf_guard.guards[11]
     guard.restore()
 
 
@@ -63,7 +73,10 @@ async def test_primary_execution_cache_is_rechecked_after_isolated_observation(m
     client._connected_mode = "paper"
 
     async def observe(**_kwargs):
-        broker.client.decoder.interpret(["11", "1", "PRIVATE_MALFORMED_EXECUTION_ROW"])
+        proto = broker.client.decoder._protoDispatch[11].protoClass()
+        proto.reqId = 1
+        proto.execution.execId = "PRIVATE_MALFORMED_EXECUTION_ROW"
+        broker.client.decoder.processProtoBuf(11, proto.SerializeToString())
         return object(), False
 
     monkeypatch.setattr("app.services.ib_client.observe_isolated_executions", observe)
@@ -82,8 +95,11 @@ def test_restore_preserves_callbacks_replaced_by_another_owner():
     def replacement(fields):
         return None
 
-    broker.client.decoder.handlers[11] = replacement
+    decoder = broker.client.decoder
+    original = decoder._protoDispatch[11]
+    replacement = type(original)(original.protoClass, replacement)
+    decoder._protoDispatch[11] = replacement
     guard.restore()
 
-    assert broker.client.decoder.handlers[11] is replacement
-    assert broker.client.decoder.handlers[59] is guard.originals[59]
+    assert decoder._protoDispatch[11] is replacement
+    assert decoder._protoDispatch[59] is guard.protobuf_guard.originals[59]

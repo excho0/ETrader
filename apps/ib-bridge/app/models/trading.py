@@ -96,6 +96,7 @@ class ContractDiscoveryRequest(BaseModel):
     local_symbol: str = Field(default="", max_length=128)
     trading_class: str = Field(default="", max_length=64)
     expiry: str = Field(default="", max_length=8, pattern=r"^([0-9]{6}|[0-9]{8})?$")
+    last_trade_date: str = Field(default="", max_length=8, pattern=r"^([0-9]{8})?$")
     strike: float = Field(default=0, allow_inf_nan=False)
     right: str = Field(default="", max_length=4)
     multiplier: str = Field(default="", max_length=24)
@@ -147,6 +148,7 @@ class DiscoveredContract(BaseModel):
     local_symbol: str
     trading_class: str
     expiry: str
+    last_trade_date: str = ""
     strike: float
     right: str
     multiplier: str
@@ -188,6 +190,31 @@ class DiscoveredContract(BaseModel):
     economic_value_multiplier: float | None = None
     security_identifiers: list[SecurityIdentifier] = Field(default_factory=list)
     bond: BondContractDetails | None = None
+    min_algo_size: float | None = None
+    last_price_precision: int | None = None
+    last_size_precision: int | None = None
+    fund_name: str = ""
+    fund_family: str = ""
+    fund_type: str = ""
+    fund_front_load: str = ""
+    fund_back_load: str = ""
+    fund_back_load_time_interval: str = ""
+    fund_management_fee: str = ""
+    fund_closed: bool = False
+    fund_closed_for_new_investors: bool = False
+    fund_closed_for_new_money: bool = False
+    fund_notify_amount: str = ""
+    fund_minimum_initial_purchase: str = ""
+    fund_subsequent_minimum_purchase: str = ""
+    fund_blue_sky_states: str = ""
+    fund_blue_sky_territories: str = ""
+    fund_distribution_policy_indicator: str = ""
+    fund_asset_type: str = ""
+    ineligibility_reasons: list[str] = Field(default_factory=list)
+    event_contract_id: str = ""
+    event_contract_description: str = ""
+    event_contract_description_secondary: str = ""
+    settlement_method: str = ""
     metadata_warnings: list[str] = Field(default_factory=list)
     include_expired: bool = False
 
@@ -1081,12 +1108,13 @@ class PortfolioRiskItem(BaseModel):
     option_downside_scenario: Literal[
         'current_long_option_mark_value', 'short_put_strike_notional', 'short_call_unbounded',
         'short_futures_option_unbounded', 'current_long_warrant_mark_value',
-        'short_warrant_downside_unmodeled'
+        'short_warrant_downside_unmodeled', 'event_contract_payoff_unmodeled',
+        'short_put_payoff_unverified'
     ] | None = Field(default=None, description=(
         "Conditional per-position OPT/FOP/WAR scenario only; does not represent total risk, margin, freshness, or order approval."
     ))
     option_downside_estimate: float | None = Field(default=None, description=(
-        "Scenario amount in contract currency. Long options or warrants use current mark value; short OPT puts use strike notional. FOP shorts are marked unbounded, and short WAR downside is unmodeled, without numeric estimates."
+        "Scenario amount in contract currency. Long options or warrants use current mark value; short OPT puts use strike notional only when broker contract details identify a conventional OPT. Event-contract payoff and short puts without verified details have no numeric estimate. FOP shorts are marked unbounded, and short WAR downside is unmodeled."
     ))
     futures_pnl_per_price_point: float | None = Field(default=None, description=(
         "Signed P&L sensitivity for a one-price-point move, in the contract currency; not total futures risk or margin."
@@ -1428,6 +1456,7 @@ class ObservedSubmissionOrder(BaseModel):
     order_reference: str
     status: str
     contract_id: int
+    source: Literal["open", "completed"] = "open"
 
 
 class ObservedSubmissionFill(BaseModel):
@@ -1443,9 +1472,12 @@ class SubmissionBrokerObservation(BaseModel):
     account: str
     broker_reference: str | None
     orders: list[ObservedSubmissionOrder]
+    completed_orders: list[ObservedSubmissionOrder] = Field(default_factory=list)
+    completed_orders_observed_at_least: int = 0
+    completed_orders_truncated: bool = False
     fills: list[ObservedSubmissionFill]
     observed_at: datetime
-    notice: str = ("Orders come from a bounded broker snapshot and executions from a request-scoped snapshot. "
+    notice: str = ("Open and API-only completed orders come from bounded broker snapshots; executions come from a request-scoped snapshot. "
                    "Missing records do not prove an order "
                    "was not accepted; this observation does not resolve the journal or authorize trading.")
 

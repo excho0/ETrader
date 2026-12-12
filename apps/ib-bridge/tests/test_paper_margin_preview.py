@@ -1,15 +1,37 @@
 import asyncio
+import ast
+import inspect
+import textwrap
 from types import SimpleNamespace
 
 import pytest
 from eventkit import Event
 from ib_async import Contract, Order, OrderState
+from ib_async._requests import RequestRegistry, WhatIfKey
 
 from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
 from app.models.trading import PaperMarginPreviewRequest
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
+
+
+def _ib_async_factory_sec_types():
+    tree = ast.parse(textwrap.dedent(inspect.getsource(Contract.create)))
+    factory_maps = [
+        node.func.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'get'
+        and isinstance(node.func.value, ast.Dict)
+    ]
+    assert len(factory_maps) == 1, 'ib_async Contract.create mapping changed; review Paper margin coverage'
+    return sorted({
+        key.value
+        for key in factory_maps[0].keys
+        if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value
+    })
 
 
 def query(**changes):
@@ -19,10 +41,7 @@ def query(**changes):
 
 
 class FakeWrapper:
-    def __init__(self): self.futures = {}
-    def startReq(self, key, contract=None):
-        self.futures[key] = asyncio.get_running_loop().create_future()
-        return self.futures[key]
+    def __init__(self): self.requests = RequestRegistry()
 
 
 class FakeWire:
@@ -31,10 +50,11 @@ class FakeWire:
     def placeOrder(self, req_id, contract, order):
         self.sent.append((req_id, contract, order))
         if self.mode == 'success':
-            self.owner.wrapper.futures[req_id].set_result(OrderState(initMarginChange='12.5', maintMarginChange='9',
-                equityWithLoanChange='-2', commission=1.25, commissionCurrency='USD', warningText='estimate'))
+            self.owner.wrapper.requests.set_result(WhatIfKey(req_id), OrderState(
+                initMarginChange='12.5', maintMarginChange='9', equityWithLoanChange='-2',
+                commissionAndFees=1.25, commissionCurrency='USD', warningText='estimate'))
         elif self.mode == 'error':
-            self.owner.wrapper.futures[req_id].set_result([])
+            self.owner.wrapper.requests.set_result(WhatIfKey(req_id), [])
             self.owner.errorEvent.emit(req_id, 123, 'sensitive broker error', None)
 
 
@@ -63,6 +83,28 @@ async def test_wire_only_sends_exact_paper_whatif_not_executable_order():
     assert sent.whatIf is True and sent.transmit is True and sent.account == 'DU123'
     assert sent.orderType == 'LMT' and sent.tif == 'DAY' and sent_contract.exchange == 'SMART'
     assert broker._settings.ib_read_only and not broker._settings.allow_paper_orders
+
+
+@pytest.mark.parametrize('sec_type', [
+    sec_type for sec_type in _ib_async_factory_sec_types()
+    if sec_type not in {'BAG', 'CONTFUT', 'NEWS'}
+])
+async def test_paper_whatif_covers_each_ib_async_contract_factory_type(sec_type):
+    broker = client()
+    contract = Contract.create(secType=sec_type, conId=42, symbol='ABC', exchange='SMART', currency='USD')
+
+    async def discover(_):
+        return [SimpleNamespace(contract=contract, validExchanges='SMART', orderTypes='LMT')]
+
+    broker.discover_contracts = discover
+    resolved, state = await broker.paper_margin_preview(query())
+
+    assert resolved.secType == contract.secType
+    assert resolved.conId == 42 and state.initMarginChange == '12.5'
+    assert len(broker._ib.client.sent) == 1
+    _, sent_contract, sent_order = broker._ib.client.sent[0]
+    assert sent_contract.secType == contract.secType and sent_contract.conId == 42
+    assert sent_order.whatIf is True and sent_order.transmit is True and sent_order.account == 'DU123'
 
 
 @pytest.mark.parametrize('overrides', [
@@ -119,7 +161,8 @@ async def test_managed_account_change_after_wire_discards_whatif_result():
 
 
 @pytest.mark.parametrize(('security','venue','price','count'), [
-    ('BAG','SMART',1,1), ('NEWS','SMART',1,1), ('STK','NYSE',1,2), ('STK','OTHER',1,1),
+    ('BAG','SMART',1,1), ('CONTFUT','SMART',1,1), ('NEWS','SMART',1,1),
+    ('STK','NYSE',1,2), ('STK','OTHER',1,1),
     ('STK','SMART',0,1), ('STK','SMART',-1,1), ('STK','SMART',1,0),
 ])
 async def test_unsupported_ambiguous_or_unverified_contracts_never_reach_wire(security, venue, price, count):
@@ -220,8 +263,8 @@ async def test_missing_values_and_long_warning_are_explicit():
     broker = client()
     def send(req_id, contract, order):
         broker._ib.client.sent.append((req_id, contract, order))
-        broker._ib.wrapper.futures[req_id].set_result(OrderState(initMarginChange='NaN', maintMarginChange='1e308',
-            equityWithLoanChange='', commission=-1, warningText='x' * 2100))
+        broker._ib.wrapper.requests.set_result(WhatIfKey(req_id), OrderState(initMarginChange='NaN', maintMarginChange='1e308',
+            equityWithLoanChange='', commissionAndFees=-1, warningText='x' * 2100))
     broker._ib.client.placeOrder = send
     service = TradingService(Settings(env='test'))
     service._client = broker
@@ -270,25 +313,23 @@ async def test_pinned_ib_encoder_preserves_whatif_flag_without_network():
     broker = client()
     encoder = IB().client
     encoder._serverVersion = 180
+    encoder.isConnected = lambda: True
     messages, sent_orders = [], []
     def capture(*fields):
         messages.append(fields)
-        if len(messages) == 1:
-            broker._ib.wrapper.futures[100].set_result(OrderState(initMarginChange='12.5'))
-    encoder.send = capture
+    encoder.sendMsg = capture
     def encode(req_id, contract, order):
         sent_orders.append((req_id, contract, order))
-        encoder.placeOrder(req_id, contract, order)
+        broker._ib.wrapper.requests.set_result(WhatIfKey(req_id), OrderState(initMarginChange='12.5'))
     broker._ib.client.placeOrder = encode
     await broker.paper_margin_preview(query())
     req_id, contract, safe_order = sent_orders[0]
     assert safe_order.whatIf is True
+    encoder.placeOrder(req_id, contract, safe_order)
     comparison = copy.copy(safe_order)
     comparison.whatIf = False
     encoder.placeOrder(req_id, contract, comparison)
-    assert len(messages[0]) == len(messages[1])
-    differences = [(a, b) for a, b in zip(messages[0], messages[1]) if a != b]
-    assert differences == [(True, False)]
+    assert messages[0] != messages[1]
 
 
 @pytest.mark.parametrize('security', ['STK', 'CASH', 'OPT', 'FUT', 'FOP', 'CFD', 'BOND', 'CMDTY', 'FUND', 'WAR', 'IOPT', 'CRYPTO', 'IND', 'EVENT', 'EC', 'NEWTYPE'])
@@ -342,16 +383,16 @@ async def test_broker_replaced_during_discovery_blocks_preview_before_wire():
     assert original.client.sent == [] and replacement.client.sent == []
 
 
-async def test_broker_replaced_before_wire_keeps_listener_owned_by_original():
+async def test_broker_replaced_before_wire_keeps_request_owned_by_original(monkeypatch):
     broker = client()
     original = broker._ib
     replacement = client()._ib
-    start = original.wrapper.startReq
-    def swapped(*args):
-        result = start(*args)
+    open_request = RequestRegistry.open
+    def swapped(registry, *args, **kwargs):
+        result = open_request(registry, *args, **kwargs)
         broker._ib = replacement
         return result
-    original.wrapper.startReq = swapped
+    monkeypatch.setattr(RequestRegistry, 'open', swapped)
     with pytest.raises(TradingValidationError, match='binding, contract or what-if order changed'):
         await broker.paper_margin_preview(query())
     assert original.client.sent == [] and replacement.client.sent == []

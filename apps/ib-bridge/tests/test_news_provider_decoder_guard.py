@@ -5,6 +5,7 @@ import pytest
 from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
 from app.services.ib_client import IBGatewayClient
+from ib_async._requests import RequestRegistry, SingletonKey
 
 
 def connected_client(timeout=0.05):
@@ -15,6 +16,15 @@ def connected_client(timeout=0.05):
     return client
 
 
+def provider_frame(decoder, rows):
+    proto = decoder._protoDispatch[85].protoClass()
+    for code, name in rows:
+        item = proto.newsProviders.add()
+        item.providerCode = code
+        item.providerName = name
+    decoder.processProtoBuf(85, proto.SerializeToString())
+
+
 @pytest.mark.asyncio
 async def test_news_provider_decoder_returns_a_bounded_catalog(monkeypatch):
     client = connected_client()
@@ -22,7 +32,7 @@ async def test_news_provider_decoder_returns_a_bounded_catalog(monkeypatch):
     monkeypatch.setattr(
         client.ib.client,
         "reqNewsProviders",
-        lambda: decoder.interpret(["85", "2", "BZ", "Benzinga Pro", "DJNL", "Dow Jones"]),
+        lambda: provider_frame(decoder, [("BZ", "Benzinga Pro"), ("DJNL", "Dow Jones")]),
     )
 
     providers = await client.news_providers()
@@ -40,20 +50,21 @@ async def test_malformed_news_provider_frame_fails_closed_without_raw_log(monkey
     monkeypatch.setattr(
         client.ib.client,
         "reqNewsProviders",
-        lambda: decoder.interpret(["85", "2", "BZ", "SECRET_CANARY"]),
+        lambda: provider_frame(decoder, [("BZ", "SECRET_CANARY" + "x" * 513)]),
     )
 
     with pytest.raises(TradingConnectionError, match="reconnect"):
         await client.news_providers()
 
     assert "SECRET_CANARY" not in caplog.text
-    assert "newsProviders" not in client.ib.wrapper._futures
+    key = SingletonKey("newsProviders")
+    assert client.ib.wrapper.requests.answering(key)
     with pytest.raises(TradingConnectionError, match="until reconnect"):
         await client.news_providers()
 
     # A late response from the retired request is discarded by the tombstone.
-    decoder.interpret(["85", "1", "BZ", "Late provider"])
-    assert "newsProviders" not in client.ib.wrapper._futures
+    provider_frame(decoder, [("BZ", "Late provider")])
+    assert not client.ib.wrapper.requests.answering(key)
 
 
 @pytest.mark.asyncio
@@ -66,7 +77,7 @@ async def test_news_provider_request_recovers_after_session_reconnect(monkeypatc
         nonlocal calls
         calls += 1
         if calls > 1:
-            decoder.interpret(["85", "2", "BZ", "Benzinga Pro", "DJNL", "Dow Jones"])
+            provider_frame(decoder, [("BZ", "Benzinga Pro"), ("DJNL", "Dow Jones")])
 
     monkeypatch.setattr(
         client.ib.client,
@@ -77,6 +88,7 @@ async def test_news_provider_request_recovers_after_session_reconnect(monkeypatc
         await client.news_providers()
 
     client._session_generation += 1
+    client.ib.wrapper.requests = RequestRegistry()
     assert [row.code for row in await client.news_providers()] == ["BZ", "DJNL"]
 
 

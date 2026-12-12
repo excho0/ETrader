@@ -6,6 +6,33 @@ from ib_async import IB
 from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
 from app.services.account_multi_observer import MAX_ROWS, AccountMultiObserver
+from ib_async._requests import Request, ReqIdKey
+
+
+def process_multi_frame(decoder, fields):
+    message_id = int(fields[0])
+    proto = decoder._protoDispatch[message_id].protoClass()
+    if message_id == 73:
+        if len(fields) > 2 and fields[2].isdigit():
+            proto.reqId = int(fields[2])
+        if len(fields) > 3:
+            proto.account = fields[3]
+        if len(fields) > 4:
+            proto.modelCode = fields[4]
+        if len(fields) > 5:
+            proto.key = fields[5]
+        if len(fields) > 6:
+            proto.value = fields[6]
+        if len(fields) > 7:
+            proto.currency = fields[7]
+    elif message_id == 74 and len(fields) > 2 and fields[2].isdigit():
+        proto.reqId = int(fields[2])
+    decoder.processProtoBuf(message_id, proto.SerializeToString())
+
+
+def replace_request(registry, req_id, future):
+    key = ReqIdKey(req_id)
+    registry._reqs[key] = Request(key=key, future=future, container=[])
 
 
 class Client:
@@ -66,7 +93,7 @@ class Client:
                 req_id, account, model, "CashBalance", "PRIVATE_VALUE", "EUR"
             )
         if self.scenario == "future_without_end_marker":
-            self.ib.wrapper._endReq(req_id)
+            self.ib.wrapper.requests.set_result(ReqIdKey(req_id), None)
             return
         self.ib.wrapper.accountUpdateMultiEnd(req_id)
 
@@ -83,7 +110,7 @@ async def test_selected_rows_preserve_duplicates_without_shared_cache_or_authori
     assert not observed.authorizes_execution and observed.ledger_only == ledger_only
     assert "DU123" not in repr(observed) and "PRIVATE_VALUE" not in repr(observed)
     assert client.ib.wrapper.accountValues == {} and client.cancelled == [123]
-    assert 123 not in client.ib.wrapper._futures and 123 not in client.ib.wrapper._results
+    assert not client.ib.wrapper.requests.get(ReqIdKey(123))
 
 
 @pytest.mark.parametrize('malformed', ['missing_currency', 'invalid_request_id'])
@@ -92,13 +119,13 @@ async def test_malformed_decoded_row_fails_even_with_end_marker(malformed, caplo
     observer = AccountMultiObserver(client)
     decoder = client.ib.client.decoder
     def request(req_id, account, model, ledger_only):
-        decoder.interpret(['73', '1', str(req_id), account, '', 'CashBalance', '1', 'USD'])
+        process_multi_frame(decoder, ['73', '1', str(req_id), account, '', 'CashBalance', '1', 'USD'])
         bad = ['73', '1', str(req_id), account, '', 'CashBalance', 'PRIVATE_VALUE']
         if malformed == 'invalid_request_id':
             bad[2] = 'PRIVATE_INVALID_ID'
             bad.append('USD')
-        decoder.interpret(bad)
-        decoder.interpret(['74', '1', str(req_id)])
+        process_multi_frame(decoder, bad)
+        process_multi_frame(decoder, ['74', '1', str(req_id)])
     client.ib.client.reqAccountUpdatesMulti = request
     with pytest.raises(TradingConnectionError, match='failed or was ambiguous'):
         await observer.observe(account='DU123', ledger_only=True)
@@ -111,21 +138,21 @@ async def test_foreign_decoded_rows_are_preserved_and_late_owned_rows_dropped():
     observer = AccountMultiObserver(client)
     decoder = client.ib.client.decoder
     def request(req_id, account, model, ledger_only):
-        decoder.interpret(['73', '1', '999', 'DUOTHER', '', 'CashBalance', '2', 'USD'])
-        decoder.interpret(['73', '1', str(req_id), account, '', 'CashBalance', '1', 'USD'])
-        decoder.interpret(['74', '1', str(req_id)])
+        process_multi_frame(decoder, ['73', '1', '999', 'DUOTHER', '', 'CashBalance', '2', 'USD'])
+        process_multi_frame(decoder, ['73', '1', str(req_id), account, '', 'CashBalance', '1', 'USD'])
+        process_multi_frame(decoder, ['74', '1', str(req_id)])
     client.ib.client.reqAccountUpdatesMulti = request
     result = await observer.observe(account='DU123', ledger_only=True)
     assert len(result.rows) == 1 and result.rows[0].value == '1'
     assert ('DUOTHER', 'CashBalance', 'USD', '') in client.ib.wrapper.accountValues
-    decoder.interpret(['73', '1', '123', 'DU123', '', 'CashBalance', 'LATE'])
+    process_multi_frame(decoder, ['73', '1', '123', 'DU123', '', 'CashBalance', 'LATE'])
     assert ('DU123', 'CashBalance', 'USD', '') not in client.ib.wrapper.accountValues
 
 
 async def test_malformed_foreign_multi_row_is_dropped_without_logging_account_value(caplog):
     observer_client = Client()
     AccountMultiObserver(observer_client)
-    observer_client.ib.client.decoder.interpret(
+    process_multi_frame(observer_client.ib.client.decoder,
         ['73', '1', '999', 'DUOTHER', '', 'CashBalance', 'PRIVATE_FOREIGN_ACCOUNT_VALUE']
     )
 
@@ -136,7 +163,8 @@ async def test_malformed_foreign_multi_row_is_dropped_without_logging_account_va
 async def test_replaced_decoder_handler_is_rejected():
     client = Client()
     observer = AccountMultiObserver(client)
-    client.ib.client.decoder.handlers[73] = lambda fields: None
+    entry = client.ib.client.decoder._protoDispatch[73]
+    client.ib.client.decoder._protoDispatch[73] = type(entry)(entry.protoClass, lambda proto: None)
     with pytest.raises(TradingConnectionError, match='callbacks changed'):
         await observer.observe(account='DU123', ledger_only=True)
 
@@ -161,7 +189,7 @@ async def test_failed_or_ambiguous_observation_never_returns_data(scenario):
     with pytest.raises(TradingConnectionError):
         await observer.observe(account="DU123", ledger_only=True)
     assert client.cancelled == ([] if scenario == "reconnect" else [123]) and client.ib.wrapper.accountValues == {}
-    assert 123 not in client.ib.wrapper._futures and 123 not in client.ib.wrapper._results
+    assert not client.ib.wrapper.requests.get(ReqIdKey(123))
 
 
 async def test_timeout_discards_late_rows_and_end_even_if_future_key_is_reused():
@@ -169,12 +197,12 @@ async def test_timeout_discards_late_rows_and_end_even_if_future_key_is_reused()
     observer = AccountMultiObserver(client)
     with pytest.raises(TradingConnectionError):
         await observer.observe(account="DU123", ledger_only=True)
-    assert client.cancelled == [123] and 123 not in client.ib.wrapper._futures
-    future = client.ib.wrapper.startReq(123)
+    assert client.cancelled == [123] and not client.ib.wrapper.requests.get(ReqIdKey(123))
+    future = client.ib.wrapper.requests.open(ReqIdKey(123)).future
     client.ib.wrapper.accountUpdateMulti(123, "DU123", "", "CashBalance", "LATE_PRIVATE", "EUR")
     client.ib.wrapper.accountUpdateMultiEnd(123)
     assert not future.done() and client.ib.wrapper.accountValues == {}
-    client.ib.wrapper._endReq(123)
+    client.ib.wrapper.requests.cancel(ReqIdKey(123), 'test cleanup', sent=False)
 
 
 async def test_owned_id_is_not_reused_after_reconnect():
@@ -195,7 +223,7 @@ async def test_task_cancellation_cleans_subscription_and_pending_future():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert client.cancelled == [123] and 123 not in client.ib.wrapper._futures
+    assert client.cancelled == [123] and not client.ib.wrapper.requests.get(ReqIdKey(123))
 
 
 async def test_cancel_failure_poisoning_requires_reconnect():
@@ -260,12 +288,12 @@ async def test_replaced_callbacks_fail_closed(when):
 async def test_existing_request_identity_is_never_overwritten():
     client = Client()
     observer = AccountMultiObserver(client)
-    existing = client.ib.wrapper.startReq(123)
+    existing = client.ib.wrapper.requests.open(ReqIdKey(123)).future
     with pytest.raises(TradingConnectionError, match="conflicting"):
         await observer.observe(account="DU123", ledger_only=True)
-    assert client.ib.wrapper._futures[123] is existing and not existing.done()
+    assert client.ib.wrapper.requests.get(ReqIdKey(123)).future is existing and not existing.done()
     assert not observer.owned and not client.cancelled
-    client.ib.wrapper._endReq(123)
+    client.ib.wrapper.requests.cancel(ReqIdKey(123), 'test cleanup', sent=False)
 
 
 @pytest.mark.parametrize("when", ["before", "during"])
@@ -357,15 +385,15 @@ async def test_end_does_not_resolve_another_request_future():
     task = asyncio.create_task(observer.observe(account="DU123", ledger_only=True))
     while 123 not in observer.owned:
         await asyncio.sleep(0)
-    original = client.ib.wrapper._futures[123]
+    original = client.ib.wrapper.requests.get(ReqIdKey(123)).future
     unrelated = asyncio.get_running_loop().create_future()
-    client.ib.wrapper._futures[123] = unrelated
+    replace_request(client.ib.wrapper.requests, 123, unrelated)
     client.ib.wrapper.accountUpdateMultiEnd(123)
     assert not unrelated.done()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert observer.poisoned_generation == 1
-    assert client.ib.wrapper._futures[123] is unrelated
+    assert client.ib.wrapper.requests.get(ReqIdKey(123)).future is unrelated
     original.cancel()
-    client.ib.wrapper._endReq(123)
+    client.ib.wrapper.requests.cancel(ReqIdKey(123), 'test cleanup', sent=False)

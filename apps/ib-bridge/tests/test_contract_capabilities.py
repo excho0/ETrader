@@ -20,7 +20,7 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['BAG'].paper_margin_preview == 'unsupported'
     assert rows['IND'].paper_margin_preview == rows['EVENT'].paper_margin_preview == rows['EC'].paper_margin_preview == 'experimental_paper_opt_in'
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'conditional'
-    assert any('event-specific payout and settlement rules are not interpreted' in note
+    assert any('When broker details identify event metadata, the contract payoff is left unmodeled' in note
                for note in rows['OPT'].notes)
     assert rows['FUT'].risk_preview == rows['FOP'].risk_preview == 'conditional'
     assert rows['WAR'].risk_preview == 'conditional'

@@ -1,7 +1,6 @@
 """Request-scoped Paper account updates; not a trading or completeness gate.
 
-The pinned ib_async wrapper normally loses request IDs in its shared cache.
-Owned request IDs are retained for this client object's lifetime to discard
+The observer owns request IDs for this client object's lifetime and discards
 late callbacks, including after reconnect. No values are logged here.
 """
 import asyncio
@@ -12,8 +11,10 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from ib_async import AccountValue
+from ib_async._requests import ReqIdKey
 
 from app.core.errors import TradingConnectionError, TradingValidationError
+from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
 
 MAX_ROWS = 2048
 MAX_OWNED_REQUESTS = 4096
@@ -48,42 +49,27 @@ class AccountMultiObserver:
         self.original_row = self.ib.wrapper.accountUpdateMulti
         self.original_end = self.ib.wrapper.accountUpdateMultiEnd
         self.decoder = self.ib.client.decoder
-        self.original_decoder = self.decoder.handlers[self._MESSAGE_ID]
-        self.decoder.handlers[self._MESSAGE_ID] = self._decode_row
+        def valid_row(proto):
+            fields = (proto.account, proto.modelCode, proto.key, proto.value, proto.currency)
+            return (proto.HasField('reqId')
+                    and all(proto.HasField(name) for name in ('account', 'modelCode', 'key', 'value', 'currency'))
+                    and 0 < proto.reqId < 2_147_483_647
+                    and all(isinstance(value, str) and len(value) <= 512 for value in fields)
+                    and bool(proto.account) and bool(proto.key))
+        self.decoder_guard = ProtobufDecoderGuard(
+            self.decoder, (self._MESSAGE_ID,), validators={self._MESSAGE_ID: valid_row},
+            max_payload_bytes={self._MESSAGE_ID: 16_384},
+        )
         self.ib.wrapper.accountUpdateMulti = self._on_row
         self.ib.wrapper.accountUpdateMultiEnd = self._on_end
 
     def _hooks_intact(self):
         return (self.client.ib is self.ib
                 and self.ib.client.decoder is self.decoder
-                and self.decoder.handlers.get(self._MESSAGE_ID) == self._decode_row
+                and self.decoder_guard.intact()
+                and not self.decoder_guard.failed
                 and self.ib.wrapper.accountUpdateMulti == self._on_row
                 and self.ib.wrapper.accountUpdateMultiEnd == self._on_end)
-
-    def _decode_row(self, fields):
-        # ib_async can swallow a malformed row and still process its end
-        # marker. Preserve valid foreign callbacks but invalidate an owned or
-        # uncorrelatable malformed message instead of accepting partial data.
-        try:
-            req_id = int(fields[2])
-        except (IndexError, TypeError, ValueError, OverflowError):
-            for state in self.owned.values():
-                if state is not None and not state['ended']:
-                    state['invalid'] = True
-            return
-        if len(fields) < 8 or any(not isinstance(value, str) for value in fields[2:8]):
-            state = self.owned.get(req_id)
-            if state is not None and not state['ended']:
-                state['invalid'] = True
-            # Decoder.wrap logs callback arguments after swallowing malformed
-            # rows. Never pass raw account values from malformed foreign rows.
-            return
-        if req_id in self.owned:
-            state = self.owned[req_id]
-            if state is None or state['ended']:
-                return
-        self.original_decoder(fields)
-
     def _on_row(self, req_id, account, model, tag, value, currency):
         if req_id not in self.owned:
             self.original_row(req_id, account, model, tag, value, currency)
@@ -109,9 +95,13 @@ class AccountMultiObserver:
             self.original_end(req_id)
             return
         state = self.owned[req_id]
-        if state is None or state['ended'] or self.client._session_generation != state['generation']:
+        if state is None or state['ended']:
             return
-        if self.ib.wrapper._futures.get(req_id) is not state['future']:
+        if self.client._session_generation != state['generation']:
+            state['invalid'] = True
+            return
+        request = self.ib.wrapper.requests.get(ReqIdKey(req_id))
+        if request is None or request.future is not state['future']:
             state['invalid'] = True
             self.poisoned_generation = state['generation']
             return
@@ -174,8 +164,9 @@ class AccountMultiObserver:
             if len(self.owned) >= MAX_OWNED_REQUESTS:
                 raise TradingConnectionError('Account observation ID limit reached; create a new client')
             req_id = self.ib.client.getReqId()
+            request_key = ReqIdKey(req_id) if type(req_id) is int and req_id > 0 else None
             if (not isinstance(req_id, int) or isinstance(req_id, bool) or req_id <= 0 or req_id in self.owned
-                    or req_id in self.ib.wrapper._futures or req_id in self.ib.wrapper._results):
+                    or request_key is None or self.ib.wrapper.requests.answering(request_key)):
                 raise TradingConnectionError('Invalid, reused, or conflicting account observation request identity')
             state = {'account': account, 'generation': generation, 'rows': [], 'ended': False,
                      'invalid': False, 'ready_seen': False, 'future': None}
@@ -188,12 +179,12 @@ class AccountMultiObserver:
             sent = False
             future = None
             try:
-                future = self.ib.wrapper.startReq(req_id)
+                future = self.ib.wrapper.requests.open(request_key, container=[]).future
                 state['future'] = future
                 sent = True
                 self.ib.client.reqAccountUpdatesMulti(req_id, account, '', ledger_only)
                 await asyncio.wait_for(future, timeout=self._request_timeout())
-                if errors or state['invalid'] or not state['ended'] or not self._hooks_intact():
+                if errors or state['invalid'] or not state['ended'] or not self._hooks_intact() or self.decoder_guard.failed:
                     raise TradingConnectionError('Account observation failed or was ambiguous')
                 accounts_after = list(await self._bounded_call(self.client.managed_accounts,
                     timeout_message='Account observation revalidation timed out',
@@ -211,12 +202,15 @@ class AccountMultiObserver:
             except (TradingConnectionError, TradingValidationError):
                 raise
             except Exception:
+                if errors or state['invalid'] or self.decoder_guard.failed:
+                    raise TradingConnectionError('Account observation failed or was ambiguous') from None
                 raise TradingConnectionError('Account observation failed') from None
             finally:
                 self.owned[req_id] = None
                 # Only retire our own pending future; a late end callback is ignored.
-                if future is not None and self.ib.wrapper._futures.get(req_id) is future:
-                    self.ib.wrapper._endReq(req_id)
+                current = self.ib.wrapper.requests.get(request_key)
+                if future is not None and current is not None and current.future is future:
+                    self.ib.wrapper.requests.cancel(request_key, 'account observation request retired', sent=sent)
                 try:
                     if (sent and self.client.is_connected() and self.client.ib is self.ib
                             and self.client._session_generation == generation):

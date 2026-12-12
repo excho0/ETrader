@@ -99,7 +99,7 @@ class StockProductAdapter(ProductAdapter):
     ):
         qualified_contract = await self.qualify_contract(client, spec)
         live_ticker = await client.request_market_data(qualified_contract, market_data_type=1)
-        live_errors = getattr(live_ticker, "_etrader_market_data_errors", [])
+        live_errors = client.market_data_errors(live_ticker)
         if client.ticker_has_value(live_ticker):
             live_data_mode = client.ticker_data_mode(live_ticker)
             if live_data_mode == "live":

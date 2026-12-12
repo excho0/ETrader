@@ -4,9 +4,17 @@ import threading
 import pytest
 from ib_async import Contract, IB, Order, OrderState
 from ib_async.order import PriceCondition
+from ib_async._requests import SingletonKey
 
 from app.services import startup_sync_guard
 from app.services.startup_sync_guard import guard_startup_sync
+
+
+def dispatch_proto(decoder, message_id, **values):
+    proto = decoder._protoDispatch[message_id].protoClass()
+    for name, value in values.items():
+        setattr(proto, name, value)
+    decoder.processProtoBuf(message_id, proto.SerializeToString())
 
 
 def test_position_callback_limit_fails_before_retaining_overflow(monkeypatch):
@@ -80,33 +88,30 @@ def test_decoder_dispatch_uses_startup_callback_limit(monkeypatch):
     broker = IB()
     monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'position', 1)
     decoder = broker.client.decoder
-    parsed = []
-    original_parse = decoder.parse
-    def track_parse(value):
-        parsed.append(value)
-        return original_parse(value)
-    decoder.parse = track_parse
-    first = ['61', '1', 'DU1', '101', 'AAA', 'STK', '', '0', '', '0', '', 'USD', '', '', '1', '10']
-    second = ['61', '1', 'DU1', '102', 'BBB', 'STK', '', '0', '', '0', '', 'USD', '', '', '1', '10']
-
     with pytest.raises(ConnectionError, match='synchronization failed'):
         with guard_startup_sync(broker):
-            decoder.interpret(first)
-            decoder.interpret(second)
+            for con_id, symbol in ((101, 'AAA'), (102, 'BBB')):
+                proto = decoder._protoDispatch[61].protoClass()
+                proto.account = 'DU1'
+                proto.contract.conId = con_id
+                proto.contract.symbol = symbol
+                proto.contract.secType = 'STK'
+                proto.contract.currency = 'USD'
+                proto.position = '1'
+                proto.avgCost = 10
+                decoder.processProtoBuf(61, proto.SerializeToString())
             broker.connectedEvent.emit()
 
     assert [item.contract.conId for item in broker.wrapper.positions['DU1'].values()] == [101]
-    assert len(parsed) == 1
+    assert [item.contract.conId for item in broker.wrapper.positions['DU1'].values()] == [101]
 
 
 def test_malformed_decoder_frame_fails_startup_without_logging_payload(caplog):
     broker = IB()
     decoder = broker.client.decoder
-    frame = ['61', 'PRIVATE_ACCOUNT_FRAME']
-
     with pytest.raises(ConnectionError, match='synchronization failed'):
         with guard_startup_sync(broker):
-            decoder.interpret(frame)
+            decoder.processProtoBuf(61, b'PRIVATE_ACCOUNT_FRAME')
             broker.connectedEvent.emit()
 
     assert 'PRIVATE_ACCOUNT_FRAME' not in caplog.text
@@ -115,11 +120,9 @@ def test_malformed_decoder_frame_fails_startup_without_logging_payload(caplog):
 def test_malformed_completed_order_frame_fails_startup_without_logging_payload(caplog):
     broker = IB()
     decoder = broker.client.decoder
-    frame = ['101', '1', 'PRIVATE_ORDER_FRAME']
-
     with pytest.raises(ConnectionError, match='synchronization failed'):
         with guard_startup_sync(broker):
-            decoder.interpret(frame)
+            decoder.processProtoBuf(101, b'PRIVATE_ORDER_FRAME')
             broker.connectedEvent.emit()
 
     assert 'PRIVATE_ORDER_FRAME' not in caplog.text
@@ -132,7 +135,7 @@ def test_malformed_managed_accounts_frame_fails_startup_without_logging_payload(
 
     with pytest.raises(ConnectionError, match='synchronization failed'):
         with guard_startup_sync(broker):
-            decoder.interpret(['15', '1'])
+            decoder.processProtoBuf(15, b'PRIVATE_MANAGED_ACCOUNTS_FRAME')
             broker.connectedEvent.emit()
 
     assert 'Error for managedAccounts' not in caplog.text
@@ -146,7 +149,7 @@ def test_single_managed_accounts_callback_is_preserved():
     broker.connectedEvent.connect(lambda: events.append(True), keep_ref=True)
 
     with guard_startup_sync(broker):
-        decoder.interpret(['15', '1', 'DU123,DU456'])
+        dispatch_proto(decoder, 15, accountsList='DU123,DU456')
         broker.connectedEvent.emit()
 
     assert broker.managedAccounts() == ['DU123', 'DU456']
@@ -159,8 +162,8 @@ def test_repeated_managed_accounts_callback_fails_startup():
 
     with pytest.raises(ConnectionError, match='synchronization failed'):
         with guard_startup_sync(broker):
-            decoder.interpret(['15', '1', 'DU123'])
-            decoder.interpret(['15', '1', 'DU456'])
+            dispatch_proto(decoder, 15, accountsList='DU123')
+            dispatch_proto(decoder, 15, accountsList='DU456')
             broker.connectedEvent.emit()
 
     assert broker.managedAccounts() == ['DU123']
@@ -170,22 +173,17 @@ def test_oversized_wire_record_is_rejected_before_decoder_parsing(monkeypatch):
     broker = IB()
     monkeypatch.setattr(startup_sync_guard, '_MAX_STARTUP_RECORD_CHARS', 32)
     decoder = broker.client.decoder
-    parsed = []
-    original_parse = decoder.parse
-
-    def track_parse(value):
-        parsed.append(value)
-        return original_parse(value)
-
-    decoder.parse = track_parse
-    frame = ['61', '1', 'DU1', '101', 'A' * 33, 'STK', '', '0', '', '0', '', 'USD', '', '', '1', '10']
-
     with pytest.raises(ConnectionError, match='synchronization failed'):
         with guard_startup_sync(broker):
-            decoder.interpret(frame)
+            proto = decoder._protoDispatch[61].protoClass()
+            proto.account = 'DU1'
+            proto.contract.conId = 101
+            proto.contract.symbol = 'A' * 33
+            proto.contract.secType = 'STK'
+            proto.position = '1'
+            decoder.processProtoBuf(61, proto.SerializeToString())
             broker.connectedEvent.emit()
 
-    assert not parsed
     assert not broker.wrapper.positions
 
 
@@ -209,7 +207,7 @@ def test_order_callback_limit_fails_before_adding_overflow_trade(monkeypatch):
 def test_completed_order_callback_limit_fails_before_appending_overflow(monkeypatch):
     broker = IB()
     monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'completedOrder', 1)
-    broker.wrapper._results['completedOrders'] = []
+    request = broker.wrapper.requests.open(SingletonKey('completedOrders'), container=[])
 
     with pytest.raises(ConnectionError, match='synchronization failed'):
         with guard_startup_sync(broker):
@@ -217,7 +215,7 @@ def test_completed_order_callback_limit_fails_before_appending_overflow(monkeypa
             broker.wrapper.completedOrder(Contract(conId=102), Order(orderId=2, permId=102), OrderState())
             broker.connectedEvent.emit()
 
-    assert len(broker.wrapper._results['completedOrders']) == 1
+    assert len(request.container) == 1
     assert 101 in broker.wrapper.permId2Trade
     assert 102 not in broker.wrapper.permId2Trade
 

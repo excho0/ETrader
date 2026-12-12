@@ -4,13 +4,14 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from ib_async import ComboLeg, Contract, DeltaNeutralContract, Execution, IB
+from ib_async import ComboLeg, Contract, DeltaNeutralContract, Execution, IB, Order, OrderState
 from eventkit import Event
 from ib_async.util import globalErrorEvent
 
 from app.core.errors import TradingConnectionError
 from app.services.bounded_execution_collector import (
     BoundedExecutionCollector,
+    BoundedCompletedOrderCollector,
     _execution_history_start_utc,
     _install_wire_limit,
     observe_isolated_executions,
@@ -112,18 +113,42 @@ async def test_error_correlation_and_cancel_ignore_late_callbacks():
     assert cancelled.future.cancelled()
 
 
+async def test_completed_order_collector_keeps_only_bounded_identity_fields():
+    collector = BoundedCompletedOrderCollector(limit=1)
+    contract = Contract(conId=123, symbol="ABC")
+    order = Order(orderId=7, permId=70, clientId=1, account="DU1", orderRef="opaque-ref")
+    state = OrderState(completedStatus="Filled")
+    collector.on_completed(contract, order, state)
+    order.orderRef = "mutated"
+    collector.on_end()
+    result = await collector.future
+    assert len(result.orders) == 1
+    assert result.orders[0].order_reference == "opaque-ref"
+    assert result.orders[0].account == "DU1" and result.orders[0].status == "Filled"
+    assert result.orders[0].contract_id == 123
+
+
+async def test_completed_order_collector_fails_closed_on_unbounded_identity():
+    collector = BoundedCompletedOrderCollector(max_text=8)
+    collector.on_completed(Contract(conId=1), Order(account="DU1", orderRef="too-long-reference"), OrderState())
+    with pytest.raises(TradingConnectionError, match="safe bounds"):
+        await collector.future
+
+
 class FakeBroker:
     def __init__(self, mode='success'):
         self.mode = mode
-        self.wrapper = SimpleNamespace(reset=lambda: None)
+        self.library = IB()
+        self.wrapper = self.library.wrapper
+        self.decoder = self.library.client.decoder
         self.errorEvent = Event()
         self.client = self
         self.conn = SimpleNamespace(hasData=Event())
         self.conn.hasData.connect(self._onSocketHasData)
-        self.decoder = SimpleNamespace(handlers={11: lambda fields: None})
         self._data = b''
         self.disconnected = False
         self.request = None
+        self.completed_request = None
 
     async def connectAsync(self, host, port, client_id, timeout):
         self.connected = (host, port, client_id)
@@ -151,15 +176,54 @@ class FakeBroker:
         elif self.mode == 'error':
             self.errorEvent.emit(request_id, 200, 'private detail', None)
         elif self.mode in ('decoder', 'malformed'):
-            fields = ['11', str(request_id), '10', '123', 'ABC', 'STK', '', '0', '',
-                '', 'SMART', 'USD', 'ABC', 'NMS', 'synthetic.01', '20261208 12:00:00 UTC',
-                'DU1', 'NYSE', 'BOT', '2', '10.5', '100', '1', '0', '2', '10.5', 'reference',
-                '', '0', '', '1', '0']
-            self.decoder.interpret(fields)
-            if self.mode == 'malformed':
-                fields[19] = 'invalid-sensitive-quantity'
-                self.decoder.interpret(fields)
-            self.decoder.handlers[55](['55', '1', str(request_id)])
+            frame = self.decoder._protoDispatch[11].protoClass(reqId=request_id)
+            frame.contract.conId = 123
+            frame.contract.symbol = 'ABC'
+            frame.contract.secType = 'STK'
+            frame.contract.exchange = 'SMART'
+            frame.contract.currency = 'USD'
+            frame.contract.localSymbol = 'ABC'
+            frame.contract.tradingClass = 'NMS'
+            frame.execution.orderId = 10
+            frame.execution.execId = 'synthetic.01'
+            frame.execution.time = '20261208 12:00:00 UTC'
+            frame.execution.acctNumber = 'DU1'
+            frame.execution.exchange = 'NYSE'
+            frame.execution.side = 'BOT'
+            frame.execution.shares = 'invalid-sensitive-quantity' if self.mode == 'malformed' else '2'
+            frame.execution.price = 10.5
+            frame.execution.permId = 100
+            frame.execution.clientId = 1
+            frame.execution.cumQty = '2'
+            frame.execution.avgPrice = 10.5
+            frame.execution.orderRef = 'reference'
+            frame.execution.lastLiquidity = 1
+            self.decoder.processProtoBuf(11, frame.SerializeToString())
+            end_frame = self.decoder._protoDispatch[55].protoClass(reqId=request_id)
+            self.decoder.processProtoBuf(55, end_frame.SerializeToString())
+
+    def reqCompletedOrders(self, api_only):
+        self.completed_request = api_only
+        if self.mode == 'success':
+            self.wrapper.completedOrder(Contract(conId=456, symbol='XYZ'),
+                Order(orderId=22, permId=222, clientId=1, account='DU1', orderRef='completed-ref'),
+                OrderState(completedStatus='Cancelled'))
+            self.wrapper.completedOrdersEnd()
+        elif self.mode == 'decoder':
+            frame = self.decoder._protoDispatch[101].protoClass()
+            frame.contract.conId = 456
+            frame.contract.symbol = 'XYZ'
+            frame.contract.secType = 'STK'
+            frame.contract.currency = 'USD'
+            frame.order.orderId = 22
+            frame.order.permId = 222
+            frame.order.clientId = 1
+            frame.order.account = 'DU1'
+            frame.order.orderRef = 'completed-ref'
+            frame.orderState.completedStatus = 'Cancelled'
+            self.decoder.processProtoBuf(101, frame.SerializeToString())
+            end_frame = self.decoder._protoDispatch[102].protoClass()
+            self.decoder.processProtoBuf(102, end_frame.SerializeToString())
 
     def disconnect(self):
         self.disconnected = True
@@ -197,6 +261,23 @@ async def test_nonempty_execution_uses_real_library_decoder_without_cache_mutati
     assert row.contract.conId == 123 and row.contract.symbol == 'ABC'
     assert row.execution.execId == 'synthetic.01' and row.execution.shares == 2 and row.execution.price == 10.5
     assert row.execution.pendingPriceRevision is False and not library.wrapper.fills
+
+
+@pytest.mark.parametrize('mode', ['success', 'decoder'])
+async def test_optional_completed_orders_are_bounded_and_api_only(mode):
+    broker = FakeBroker(mode)
+    library = IB()
+    broker.wrapper, broker.decoder = library.wrapper, library.client.decoder
+    broker.decoder.serverVersion = 178
+    result, _ = await observe_isolated_executions(host='127.0.0.1', port=7497, client_id=50,
+        account='DU1', timeout=1, broker_factory=lambda: broker, include_completed_orders=True)
+    assert broker.completed_request is True and broker.disconnected
+    assert len(result.completed_orders) == 1
+    row = result.completed_orders[0]
+    assert row.account == 'DU1' and row.order_reference == 'completed-ref'
+    assert row.order_id == 22 and row.permanent_id == 222 and row.contract_id == 456
+    assert row.status == 'Cancelled' and not result.completed_orders_truncated
+    assert not library.wrapper.trades and not library.wrapper.permId2Trade
 
 
 async def test_malformed_execution_fails_even_if_end_follows(caplog):
