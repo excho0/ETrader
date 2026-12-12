@@ -392,8 +392,36 @@ async def test_option_downside_scenario_fails_closed_on_invalid_contract_metadat
 
     result = await service.get_portfolio_risk_snapshot()
 
-    assert result.items[0].option_downside_scenario is None
+    if sec_type == 'FOP' and attribute == 'strike':
+        assert result.items[0].option_downside_scenario == 'short_futures_option_unbounded'
+    else:
+        assert result.items[0].option_downside_scenario is None
     assert result.items[0].option_downside_estimate is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('right', ['C', 'P'])
+async def test_short_futures_option_is_unbounded_without_known_strike(right):
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='FOP',
+                               multiplier='100', right=right, strike=float('nan'))
+    position = SimpleNamespace(account='DU1', contract=contract, position=-1, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=-1,
+                                marketPrice=2, marketValue=-200)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.option_downside_scenario == 'short_futures_option_unbounded'
+    assert item.option_downside_estimate is None
     assert not result.valuation_complete and result.total_gross_notional is None
 
 
