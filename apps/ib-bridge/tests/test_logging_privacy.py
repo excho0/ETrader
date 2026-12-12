@@ -129,15 +129,15 @@ def test_unclassified_application_loggers_are_redacted_by_default(tmp_path):
 def test_unclassified_third_party_loggers_are_redacted_from_stream_and_file(tmp_path, capsys):
     path = tmp_path / 'third-party.log'
     configure_logging('DEBUG', log_path=str(path))
-    secret = 'private_dependency_payload_897'
+    marker = 'PRIVATE_DEPENDENCY_CANARY_897'
     try:
-        raise RuntimeError(secret)
+        raise RuntimeError(marker)
     except RuntimeError:
-        logging.getLogger('unreviewed_dependency.transport').exception('payload=%s', secret)
+        logging.getLogger('unreviewed_dependency.transport').exception('payload=%s', marker)
     for handler in logging.getLogger().handlers:
         handler.flush()
     text = path.read_text() + capsys.readouterr().err
-    assert secret not in text
+    assert marker not in text
     assert 'Unclassified diagnostic details withheld' in text
     assert 'RuntimeError' not in text
 
