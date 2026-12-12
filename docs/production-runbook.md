@@ -11,7 +11,7 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
-## Current candidate and rollout status — 2026-12-11
+## Current candidate and rollout status — 2026-12-12
 
 The current CI-published candidate is
 `ghcr.io/excho0/etrader/ib-bridge@sha256:47f4e876948b00e0de898feccae31de15aced06a5f4b75450e061abd5e625be1`,
@@ -31,6 +31,12 @@ The last recorded host preflight is from 2026-12-10 and applies to an earlier
 candidate, not this digest. There is no protected off-host backup/restore target
 or approved maintenance window yet. Do not migrate, restart, or enable LIVE until
 those prerequisites and a fresh preflight are complete.
+
+## TWS compatibility candidate — 2026-12-12
+
+The production Compose candidate now pins TWS `10.53.1c` at `ghcr.io/gnzsnz/tws-rdesktop@sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`. Upstream release `v10.53.1c-latest` publishes this digest; Cosign verification succeeded against its `publish.yml` tag identity, and the OCI index contains linux/amd64 and linux/arm64 manifests. This is a source pin only: the image has not been pulled or deployed, and no broker connection was tested.
+
+The current bridge candidate remains on the `ib_async` 2.x line. Its behavior against TWS 10.53 is unverified. Do not recreate TWS alone; test the matching 3.1 bridge candidate from PR [#721](https://github.com/excho0/ETrader/pull/721) in read-only Paper mode as one coordinated migration. The off-host backup, restore, rollback, approved maintenance window and fresh host preflight are still required.
 
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
