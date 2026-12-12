@@ -42,6 +42,25 @@ def test_backup_contains_committed_intent_but_cannot_execute(source, tmp_path):
     assert len(submission_journal.unresolved().intents) == 1
 
 
+def test_backup_includes_committed_rows_still_in_wal(source, tmp_path):
+    database.close()
+    destination = tmp_path / 'wal-backup.sqlite'
+    with sqlite3.connect(source) as db:
+        assert db.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
+        db.execute('PRAGMA wal_autocheckpoint=0')
+        db.execute('CREATE TABLE wal_probe (value TEXT NOT NULL)')
+        db.execute('INSERT INTO wal_probe VALUES (?)', ('committed-but-not-checkpointed',))
+        db.commit()
+        wal_path = Path(source + '-wal')
+        assert wal_path.exists() and wal_path.stat().st_size > 32
+
+        create_backup(source, str(destination))
+
+        with sqlite3.connect(destination) as backup:
+            assert backup.execute('SELECT value FROM wal_probe').fetchone() == ('committed-but-not-checkpointed',)
+            assert backup.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+
+
 def test_backup_quarantines_a_live_guard_without_changing_source(source, tmp_path):
     destination = tmp_path / 'active.sqlite'
     with execution_guard.hold('active'):
