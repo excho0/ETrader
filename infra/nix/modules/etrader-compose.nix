@@ -122,6 +122,30 @@ in
       '';
     };
 
+    bridgeDataDir = lib.mkOption {
+      type = lib.types.str;
+      default = "/var/lib/etrader-ib-bridge";
+      example = "/var/lib/etrader/ib-bridge";
+      description = ''
+        Dedicated host directory mounted at /data/ib-bridge. The module creates
+        it with private permissions and the bridge container's configured UID/GID.
+        Existing state must be migrated into this path during a backed-up
+        maintenance window; the module does not copy database files.
+      '';
+    };
+
+    bridgeUid = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 10001;
+      description = "Host UID corresponding to the bridge container user.";
+    };
+
+    bridgeGid = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 10001;
+      description = "Host GID corresponding to the bridge container group.";
+    };
+
     projectName = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = "etrader";
@@ -168,6 +192,19 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # Keep the host journal bounded when the ETrader host module is enabled.
+    # Operators can override these defaults for an approved retention policy.
+    services.journald.settings.Journal = {
+      SystemMaxUse = lib.mkDefault "4G";
+      SystemKeepFree = lib.mkDefault "10G";
+      SystemMaxFiles = lib.mkDefault 100;
+      MaxRetentionSec = lib.mkDefault "90day";
+    };
+
+    systemd.tmpfiles.rules = [
+      "d ${cfg.bridgeDataDir} 0700 ${toString cfg.bridgeUid} ${toString cfg.bridgeGid} -"
+    ];
+
     assertions = [
       {
         assertion = cfg.composeFiles != [ ];
@@ -180,6 +217,10 @@ in
       {
         assertion = lib.hasPrefix "/" cfg.dataRoot;
         message = "services.etrader.compose.dataRoot must be an absolute path.";
+      }
+      {
+        assertion = lib.hasPrefix "/" cfg.bridgeDataDir;
+        message = "services.etrader.compose.bridgeDataDir must be an absolute path.";
       }
       {
         assertion = cfg.runtime != "docker" || config.virtualisation.docker.enable;
@@ -215,6 +256,7 @@ in
         Environment = [
           "IB_GATEWAY_DATA_DIR=${cfg.dataRoot}/ib-gateway/tws_settings"
           "IB_TWS_DATA_DIR=${cfg.dataRoot}/ib-tws"
+          "IB_BRIDGE_DATA_DIR=${cfg.bridgeDataDir}"
         ];
         EnvironmentFile = cfg.environmentFiles;
       };
