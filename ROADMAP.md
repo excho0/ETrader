@@ -6,6 +6,13 @@ ETrader is a self-hosted Interactive Brokers bridge with REST and MCP interfaces
 
 > **Production and LIVE trading are not ready.** A fresh read-only host preflight on 2026-12-12 found 19 blockers, including the bridge restart loop, unsafe effective settings, and candidate data-directory access. No protected off-host backup/restore destination or approved maintenance window is available; keep real orders disabled.
 
+The current NixOS host audit also found 4G of journal data and no explicit
+`SystemMaxUse`, `SystemKeepFree`, `SystemMaxFiles`, or `MaxRetentionSec`
+settings. The NixOS Compose module now proposes overridable journald defaults
+(4G cap, 10G free-space reserve, 100 files, 90 days); this source change has
+not been applied to the host. Applying it can age out existing journal
+archives, so it remains behind the same verified-backup and maintenance gates.
+
 The latest CI-published registry candidate is [`ghcr.io/excho0/etrader/ib-bridge@sha256:47f4e876948b00e0de898feccae31de15aced06a5f4b75450e061abd5e625be1`](https://github.com/excho0/ETrader/pkgs/container/etrader%2Fib-bridge), from merged source revision [`a078d581`](https://github.com/excho0/ETrader/commit/a078d5814ac9fb0cf8c9188fbd2a6622ca118322). Bridge CI [#48864522229](https://github.com/excho0/ETrader/actions/runs/48864522229) and CodeQL [#48864522117](https://github.com/excho0/ETrader/runs/150260167185) passed. The image has verified SLSA provenance ([attestation #80005532](https://github.com/excho0/ETrader/attestations/80005532)) and SPDX 2.3 SBOM ([attestation #80005583](https://github.com/excho0/ETrader/attestations/80005583)); both subjects match the pinned image digest. The digest and source revision were reverified with `gh attestation verify` and image inspection, then the image was pulled locally for the fresh preflight. It has not been deployed. PR #722 redacts `uvicorn.app.*` loggers by default. Earlier risk-preview work remains advisory and does not establish custody, liquidity, broker-value freshness, complete product risk, or order authorization. The 2026-12-12 preflight and its 19 blockers are recorded in [issue #12](https://github.com/excho0/ETrader/issues/12). No protected off-host backup/restore target or approved maintenance window is available; keep LIVE disabled.
 
 PRs #719 and #720 introduced the earlier event-contract explanation and candidate pin. PR #722 adds the application-logger redaction fix. Latest Bridge CI and CodeQL passed, and the image's provenance and SPDX attestations were verified against its exact digest. These results confirm source and image checks only; the candidate remains undeployed pending the production gates tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
