@@ -14,22 +14,23 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-13
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:a7a03dacd317445f0cebdb5735c2099ac96ba6edecff18092ccec13e78e34701`,
-built from merged source revision `d7266198c329b646c6f85a6a3cf75d87380cef9d`.
-Post-merge Bridge CI [#49039435832](https://github.com/excho0/ETrader/actions/runs/49039435832)
-and CodeQL [#49039435751](https://github.com/excho0/ETrader/actions/runs/49039435751)
-passed. Provenance ([attestation #80406883](https://github.com/excho0/ETrader/attestations/80406883))
-and SPDX SBOM ([attestation #80406900](https://github.com/excho0/ETrader/attestations/80406900))
+`ghcr.io/excho0/etrader/ib-bridge@sha256:326494e15354cb6c6b00d98773c5d2b5c0a7fcce773ab9303ea169b8cb2fff13`,
+built from merged source revision `d6f42a68875860e932eb15d9da7fc2652ad26740`.
+Post-merge Bridge CI [#49041700952](https://github.com/excho0/ETrader/actions/runs/49041700952)
+and CodeQL [#49041700916](https://github.com/excho0/ETrader/actions/runs/49041700916)
+passed. Provenance ([attestation #80412034](https://github.com/excho0/ETrader/attestations/80412034))
+and SPDX SBOM ([attestation #80412055](https://github.com/excho0/ETrader/attestations/80412055))
 were published, and `gh attestation verify` succeeded for this exact digest.
 Pull-by-digest inspection confirmed image ID
-`sha256:255d737c100b0541b93ebed91a54e0ce3bb9db0a339970159f58de9d8f8369b8`,
-user `10001:10001`, and the matching OCI revision. CI passed tests, dependency
-audit, the configured High/Critical image scan, isolated non-root execution,
-and container smoke checks. PR #741 preserves raw execution rows and only
-labels possible correction groups; PR #737 adds path-free mount diagnostics.
-This candidate has not been deployed. The running bridge remains on its local
-image; its restart loop was observed in an earlier host snapshot, not freshly
-verified against the current host state.
+`sha256:87a171ebbc430cbc6e45230084a469c514f8914e086cf8ae6f67abdfee0883bd`,
+user `10001:10001`, and the matching OCI revision. CI passed tests, repository
+automation, Compose validation, dependency audit, the configured High/Critical
+image scan, isolated non-root execution, and container smoke checks. PR #741
+preserves raw execution rows and only labels possible correction groups; PR
+#743 returns independent leg histories when IBKR cannot provide broker combo
+bars, without synthesizing a combo price. This candidate has not been deployed.
+The running bridge remains on its local image; its restart loop was observed in
+an earlier host snapshot, not freshly verified against the current host state.
 
 No fresh read-only preflight has been run against this exact candidate. The
 previous candidate's 19-blocker result is recorded in
