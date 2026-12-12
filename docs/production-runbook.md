@@ -177,7 +177,7 @@ the probe performs no writes to the host directory. Provision a service-owned
 mount for the candidate UID/GID before rollout if this check fails. It does not
 change ownership or permissions.
 
-Historical host findings — 2026-12-10 (stale; not a preflight of the current candidate)
+Earlier host findings — 2026-12-10
 
 A read-only preflight of the preceding candidate
 (`sha256:a1f0219d436fcb18ba41155036f469d08090a4429bdb539e40cd036faf6511ec`)
@@ -186,10 +186,27 @@ observed the bridge restarting with UID:GID `10001:10001`, while
 `/data/ib-bridge` was mode `0700` and owned by host UID:GID `1000:100`. The last
 800 bridge log lines contained 21 `PermissionError` entries for the `logs` path;
 raw log lines were not displayed. These observations are historical and do not
-prove the current host or current candidate state. Repeat the preflight against
-the exact digest before any rollout. Do not change ownership or permissions in
-place. Provision and verify a service-owned mount only after a protected
-off-host backup and maintenance window are ready.
+prove the current host or current candidate state. Do not change ownership or
+permissions in place. Provision and verify a service-owned mount only after a
+protected off-host backup and maintenance window are ready.
+
+Current runtime diagnosis — 2026-12-12
+
+A fresh read-only inspection found the active bridge restarting with exit code
+1 (4,327 restarts observed), using the local `etrader-ib-bridge:local` image
+and UID:GID `10001:10001`. A filtered traceback inspection exposed only source
+frames and the exception type, not log messages: startup raises
+`PermissionError` while the private logger creates its log directory. The
+active mount's `logs` directory is owned by host UID:GID `1000:100` with mode
+`0755`; its existing log files are root-owned with mode `0644`. Those
+permissions and owners do not satisfy the logger's private-file ownership
+checks and are consistent with the restart failure. The active bridge also
+reports `ENV=dev`.
+
+The exact candidate preflight still reports 19 blockers. This diagnostic made
+no changes to permissions, containers, data, or broker settings. Recreate the
+data mount with verified service ownership only after a protected off-host
+backup, restore rehearsal, and approved maintenance window are available.
 
 A conservative Paper deployment also does not resolve account-value freshness or
 FX exposure and cannot authorize LIVE orders.
