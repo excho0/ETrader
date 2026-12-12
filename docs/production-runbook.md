@@ -102,6 +102,16 @@ Do not vacuum, delete or change permissions on existing records until a
 protected off-host backup is verified and a maintenance window is scheduled;
 the current deployment's journal may contain sensitive broker data.
 
+The NixOS Compose module sets explicit defaults of `SystemMaxUse=4G`,
+`SystemKeepFree=10G`, `SystemMaxFiles=100`, and `MaxRetentionSec=90day` when
+enabled. A host configuration may override these defaults to match its approved
+retention policy. On NixOS 26.11 these values are generated from
+`services.journald.settings.Journal`; verify the effective merged file with
+`systemd-analyze cat-config systemd/journald.conf` after a separately approved
+host configuration switch. Applying a smaller limit may remove older journal
+archives, so keep this change unapplied until the protected backup and
+maintenance gates above are met.
+
 The application rejects `ENV=prod` startup unless `IB_READ_ONLY=true` and
 Paper/LIVE order submissions and Paper margin what-if are disabled.
 The overlay uses Compose's `!override` and `!reset` tags, which require Docker

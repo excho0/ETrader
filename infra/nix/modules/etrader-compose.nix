@@ -168,6 +168,15 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # Keep the host journal bounded when the ETrader host module is enabled.
+    # Operators can override these defaults for an approved retention policy.
+    services.journald.settings.Journal = {
+      SystemMaxUse = lib.mkDefault "4G";
+      SystemKeepFree = lib.mkDefault "10G";
+      SystemMaxFiles = lib.mkDefault 100;
+      MaxRetentionSec = lib.mkDefault "90day";
+    };
+
     assertions = [
       {
         assertion = cfg.composeFiles != [ ];
