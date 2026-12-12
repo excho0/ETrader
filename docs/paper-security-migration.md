@@ -34,6 +34,17 @@ Do not use this procedure to enable real-money orders.
 
 ## Staged Paper rollout
 
+For NixOS deployments, the ETrader Compose module sets
+`services.etrader.compose.bridgeDataDir` to `/var/lib/etrader-ib-bridge` by
+default. `systemd-tmpfiles` creates that dedicated directory as mode `0700`
+owned by the configured bridge UID/GID (`10001:10001` by default), and the
+systemd unit passes the same path to Compose as `IB_BRIDGE_DATA_DIR`. This is a
+new mount location; it does not copy the existing bridge database. Restore the
+verified backup into this directory and confirm the restored files are
+readable and writable by the candidate UID/GID before starting the bridge.
+Do not point the option at the existing live directory: tmpfiles changes that
+directory's owner and mode, and does not recursively change its contents.
+
 1. Set the bridge to the explicit Paper target with `IB_TARGET_MODE=paper`,
    `IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false`, `ALLOW_LIVE_ORDERS=false`,
    and `ENABLE_PAPER_MARGIN_PREVIEW=false`. Enable authentication and use the
