@@ -11,28 +11,30 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
-## Current candidate and rollout status — 2026-12-12
+## Current candidate and rollout status — 2026-12-13
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:21bb57f3af39b0a78d7c8f4fb4178ea8b7c625136bef22a093955a86db63d03e`,
-built from merged source revision `0e4d3deff79f6630ed96e32f3177b90f89988a56`.
-Post-merge Bridge CI [#49027481535](https://github.com/excho0/ETrader/actions/runs/49027481535)
-and CodeQL [#49027481656](https://github.com/excho0/ETrader/actions/runs/49027481656)
-passed. The image's SLSA provenance ([attestation #80377169](https://github.com/excho0/ETrader/attestations/80377169))
-and SPDX SBOM ([attestation #80377195](https://github.com/excho0/ETrader/attestations/80377195))
+`ghcr.io/excho0/etrader/ib-bridge@sha256:4dc04d2516e391c7ca509204f916f1a5a6ac0ad5b9201c6a3c63c8a3091d9b97`,
+built from merged source revision `308d73ee43cb94f87bfcf2da09326f65413a86e9`.
+Post-merge Bridge CI [#49033718096](https://github.com/excho0/ETrader/actions/runs/49033718096)
+and CodeQL [#49033718167](https://github.com/excho0/ETrader/actions/runs/49033718167)
+passed. The image's SLSA provenance ([attestation #80394059](https://github.com/excho0/ETrader/attestations/80394059))
+and SPDX SBOM ([attestation #80394076](https://github.com/excho0/ETrader/attestations/80394076))
 were verified with `gh attestation verify` against this exact digest, source
 revision, `dev` ref, and repository workflow. CI also passed tests, dependency
 audit, the configured High/Critical image scan, isolated non-root execution,
 and container smoke checks. PR #733 improves short futures-option risk
-reporting when strike metadata is unavailable. The candidate has not been deployed.
-The running bridge remains on its local image with an unknown source revision
-and is restarting.
+reporting when strike metadata is unavailable; PR #737 adds actionable,
+path-free data-mount permission diagnostics to the preflight. This candidate
+has not been deployed. The running bridge remains on its local image with an
+unknown source revision and is restarting.
 
-Fresh read-only preflight on 2026-12-12 against this exact candidate and the
+Fresh read-only preflight on 2026-12-13 against this exact candidate and the
 active bridge data mount found **19 blockers**. It confirmed the bridge restart
 loop; unsafe logging on the active bridge and broker; a broker API that is not
 explicitly read-only; missing or unsafe authentication, environment, tokens,
-and order safeguards; and failed candidate-UID access to the active data mount.
+and order safeguards; and that candidate UID `10001` cannot traverse the
+mode-`0700` active data-mount root owned by host UID `1000`.
 The detailed sanitized findings are recorded in
 [issue #12](https://github.com/excho0/ETrader/issues/12). No protected
 off-host backup/restore target or approved maintenance window is available.
@@ -209,7 +211,7 @@ the probe performs no writes to the host directory. Provision a service-owned
 mount for the candidate UID/GID before rollout if this check fails. It does not
 change ownership or permissions.
 
-Historical host findings — 2026-12-10 (stale; not a preflight of the current candidate)
+Earlier host findings — 2026-12-10
 
 A read-only preflight of the preceding candidate
 (`sha256:a1f0219d436fcb18ba41155036f469d08090a4429bdb539e40cd036faf6511ec`)
@@ -218,10 +220,29 @@ observed the bridge restarting with UID:GID `10001:10001`, while
 `/data/ib-bridge` was mode `0700` and owned by host UID:GID `1000:100`. The last
 800 bridge log lines contained 21 `PermissionError` entries for the `logs` path;
 raw log lines were not displayed. These observations are historical and do not
-prove the current host or current candidate state. Repeat the preflight against
-the exact digest before any rollout. Do not change ownership or permissions in
-place. Provision and verify a service-owned mount only after a protected
-off-host backup and maintenance window are ready.
+prove the current host or current candidate state. Do not change ownership or
+permissions in place. Provision and verify a service-owned mount only after a
+protected off-host backup and maintenance window are ready.
+
+Current runtime diagnosis — 2026-12-13
+
+Read-only inspection confirms the active bridge uses the local
+`etrader-ib-bridge:local` image and runs as UID:GID `10001:10001`. The host
+directory mounted at `/data/ib-bridge` is owned by UID:GID `1000:100` with mode
+`0700`, so the container user cannot traverse it. A filtered traceback
+inspection exposed only source frames and the exception type, not log
+messages: startup raises `PermissionError` in `Path.mkdir()` while preparing
+the private log directory under that mount. This mount-root permission is the
+direct cause consistent with the observed restart. The `logs` subdirectory is
+also owned by `1000:100` with mode `0755`, and its existing files are root-owned
+with mode `0644`; these would still fail the logger's private ownership checks
+once the parent is accessible. The active bridge reports `ENV=dev`.
+
+The exact candidate preflight again reported 19 blockers on 2026-12-13. This
+diagnostic made no changes to permissions, containers, data, or broker
+settings. Recreate the data mount with verified service ownership only after a
+protected off-host backup, restore rehearsal, and approved maintenance window
+are available.
 
 A conservative Paper deployment also does not resolve account-value freshness or
 FX exposure and cannot authorize LIVE orders.
