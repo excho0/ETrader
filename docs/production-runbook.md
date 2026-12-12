@@ -21,16 +21,23 @@ and CodeQL [#48864522117](https://github.com/excho0/ETrader/runs/150260167185)
 passed. The image's SLSA provenance ([attestation #80005532](https://github.com/excho0/ETrader/attestations/80005532))
 and SPDX 2.3 SBOM ([attestation #80005583](https://github.com/excho0/ETrader/attestations/80005583))
 were verified with `gh attestation verify`; both attestations name this exact
-image digest and the expected repository workflow. CI also passed tests,
+image digest and the expected repository workflow. The provenance was reverified
+and the digest-pinned image was pulled locally for the latest preflight. CI also passed tests,
 dependency audit, the configured High/Critical image scan, isolated non-root
 execution, and container smoke checks. PR #722 redacts `uvicorn.app.*` loggers
-by default. This image has not been independently pulled or deployed, and its
-runtime identity has not been verified on the production host.
+by default. It has not been deployed. The running bridge remains on its local
+image with an unknown source revision and is restarting.
 
-The last recorded host preflight is from 2026-12-10 and applies to an earlier
-candidate, not this digest. There is no protected off-host backup/restore target
-or approved maintenance window yet. Do not migrate, restart, or enable LIVE until
-those prerequisites and a fresh preflight are complete.
+A fresh read-only preflight on 2026-12-12 against this exact image found **19
+blockers**. Besides the restart loop and unknown running image revision, the
+active configuration has unsafe bridge/broker logging, missing or unsafe auth
+and read-only settings, invalid production tokens/environment, unsafe or
+unverified order safeguards, and candidate-UID access failure on the configured
+data directory. The detailed sanitized findings are recorded in
+[issue #12](https://github.com/excho0/ETrader/issues/12). No protected
+off-host backup/restore target or approved maintenance window is available.
+Do not migrate, restart, alter the active data permissions, or enable LIVE until
+those prerequisites and all fresh preflight blockers are resolved.
 
 ## TWS compatibility candidate — 2026-12-12
 
