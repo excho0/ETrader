@@ -14,21 +14,23 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-13
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:326494e15354cb6c6b00d98773c5d2b5c0a7fcce773ab9303ea169b8cb2fff13`,
-built from merged source revision `d6f42a68875860e932eb15d9da7fc2652ad26740`.
-Post-merge Bridge CI [#49041700952](https://github.com/excho0/ETrader/actions/runs/49041700952)
-and CodeQL [#49041700916](https://github.com/excho0/ETrader/actions/runs/49041700916)
-passed. Provenance ([attestation #80412034](https://github.com/excho0/ETrader/attestations/80412034))
-and SPDX SBOM ([attestation #80412055](https://github.com/excho0/ETrader/attestations/80412055))
+`ghcr.io/excho0/etrader/ib-bridge@sha256:5294edd94aa4a7d06301e85a8a46e43e127146f953d3a486d02740cf2e88e24c`,
+built from merged source revision `a52a959b624a70ba0a9f722c2834d9bb6f65fa48`.
+Post-merge Bridge CI [#49043811597](https://github.com/excho0/ETrader/actions/runs/49043811597)
+and CodeQL [#49043811633](https://github.com/excho0/ETrader/actions/runs/49043811633)
+passed. Provenance ([attestation #80417036](https://github.com/excho0/ETrader/attestations/80417036))
+and SPDX SBOM ([attestation #80417070](https://github.com/excho0/ETrader/attestations/80417070))
 were published, and `gh attestation verify` succeeded for this exact digest.
 Pull-by-digest inspection confirmed image ID
-`sha256:87a171ebbc430cbc6e45230084a469c514f8914e086cf8ae6f67abdfee0883bd`,
+`sha256:37db11a6e582c8d2862866d03605904111b3eaeb678c5862e3bc564e83d7b719`,
 user `10001:10001`, and the matching OCI revision. CI passed tests, repository
 automation, Compose validation, dependency audit, the configured High/Critical
 image scan, isolated non-root execution, and container smoke checks. PR #741
 preserves raw execution rows and only labels possible correction groups; PR
 #743 returns independent leg histories when IBKR cannot provide broker combo
-bars, without synthesizing a combo price. This candidate has not been deployed.
+bars, without synthesizing a combo price; PR #745 returns independent BAG-leg
+quotes only when the broker has no sized combo quote, without deriving a combo
+price. This candidate has not been deployed.
 The running bridge remains on its local image; its restart loop was observed in
 an earlier host snapshot, not freshly verified against the current host state.
 
