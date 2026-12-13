@@ -12,11 +12,48 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      image_inputs_changed: ${{ steps.image_inputs.outputs.changed }}
     defaults:
       run:
         working-directory: apps/ib-bridge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check whether bridge image inputs changed
+        id: image_inputs
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const event = context.payload;
+            const base = event.pull_request?.base?.sha || event.before;
+            const head = event.pull_request?.head?.sha || context.sha;
+            const changed = value => core.setOutput('changed', String(value));
+            if (!base || /^0+$/.test(base) || !head) {
+              core.warning('Missing comparison SHAs; running image checks conservatively.');
+              changed(true);
+              return;
+            }
+            try {
+              const {data: comparison} = await github.rest.repos.compareCommits({owner, repo, base, head});
+              // GitHub caps the returned file list. At the cap, assume image inputs changed.
+              if (!comparison.files || comparison.files.length >= 300) {
+                core.warning('Changed-file list is missing or capped; running image checks conservatively.');
+                changed(true);
+                return;
+              }
+              const imageInputsChanged = comparison.files.some(file =>
+                file.filename === '.github/workflows/bridge-ci.yml' ||
+                file.filename.startsWith('apps/ib-bridge/app/') ||
+                file.filename.startsWith('apps/ib-bridge/scripts/') ||
+                /^apps\/ib-bridge\/(Dockerfile|pyproject\.toml|uv\.lock|\.dockerignore|\.env\.example)$/.test(file.filename)
+              );
+              core.info(imageInputsChanged ? 'Bridge image inputs changed.' : 'Only non-image inputs changed.');
+              changed(imageInputsChanged);
+            } catch (error) {
+              core.warning(`Could not classify changed paths; running image checks conservatively: ${error.message}`);
+              changed(true);
+            }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
@@ -57,8 +94,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Build container
+        if: steps.image_inputs.outputs.changed == 'true'
         run: docker build --build-arg "SOURCE_REVISION=$GITHUB_SHA" -t etrader-bridge-ci .
       - name: Scan container for high and critical vulnerabilities
+        if: steps.image_inputs.outputs.changed == 'true'
         uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
         with:
           image: etrader-bridge-ci
@@ -68,6 +107,7 @@ jobs:
           cache-db: true
           only-fixed: true
       - name: Test isolated non-root container
+        if: steps.image_inputs.outputs.changed == 'true'
         run: |
           args=(--rm --network none
             -e ENV=prod -e AUTH_ENABLED=true
@@ -79,6 +119,7 @@ jobs:
           docker run "${args[@]}" etrader-bridge-ci python -m scripts.container_smoke
           docker run "${args[@]}" etrader-bridge-ci sh scripts/container_http_smoke.sh
       - name: Generate image SBOM
+        if: steps.image_inputs.outputs.changed == 'true'
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: etrader-bridge-ci
@@ -88,6 +129,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
       - name: Upload image SBOM
+        if: steps.image_inputs.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: etrader-image-sbom
@@ -95,6 +137,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Smoke test isolated container
+        if: steps.image_inputs.outputs.changed == 'true'
         run: |
           data_root="${RUNNER_TEMP:-/tmp}"
           data_dir="$(mktemp -d "$data_root/etrader-volume-smoke.XXXXXX")"
@@ -125,10 +168,10 @@ jobs:
           docker run --rm --user 0:0 -v "$data_dir:/target:ro" etrader-bridge-ci python -c \
             'import os, stat; log_dir=os.stat("/target/logs"); log_file=os.stat("/target/logs/ib-bridge.log"); assert (log_dir.st_uid, log_dir.st_gid, stat.S_IMODE(log_dir.st_mode)) == (10001, 10001, 0o700); assert (log_file.st_uid, log_file.st_gid, stat.S_IMODE(log_file.st_mode)) == (10001, 10001, 0o600)'
       - name: Package the tested image for publication
-        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        if: steps.image_inputs.outputs.changed == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
         run: python scripts/image_artifact.py create --directory "$RUNNER_TEMP/etrader-tested-image" --commit "$GITHUB_SHA" --image etrader-bridge-ci:latest
       - name: Upload tested image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        if: steps.image_inputs.outputs.changed == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: etrader-tested-image
@@ -153,43 +196,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check whether bridge image inputs changed
-        id: release_inputs
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const {owner, repo} = context.repo;
-            const headSha = context.sha;
-            try {
-              const {data: commit} = await github.rest.repos.getCommit({owner, repo, ref: headSha});
-              const base = commit.parents?.[0]?.sha;
-              if (!base) {
-                core.setOutput('publish', 'true');
-                return;
-              }
-              const {data: comparison} = await github.rest.repos.compareCommits({
-                owner, repo, base, head: headSha
-              });
-              const files = comparison.files || [];
-              const runtimeChanged = files.some(file =>
-                // A CI workflow change changes the build/release trust path; publish a fresh verified subject.
-                file.filename === '.github/workflows/bridge-ci.yml' ||
-                file.filename.startsWith('apps/ib-bridge/app/') ||
-                file.filename.startsWith('apps/ib-bridge/scripts/') ||
-                /^apps\/ib-bridge\/(Dockerfile|pyproject\.toml|uv\.lock|\.dockerignore|\.env\.example)$/.test(file.filename)
-              );
-              core.setOutput('publish', String(runtimeChanged));
-              core.info(runtimeChanged ? 'Bridge image inputs changed.' : 'No bridge image inputs changed.');
-            } catch (_) {
-              // Missing comparison data must not suppress a required security or runtime release.
-              core.warning('Could not classify changed paths; publishing the tested image conservatively.');
-              core.setOutput('publish', 'true');
-            }
       - name: Skip publication when only documentation, tests, or workflow files changed
-        if: steps.release_inputs.outputs.publish != 'true'
+        if: needs.test.outputs.image_inputs_changed != 'true'
         run: echo "No bridge runtime or build inputs changed; leaving the latest published image unchanged."
       - name: Download tested image from this CI run
-        if: steps.release_inputs.outputs.publish == 'true'
+        if: needs.test.outputs.image_inputs_changed == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: etrader-tested-image
@@ -197,7 +208,7 @@ jobs:
           run-id: ${{ github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Download SBOM for the tested image
-        if: steps.release_inputs.outputs.publish == 'true'
+        if: needs.test.outputs.image_inputs_changed == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: etrader-image-sbom
@@ -206,7 +217,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify and publish tested image
         id: publish_image
-        if: steps.release_inputs.outputs.publish == 'true'
+        if: needs.test.outputs.image_inputs_changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_SHA: ${{ github.sha }}
@@ -231,14 +242,14 @@ jobs:
           printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
       - name: Attest published image provenance
-        if: steps.release_inputs.outputs.publish == 'true'
+        if: needs.test.outputs.image_inputs_changed == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.publish_image.outputs.image }}
           subject-digest: ${{ steps.publish_image.outputs.digest }}
           push-to-registry: true
       - name: Attest published image SBOM
-        if: steps.release_inputs.outputs.publish == 'true'
+        if: needs.test.outputs.image_inputs_changed == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.publish_image.outputs.image }}
