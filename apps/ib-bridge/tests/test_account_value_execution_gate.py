@@ -60,6 +60,7 @@ async def test_oca_path_remains_blocked_if_oca_gate_is_removed(monkeypatch):
                                            allow_paper_orders=True, ib_read_only=False))
     service._client = SimpleNamespace(connected_mode='paper')
     monkeypatch.setattr(oca_safety, 'require_verified_oca_controls', lambda: None)
-    request = PositionExitOcaRequest(symbol='AAPL', quantity=1, take_profit_price=110, stop_loss_price=90)
+    request = PositionExitOcaRequest(symbol='AAPL', quantity=1, take_profit_price=110, stop_loss_price=90,
+                                     approval_mandate_id='pair-mandate')
     with pytest.raises(TradingValidationError, match='independently verified'):
         await service._submit_position_exit_oca_locked(request, _binding=(1, 'DU123'))
