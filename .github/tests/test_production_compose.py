@@ -75,13 +75,18 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     ]
     assert all(port["host_ip"] == "127.0.0.1" for port in tws["ports"])
     assert tws["environment"]["READ_ONLY_API"] == "yes"
+    assert tws["logging"] == {
+        "driver": "local",
+        "options": {"max-size": "10m", "max-file": "5", "compress": "true"},
+    }
 
     environment = bridge["environment"]
     assert {key: environment[key] for key in (
         "ENV", "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
         "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "ALLOW_LIVE_ORDERS",
         "ENABLE_PAPER_MARGIN_PREVIEW", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
-        "IB_CLIENT_ID", "IB_PAPER_ACCOUNT",
+        "RISK_BLOCK_DELAYED_MARKET_ORDERS", "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD",
+        "RISK_LIVE_REQUIRE_APPROVAL", "IB_CLIENT_ID", "IB_PAPER_ACCOUNT",
     )} == {
         "ENV": "prod", "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false",
         "MCP_STDIO_AUTH_BYPASS": "false", "IB_TARGET_MODE": "paper", "IB_READ_ONLY": "true",
@@ -89,6 +94,13 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
         "IB_PAPER_ACCOUNT": interpolation["IB_PAPER_ACCOUNT"],
         "ALLOW_PAPER_ORDERS": "false", "ALLOW_LIVE_ORDERS": "false",
         "ENABLE_PAPER_MARGIN_PREVIEW": "false", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
+        "RISK_BLOCK_DELAYED_MARKET_ORDERS": "true",
+        "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD": "true",
+        "RISK_LIVE_REQUIRE_APPROVAL": "true",
+    }
+    assert bridge["logging"] == {
+        "driver": "local",
+        "options": {"max-size": "10m", "max-file": "5", "compress": "true"},
     }
     assert environment["AUTH_AGENT_TOKEN"] and environment["AUTH_EXECUTE_TOKEN"]
     assert environment["AUTH_AGENT_TOKEN"] != environment["AUTH_EXECUTE_TOKEN"]
@@ -102,3 +114,7 @@ def test_gateway_production_ports_are_also_loopback_only():
     gateway = config["services"]["ib-gateway"]
     assert all(port["host_ip"] == "127.0.0.1" for port in gateway["ports"])
     assert gateway["environment"]["TWS_READ_ONLY_API"] == "yes"
+    assert gateway["logging"] == {
+        "driver": "local",
+        "options": {"max-size": "10m", "max-file": "5", "compress": "true"},
+    }
