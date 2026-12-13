@@ -19,15 +19,12 @@ built from merged source revision `8eed4a33d091e3c20e031737e8218d8b73554e22` by
 Bridge CI [#49175297738](https://github.com/excho0/ETrader/actions/runs/49175297738).
 Its SLSA provenance and SPDX SBOM attestations were verified against this exact
 digest and the `Bridge CI` workflow on `dev`. Pull-by-digest inspection confirmed
-the matching OCI revision and user `10001:10001`. This candidate has not received
-a fresh deployment preflight and has not been started. The most recent
-read-only preflight reported **23 blockers against the preceding digest**
-`sha256:a1a17b2b22ad1ca54691e3f99725e7a2541f60e637214a66072af0abc9973e0a`: 19
-runtime blockers, 2 candidate data-access blockers, and 2 expected template
-blockers from a temporary copy of the checked-in example (placeholder bearer
-tokens and an unset Paper account). It does not validate this candidate or the
-protected production interpolation file, which could not be read from this
-workspace.
+the matching OCI revision and user `10001:10001`. A read-only deployment preflight has now checked this **exact digest** and
+reported **23 blockers**: 19 current-runtime blockers, 2 candidate data-access
+blockers, and 2 expected template blockers (placeholder bearer tokens and an
+unset Paper account). The preflight used the public `.env.production.example`
+and an empty temporary bridge env file. It did not read or validate protected
+production configuration, and it did not start the candidate.
 The preflight now checks the proposed Compose model in memory as well as current
 runtime and candidate data access; it does not start the candidate. The active
 bridge restart is caused by its UID:GID `10001:10001` being unable to write the
@@ -40,7 +37,7 @@ permissions, broker settings or orders were changed. A protected off-host
 backup/restore target and an approved maintenance window are still unavailable.
 Do not migrate, restart, alter active data permissions, or enable LIVE until
 those prerequisites, the data migration, and a clean deployment preflight
-against the exact latest digest are complete.
+with the protected production configuration are complete.
 
 Docker Compose labels on the active bridge and TWS containers show that they
 were created from the base `docker-compose.yml` only; the production overlay
