@@ -95,7 +95,7 @@ class Settings(BaseSettings):
     mcp_http_host: str = "127.0.0.1"
     mcp_http_port: int = 8041
     mcp_http_issuer_url: str = "http://127.0.0.1:8041"
-    mcp_http_resource_server_url: str = "http://127.0.0.1:8041"
+    mcp_http_resource_server_url: str = "http://127.0.0.1:8041/mcp/"
 
     ib_target_mode: Literal["paper", "live", "auto"] = "paper"
     ib_preferred_mode: Literal["paper", "live"] = "paper"
