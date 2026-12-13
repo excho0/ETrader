@@ -14,18 +14,20 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:a1a17b2b22ad1ca54691e3f99725e7a2541f60e637214a66072af0abc9973e0a`,
-built from merged source revision `6e1b1e0b2b76ff1ad7243510092f52ff0b83bf5d` by
-Bridge CI [#49169813052](https://github.com/excho0/ETrader/actions/runs/49169813052).
-Its SLSA provenance and SPDX SBOM attestations were cryptographically verified
-against this digest and the `Bridge CI` workflow on `dev`. Pull-by-digest
-inspection confirmed the matching OCI revision and user `10001:10001`. This
-candidate has not been started. A read-only preflight against the active
-containers and this exact image reported **23 blockers**: 19 runtime blockers,
-2 candidate data-access blockers, and 2 expected template blockers from a
-temporary copy of the checked-in example (placeholder bearer tokens and an
-unset Paper account). This does not validate the protected production
-interpolation file, which could not be read from this workspace.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:2cc0b864a6c9996f594db6ee387523b118e985079242cb40776a5518ffe8cd83`,
+built from merged source revision `8eed4a33d091e3c20e031737e8218d8b73554e22` by
+Bridge CI [#49175297738](https://github.com/excho0/ETrader/actions/runs/49175297738).
+Its SLSA provenance and SPDX SBOM attestations were verified against this exact
+digest and the `Bridge CI` workflow on `dev`. Pull-by-digest inspection confirmed
+the matching OCI revision and user `10001:10001`. This candidate has not received
+a fresh deployment preflight and has not been started. The most recent
+read-only preflight reported **23 blockers against the preceding digest**
+`sha256:a1a17b2b22ad1ca54691e3f99725e7a2541f60e637214a66072af0abc9973e0a`: 19
+runtime blockers, 2 candidate data-access blockers, and 2 expected template
+blockers from a temporary copy of the checked-in example (placeholder bearer
+tokens and an unset Paper account). It does not validate this candidate or the
+protected production interpolation file, which could not be read from this
+workspace.
 The preflight now checks the proposed Compose model in memory as well as current
 runtime and candidate data access; it does not start the candidate. The active
 bridge restart is caused by its UID:GID `10001:10001` being unable to write the
@@ -57,8 +59,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 6e1b1e0b2b76ff1ad7243510092f52ff0b83bf5d \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:a1a17b2b22ad1ca54691e3f99725e7a2541f60e637214a66072af0abc9973e0a \
+  --expected-revision 8eed4a33d091e3c20e031737e8218d8b73554e22 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:2cc0b864a6c9996f594db6ee387523b118e985079242cb40776a5518ffe8cd83 \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
