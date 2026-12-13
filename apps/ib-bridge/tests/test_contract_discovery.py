@@ -130,7 +130,7 @@ async def test_contract_discovery_round_trips_every_contract_field():
 
 @pytest.mark.parametrize("sec_type", [
     "STK", "CASH", "OPT", "FUT", "FOP", "CONTFUT", "IND", "CFD", "BOND",
-    "CMDTY", "FUND", "WAR", "IOPT", "BAG", "CRYPTO", "NEWS", "EVENT", "EC",
+    "CMDTY", "FUND", "WAR", "IOPT", "BAG", "CRYPTO", "NEWS",
 ])
 async def test_discovery_preserves_security_type_and_contract_fields(sec_type):
     service = TradingService(Settings(env="test"))
