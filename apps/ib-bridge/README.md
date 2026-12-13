@@ -135,7 +135,7 @@ AUTH_EXECUTE_TOKEN=change-me-execute-token
 MCP_HTTP_HOST=0.0.0.0
 MCP_HTTP_PORT=8040
 MCP_HTTP_ISSUER_URL=http://localhost:8040
-MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040
+MCP_HTTP_RESOURCE_SERVER_URL=http://localhost:8040/mcp/
 ```
 
 `IB_REQUEST_TIMEOUT_SECONDS` defaults to 30 and must be finite, greater than zero,
