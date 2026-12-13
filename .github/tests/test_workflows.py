@@ -27,44 +27,82 @@ def test_bridge_ci_avoids_duplicate_push_runs_for_pull_request_branches() -> Non
     assert 'pull_request' in triggers
 
 
-def test_published_image_changes_only_for_runtime_or_build_inputs() -> None:
+def test_image_checks_change_only_for_runtime_or_build_inputs() -> None:
     workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
-    job = workflow['jobs']['publish']
-    step = next(item for item in job['steps'] if item.get('id') == 'release_inputs')
+    job = workflow['jobs']['test']
+    step = next(item for item in job['steps'] if item.get('id') == 'image_inputs')
     script = "const script = " + json.dumps(step['with']['script']) + r""";
       const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
       const run = new AsyncFunction('github', 'context', 'core', script);
-      async function check(files, expected, fail = false) {
+      async function check(files, expected, {fail = false, base = 'base'} = {}) {
         const outputs = {};
         const github = {rest: {repos: {
-          getCommit: async () => ({data: {parents: [{sha: 'base'}]}}),
           compareCommits: async () => {
             if (fail) throw Error('comparison unavailable');
             return {data: {files: files.map(filename => ({filename}))}};
           }
         }}};
         const context = {repo: {owner: 'owner', repo: 'repo'},
-          sha: 'head'};
+          sha: 'head', payload: {before: base}};
         const core = {setOutput: (key, value) => outputs[key] = value, info: () => {}, warning: () => {}};
         await run(github, context, core);
-        if (outputs.publish !== expected) throw Error(`expected ${expected}, got ${outputs.publish}`);
+        if (outputs.changed !== expected) throw Error(`expected ${expected}, got ${outputs.changed}`);
       }
       (async () => {
         await check(['ROADMAP.md', 'apps/ib-bridge/tests/test_example.py'], 'false');
         await check(['apps/ib-bridge/app/services/trading.py'], 'true');
         await check(['apps/ib-bridge/uv.lock'], 'true');
         await check(['.github/workflows/bridge-ci.yml'], 'true');
-        await check([], 'true', true);
+        await check([], 'true', {fail: true});
+        await check([], 'true', {base: '0'.repeat(40)});
+        await check(Array.from({length: 300}, (_, i) => `docs/${i}.md`), 'true');
+        const prContext = {repo: {owner: 'owner', repo: 'repo'}, sha: 'merge',
+          payload: {pull_request: {base: {sha: 'pr-base'}, head: {sha: 'pr-head'}}}};
+        let compared;
+        const prGithub = {rest: {repos: {compareCommits: async value => {
+          compared = value;
+          return {data: {files: [{filename: 'README.md'}]}};
+        }}}};
+        const prOutputs = {};
+        await run(prGithub, prContext, {setOutput: (key, value) => prOutputs[key] = value,
+          info: () => {}, warning: () => {}});
+        if (compared.base !== 'pr-base' || compared.head !== 'pr-head' || prOutputs.changed !== 'false')
+          throw Error('pull request must compare its exact base and head commits');
       })().catch(e => { console.error(e); process.exit(1); });
     """
     subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
+
+
+def test_only_image_steps_are_gated_and_publish_uses_tested_decision() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
+    test_job = workflow['jobs']['test']
+    image_condition = "steps.image_inputs.outputs.changed == 'true'"
+    image_steps = {
+        'Build container', 'Scan container for high and critical vulnerabilities',
+        'Test isolated non-root container', 'Generate image SBOM', 'Upload image SBOM',
+        'Smoke test isolated container', 'Package the tested image for publication',
+        'Upload tested image',
+    }
+    for step in test_job['steps']:
+        if step.get('name') in image_steps:
+            assert image_condition in step['if']
+    assert test_job['outputs']['image_inputs_changed'] == '${{ steps.image_inputs.outputs.changed }}'
+    publish = workflow['jobs']['publish']
+    expected = "needs.test.outputs.image_inputs_changed == 'true'"
+    for step in publish['steps']:
+        if step.get('name') in {
+            'Download tested image from this CI run', 'Download SBOM for the tested image',
+            'Verify and publish tested image', 'Attest published image provenance',
+            'Attest published image SBOM',
+        }:
+            assert step['if'] == expected
 
 
 def test_published_image_and_sbom_are_attested_by_registry_digest() -> None:
     workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
     steps = workflow['jobs']['publish']['steps']
     download = next(step for step in steps if step.get('name') == 'Download SBOM for the tested image')
-    assert download['if'] == "steps.release_inputs.outputs.publish == 'true'"
+    assert download['if'] == "needs.test.outputs.image_inputs_changed == 'true'"
     assert download['with']['name'] == 'etrader-image-sbom'
     assert download['with']['run-id'] == '${{ github.run_id }}'
     publish = next(step for step in steps if step.get('id') == 'publish_image')
