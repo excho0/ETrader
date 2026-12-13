@@ -14,29 +14,27 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-13
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:2a1e482ae1b079b181fb621c2e760b60f8e8870106a879223e0ec4854b4fb295`,
-built from merged source revision `432681e9e30342147e5b363391c3b577fcb17adf`.
-Bridge CI [#49050557931](https://github.com/excho0/ETrader/actions/runs/49050557931)
-and CodeQL [#49050557919](https://github.com/excho0/ETrader/actions/runs/49050557919)
-passed. Provenance ([attestation #80435605](https://github.com/excho0/ETrader/attestations/80435605))
-and SPDX SBOM ([attestation #80435633](https://github.com/excho0/ETrader/attestations/80435633))
-were published; `gh attestation verify` succeeded for both on this exact image digest.
-Pull-by-digest inspection confirmed image ID
-`sha256:337b0ab1f09193606ba15e28c6c09f33e0e69d488974a5c41266f7f01b18c693`,
-user `10001:10001`, and the matching OCI revision. CI passed tests, repository
-automation, Compose validation, dependency audit, the configured High/Critical
-image scan, isolated non-root execution, container smoke checks, and publication.
-A cache-save warning during the Grype scan did not fail the scan or workflow. This
-candidate has not been deployed. A fresh read-only preflight against this exact
-digest and the intended `/var/lib/etrader-ib-bridge` data path returned
-**20 blockers**. The active bridge remains on its local image and is restarting;
-the intended candidate data directory is absent. The preflight did not change
-data, permissions, broker settings, or services. The complete blocker list is
-tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
-No protected off-host backup/restore target or approved maintenance window is
-available. Do not migrate, restart, alter active data permissions, or enable
-LIVE until those prerequisites, the data migration, and a clean fresh preflight
-are complete.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:2bd3f977a44bc37419d5dede745b0f134f9fc3d965beb2710d33bcd2d8813655`,
+built from merged source revision `a895b71b2af47f6fe6e25d026a4ba022237035bd`.
+Bridge CI [#49057302806](https://github.com/excho0/ETrader/actions/runs/49057302806)
+and CodeQL [#49057302829](https://github.com/excho0/ETrader/actions/runs/49057302829)
+passed. Provenance ([attestation #80451226](https://github.com/excho0/ETrader/attestations/80451226))
+and SPDX SBOM ([attestation #80451244](https://github.com/excho0/ETrader/attestations/80451244))
+were published and verified for this exact digest. Pull-by-digest inspection
+confirmed image ID
+`sha256:6fcb0a2014cde43b602bbf59e36fe386f0149246676e2871cd56d79b19a304ee`,
+user `10001:10001`, and the matching OCI revision. The full CI test, security,
+container-smoke, and publication jobs passed. This candidate has not been
+deployed. A fresh read-only preflight against this exact digest and the intended
+`/var/lib/etrader-ib-bridge` data path returned **20 blockers**. The active
+bridge remains on its local image and is restarting; the intended candidate
+data directory is absent. The preflight did not change data, permissions,
+broker settings, or services. The complete blocker list is tracked in
+[issue #12](https://github.com/excho0/ETrader/issues/12). No protected
+off-host backup/restore target or approved maintenance window is available.
+Do not migrate, restart, alter active data permissions, or enable LIVE until
+those prerequisites, the data migration, and a clean fresh preflight are
+complete.
 
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
