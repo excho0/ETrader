@@ -14,29 +14,30 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-13
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:c2320a98c38806c15922452e674cbb5302cc18051dfe2bb5043bcaa623f6f6a9`,
-built from merged source revision `44f254b1b44c7a31f127b590a84a7ce6dbb93f7f`.
-Bridge CI [#49069586927](https://github.com/excho0/ETrader/actions/runs/49069586927)
-and CodeQL [#49069586928](https://github.com/excho0/ETrader/actions/runs/49069586928)
-passed. Provenance and SPDX SBOM attestations were published for this exact
-digest. Pull-by-digest inspection confirmed image ID
-`sha256:f05263b680f9d3f3c95ec70578db12301acfc494fc0c9d08ebc240ab47136945`,
-user `10001:10001`, and the matching OCI revision. This candidate has not been
-deployed. A read-only preflight on 2026-12-13 used this exact candidate against
-the currently running bridge and broker containers and reported **21 blockers**:
-19 findings about current container state/configuration (including the local
-bridge restart loop, current logging/environment settings, and missing
-explicit Paper account identity), plus 2 candidate
-data-access findings (target directory absent and candidate UID/GID unable to
-access the active data mount). The report checks the active containers and the
-candidate's image metadata/data access; it does not inspect the proposed
-production Compose environment or start the candidate. The complete codes are
-in [issue #12](https://github.com/excho0/ETrader/issues/12). This assessment
-did not change services, data, permissions, broker settings, or orders. No
-protected off-host ETrader backup/restore and recovery procedure or approved
-maintenance window has been established. Do not migrate, restart, alter active
-data permissions, or enable LIVE until those prerequisites, the data migration,
-and a clean deployment preflight against the exact latest digest are complete.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:83b2bf68db553e538810b84d0087b0aab0c96b88ecd05f53a1a28a68aa7d3ddb`,
+built from merged source revision `d0192ef9e012340c56c867e6c5ed483caf5b3b58` by
+Bridge CI [#49162819062](https://github.com/excho0/ETrader/actions/runs/49162819062).
+Its digest-bound provenance and SPDX SBOM were verified. Pull-by-digest
+inspection confirmed the matching OCI revision and user `10001:10001`. This
+candidate has not been started. A read-only preflight against the active
+containers reported **19 runtime blockers** and **2 candidate data-access
+blockers**. A separate resolved Compose check against a temporary copy of the
+checked-in example reported 2 expected template blockers: placeholder bearer
+tokens and an unset Paper account. That result does not validate the protected
+production interpolation file, which could not be read from this workspace.
+The preflight now checks the proposed Compose model in memory as well as current
+runtime and candidate data access; it does not start the candidate. The active
+bridge restart is caused by its UID:GID `10001:10001` being unable to write the
+host bind mount at `/data/ib-bridge` (host UID:GID `1000:100`, mode `0700`), so
+startup raises `PermissionError` while creating its private log directory. The
+active TWS reports version 10.37, below the `ib_async` 3.1 requirement of
+TWS/Gateway 10.51+ (server version 226). Findings and sanitized codes are in
+[issue #12](https://github.com/excho0/ETrader/issues/12). No service, data,
+permissions, broker settings or orders were changed. A protected off-host
+backup/restore target and an approved maintenance window are still unavailable.
+Do not migrate, restart, alter active data permissions, or enable LIVE until
+those prerequisites, the data migration, and a clean deployment preflight
+against the exact latest digest are complete.
 
 Docker Compose labels on the active bridge and TWS containers show that they
 were created from the base `docker-compose.yml` only; the production overlay
@@ -55,8 +56,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 44f254b1b44c7a31f127b590a84a7ce6dbb93f7f \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:c2320a98c38806c15922452e674cbb5302cc18051dfe2bb5043bcaa623f6f6a9 \
+  --expected-revision d0192ef9e012340c56c867e6c5ed483caf5b3b58 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:83b2bf68db553e538810b84d0087b0aab0c96b88ecd05f53a1a28a68aa7d3ddb \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
@@ -65,7 +66,10 @@ Run as root so Docker can read the protected interpolation file. The resolved
 Compose model is inspected in memory; the report never prints its tokens or
 account value. The report separates current runtime, proposed deployment, and
 candidate image/data findings. It does not start the candidate; the candidate
-data permission check uses a temporary no-network container. Do not add
+data permission check uses a temporary no-network container. The example pins
+`IB_BRIDGE_DATA_DIR=/var/lib/etrader-ib-bridge`, matching the candidate path
+checked here. Provision that target with the candidate service UID/GID only
+after a protected backup and restore rehearsal. Do not add
 `--migration-source-dir` while the active bridge is running. Stop it only in
 an approved maintenance window after a protected backup and restore rehearsal.
 

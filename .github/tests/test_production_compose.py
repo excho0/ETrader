@@ -70,6 +70,15 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     assert re.fullmatch(r"ghcr\.io/excho0/etrader/ib-bridge@sha256:[0-9a-f]{64}", bridge["image"])
     assert re.fullmatch(r"[0-9a-f]{40}", interpolation["APPROVED_BRIDGE_REVISION"])
     assert interpolation["IB_BRIDGE_ENV_FILE"] == "/etc/etrader/ib-bridge.env"
+    data_mount = next(
+        volume for volume in bridge["volumes"] if volume["target"] == "/data/ib-bridge"
+    )
+    assert data_mount["source"] == interpolation["IB_BRIDGE_DATA_DIR"]
+    assert data_mount["source"] == "/var/lib/etrader-ib-bridge"
+    runbook = (ROOT / "docs/production-runbook.md").read_text()
+    assert f"--expected-revision {interpolation['APPROVED_BRIDGE_REVISION']}" in runbook
+    assert f"--candidate-image {bridge['image']}" in runbook
+    assert f"--candidate-data-dir {data_mount['source']}" in runbook
     assert [(port["host_ip"], port["published"]) for port in bridge["ports"]] == [
         ("127.0.0.1", "8040")
     ]
