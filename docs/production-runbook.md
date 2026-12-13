@@ -14,32 +14,32 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-13
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:4dc04d2516e391c7ca509204f916f1a5a6ac0ad5b9201c6a3c63c8a3091d9b97`,
-built from merged source revision `308d73ee43cb94f87bfcf2da09326f65413a86e9`.
-Post-merge Bridge CI [#49033718096](https://github.com/excho0/ETrader/actions/runs/49033718096)
-and CodeQL [#49033718167](https://github.com/excho0/ETrader/actions/runs/49033718167)
-passed. The image's SLSA provenance ([attestation #80394059](https://github.com/excho0/ETrader/attestations/80394059))
-and SPDX SBOM ([attestation #80394076](https://github.com/excho0/ETrader/attestations/80394076))
-were verified with `gh attestation verify` against this exact digest, source
-revision, `dev` ref, and repository workflow. CI also passed tests, dependency
-audit, the configured High/Critical image scan, isolated non-root execution,
-and container smoke checks. PR #733 improves short futures-option risk
-reporting when strike metadata is unavailable; PR #737 adds actionable,
-path-free data-mount permission diagnostics to the preflight. This candidate
-has not been deployed. The running bridge remains on its local image with an
-unknown source revision and is restarting.
-
-Fresh read-only preflight on 2026-12-13 against this exact candidate and the
-active bridge data mount found **19 blockers**. It confirmed the bridge restart
-loop; unsafe logging on the active bridge and broker; a broker API that is not
-explicitly read-only; missing or unsafe authentication, environment, tokens,
-and order safeguards; and that candidate UID `10001` cannot traverse the
-mode-`0700` active data-mount root owned by host UID `1000`.
-The detailed sanitized findings are recorded in
-[issue #12](https://github.com/excho0/ETrader/issues/12). No protected
-off-host backup/restore target or approved maintenance window is available.
-Do not migrate, restart, alter the active data permissions, or enable LIVE until
-those prerequisites and all fresh preflight blockers are resolved.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:e64e76daa9dc8eba9173767e252ea47324572f47abc4e92b0d5f2f9b28fea32e`,
+built from merged source revision `77d516daacb001b6aa82aca1e59a0d1c17089398`.
+Post-merge Bridge CI [#49047358324](https://github.com/excho0/ETrader/actions/runs/49047358324)
+and CodeQL [#49047358344](https://github.com/excho0/ETrader/actions/runs/49047358344)
+passed. Provenance ([attestation #80426283](https://github.com/excho0/ETrader/attestations/80426283))
+and SPDX SBOM ([attestation #80426301](https://github.com/excho0/ETrader/attestations/80426301))
+were published; `gh attestation verify` succeeded for both on this exact digest.
+Pull-by-digest inspection confirmed image ID
+`sha256:9c2480f4f9d0be6786b67a8dc35202fb8c15789f5fca0c61ed5836e6bf76b8fa`,
+user `10001:10001`, and the matching OCI revision. CI passed tests, repository
+automation, Compose validation, dependency audit, the configured High/Critical
+image scan, isolated non-root execution, and container smoke checks. PR #741
+preserves raw execution rows and only labels possible correction groups; PR
+#743 returns independent leg histories when IBKR cannot provide broker combo
+bars, without synthesizing a combo price; PR #745 returns independent BAG-leg
+quotes only when the broker has no sized combo quote, without deriving a combo
+price. This candidate has not been deployed. A fresh read-only preflight against
+this exact digest and its intended `/var/lib/etrader-ib-bridge` data path
+returned **20 blockers**. The active bridge remains on its local image and is
+restarting; the intended candidate data directory is absent. The preflight did
+not change data, permissions, broker settings, or services. The complete
+blocker list is tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
+No protected off-host backup/restore target or approved maintenance window is
+available. Do not migrate, restart, alter active data permissions, or enable
+LIVE until those prerequisites, the data migration, and a clean fresh preflight
+are complete.
 
 ## TWS compatibility candidate — 2026-12-12
 
@@ -212,11 +212,12 @@ also owned by `1000:100` with mode `0755`, and its existing files are root-owned
 with mode `0644`; these would still fail the logger's private ownership checks
 once the parent is accessible. The active bridge reports `ENV=dev`.
 
-The exact candidate preflight again reported 19 blockers on 2026-12-13. This
-diagnostic made no changes to permissions, containers, data, or broker
-settings. Recreate the data mount with verified service ownership only after a
-protected off-host backup, restore rehearsal, and approved maintenance window
-are available.
+The fresh exact-digest preflight on 2026-12-13 returned 20 blockers, including
+the absent `/var/lib/etrader-ib-bridge` candidate directory and inaccessible
+active mount. It made no changes to permissions, containers, data, or broker
+settings. Create and populate the dedicated data mount only after a protected
+off-host backup, restore rehearsal, and approved maintenance window are
+available.
 
 A conservative Paper deployment also does not resolve account-value freshness or
 FX exposure and cannot authorize LIVE orders.

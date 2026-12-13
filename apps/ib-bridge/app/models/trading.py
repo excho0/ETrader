@@ -348,8 +348,24 @@ class ComboQuoteResponse(BaseModel):
     quote_time: str | None = None
     quote_available: bool
     availability_note: str | None = None
+    representation: Literal["broker_combo", "independent_leg_quotes"] = "broker_combo"
+    leg_quotes: list["ComboLegQuoteObservation"] = Field(default_factory=list)
     notice: str = ("Broker-reported combination quote for broker-qualified legs; quote freshness, "
                    "leg entitlements and execution or risk support are not established.")
+
+
+class ComboLegQuoteObservation(BaseModel):
+    """Independent observation for one explicit leg; never an aggregate combo price."""
+    con_id: int
+    exchange: str
+    data_mode: str
+    bid: float | None = None
+    bid_size: float | None = None
+    ask: float | None = None
+    ask_size: float | None = None
+    quote_time: str | None = None
+    quote_available: bool
+    availability_note: str | None = None
 
 
 class OptionGreeks(BaseModel):
@@ -761,23 +777,6 @@ class ComboHistoryRequest(ComboQuoteRequest):
     max_bars: int = Field(default=500, ge=1, le=5000)
 
 
-class ComboHistoryResponse(BaseModel):
-    symbol: str
-    currency: str
-    exchange: str
-    legs: list[ContractComboLeg]
-    timeframe: str
-    duration: str
-    what_to_show: str
-    use_rth: bool
-    total_bars: int
-    truncated: bool
-    bars: list[HistoricalBarResponse]
-    data_mode: str = "unknown"
-    notice: str = ("IBKR historical combo data is derived from leg data, not a separate traded combo history. "
-                   "Availability depends on contract, venue, entitlements and broker retention; response limits do not cap upstream data; not execution approval.")
-
-
 class GenericHistoryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     contract: ContractDiscoveryRequest
@@ -815,6 +814,26 @@ class ComboLegHistoryResponse(BaseModel):
     notice: str = ("Each leg is an independent broker history request, not a combo price or synchronized "
                    "execution quote. Bar timestamps, currencies and data availability can differ. "
                    "Results do not establish product risk, entitlement or execution support.")
+
+
+class ComboHistoryResponse(BaseModel):
+    symbol: str
+    currency: str
+    exchange: str
+    legs: list[ContractComboLeg]
+    timeframe: str
+    duration: str
+    what_to_show: str
+    use_rth: bool
+    total_bars: int
+    truncated: bool
+    bars: list[HistoricalBarResponse]
+    representation: Literal["broker_combo", "independent_leg_histories"] = "broker_combo"
+    leg_history: ComboLegHistoryResponse | None = None
+    broker_combo_error_codes: list[int] = Field(default_factory=list)
+    data_mode: str = "unknown"
+    notice: str = ("Broker-returned combination bars are derived from leg data, not a separate traded combo history. "
+                   "Availability depends on contract, venue, entitlements and broker retention; response limits do not cap upstream data; not execution approval.")
 
 
 class GenericHistoryResponse(BaseModel):
@@ -1646,11 +1665,13 @@ class BrokerExecutionSnapshot(BaseModel):
     observed_count_is_lower_bound: bool = False
     truncated: bool
     executions: list[BrokerExecutionObservation]
+    possible_correction_groups: list[list[str]] = Field(default_factory=list)
     history_complete: bool = False
     authorizes_trading: bool = False
     notice: str = ("The request uses a bounded seven-day UTC lookback; returned history is limited by account permissions, API session and TWS/Gateway history settings; "
                    "an empty result is not proof of complete history. A separate client ID is used and may have different visibility. "
-                   "When truncated, observed_count is a lower bound. Mode reflects the connection target, not independent account verification. Corrections are separate records. "
+                   "When truncated, observed_count is a lower bound. Mode reflects the connection target, not independent account verification. "
+                   "Possible correction groups preserve the original records and IDs; they are not resolved or a count of effective fills. "
                    "Contract metadata, combination legs and delta-neutral terms may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
