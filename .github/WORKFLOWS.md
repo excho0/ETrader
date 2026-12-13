@@ -1,6 +1,8 @@
 # Repository automation
 
-- `Bridge CI` runs tests, lint and a container build on pushes and pull requests.
+- `Bridge CI` runs tests, lint and a container build on pushes to `dev` or
+  `main`, and on pull requests. Feature-branch pushes are checked by the PR
+  event, avoiding a duplicate build for the same commit.
 - Pull request triage applies path labels and assigns eligible authors for
   same-repository PRs. Fork PRs are deliberately skipped because their workflow
   tokens are read-only. Maintainers can label them manually.
