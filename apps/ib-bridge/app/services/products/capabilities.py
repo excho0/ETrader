@@ -15,11 +15,34 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         ("BOND", "Bond"), ("CMDTY", "Commodity"), ("FUND", "Mutual fund"),
         ("WAR", "Warrant"), ("IOPT", "Warrant or structured option"),
         ("BAG", "Combination"), ("CRYPTO", "Cryptocurrency"),
-        ("NEWS", "News contract"), ("EVENT", "Event contract"), ("EC", "Event contract"),
+        ("NEWS", "News provider selector"),
+        ("EVENT", "ib_async event-contract alias (TWS API uses OPT)"),
+        ("EC", "ib_async event-contract alias (TWS API uses OPT)"),
     ]
     result = []
     for product_sec_type, description in products:
         item = ContractCapability(sec_type=product_sec_type, description=description)
+        if product_sec_type in {"EVENT", "EC"}:
+            # The SDK factory accepts these names, but IBKR's TWS API event
+            # contract examples use OPT as the actual SecType.
+            item.discovery = "unsupported"
+            item.generic_quote = "unsupported"
+            item.generic_history = "unsupported"
+            item.generic_position_pnl = "unsupported"
+            item.portfolio_read = "unsupported"
+            item.open_orders_read = "unsupported"
+            item.risk_preview = "unsupported"
+            item.paper_margin_preview = "unsupported"
+            item.notes.append(
+                "ib_async.Contract.create accepts this library alias; it is not the documented TWS API event-contract SecType. "
+                "Use sec_type OPT with the event symbol, expiry, right, strike, currency and exchange (FORECASTX, KALSHI or CME)."
+            )
+            item.notes.append(
+                "Event-specific payout, settlement and maximum-loss semantics are not modeled. "
+                "Generic option risk is not an event-contract risk bound; Paper and LIVE execution remain blocked."
+            )
+            result.append(item)
+            continue
         if product_sec_type not in {"BAG", "CONTFUT", "NEWS"}:
             item.paper_margin_preview = "experimental_paper_opt_in"
             item.notes.append("Paper-only what-if requires explicit opt-in, a unique contract, a broker-confirmed venue and LMT support; this is not product-aware risk or execution approval.")

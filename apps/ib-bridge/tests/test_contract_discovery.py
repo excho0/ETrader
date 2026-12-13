@@ -169,7 +169,7 @@ async def test_discovery_preserves_contract_details_taxonomy_and_size_metadata()
 
 
 async def test_event_and_fund_metadata_from_ib_async_are_preserved():
-    contract = Contract(secType="EVENT", conId=778, symbol="ELECTION", currency="USD", exchange="FORECASTEX")
+    contract = Contract(secType="OPT", conId=778, symbol="ELECTION", currency="USD", exchange="FORECASTX")
     detail = ContractDetails(
         contract=contract, minAlgoSize=1.0, lastPricePrecision=2, lastSizePrecision=0,
         fundName="Example fund", fundFamily="Example family", fundType="ETF",
@@ -188,7 +188,7 @@ async def test_event_and_fund_metadata_from_ib_async_are_preserved():
         return [detail]
 
     service._client.discover_contracts = discover
-    result = await service.discover_contracts(ContractDiscoveryRequest(sec_type="EVENT", con_id=778))
+    result = await service.discover_contracts(ContractDiscoveryRequest(sec_type="OPT", con_id=778))
     observed = result.results[0]
     assert (observed.event_contract_id, observed.event_contract_description,
             observed.event_contract_description_secondary, observed.settlement_method) == (
