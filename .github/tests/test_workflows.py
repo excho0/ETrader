@@ -20,6 +20,13 @@ def test_external_actions_are_pinned_to_full_commit_shas() -> None:
                     assert re.fullmatch(r'[^@]+@[0-9a-f]{40}', action), f'{path.name}: {action}'
 
 
+def test_bridge_ci_avoids_duplicate_push_runs_for_pull_request_branches() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
+    triggers = workflow.get('on', workflow.get(True))
+    assert triggers['push']['branches'] == ['dev', 'main']
+    assert 'pull_request' in triggers
+
+
 def test_published_image_changes_only_for_runtime_or_build_inputs() -> None:
     workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
     job = workflow['jobs']['publish']
