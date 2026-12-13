@@ -24,7 +24,8 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
     env = {
         "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false", "MCP_STDIO_AUTH_BYPASS": "false",
         "ALLOW_LIVE_ORDERS": "false", "ALLOW_PAPER_ORDERS": "false", "ENABLE_PAPER_MARGIN_PREVIEW": "false", "IB_READ_ONLY": "true", "ENV": "prod",
-        "IB_TARGET_MODE": "paper", "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
+        "IB_TARGET_MODE": "paper", "IB_CLIENT_ID": "11", "IB_PAPER_ACCOUNT": "DU123456",
+        "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
         "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
         "RISK_BLOCK_DELAYED_MARKET_ORDERS": "true",
         "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD": "true",
@@ -147,7 +148,7 @@ def test_missing_explicit_settings_and_missing_broker_are_not_reported_safe():
     codes = {item["code"] for item in result["findings"]}
     assert {"auth_unknown", "mcp_http_bypass_unknown", "mcp_stdio_bypass_unknown", "live_orders_unknown",
             "tokens_invalid", "environment_not_prod", "target_not_explicit", "broker_not_inspected",
-            "paper_margin_preview_unknown", "orders_without_quote_unknown"} <= codes
+            "paper_margin_preview_unknown", "orders_without_quote_unknown", "client_id_unknown"} <= codes
     assert result["blocker_count"] > 0
 
 
@@ -519,12 +520,22 @@ def test_invalid_container_environment_is_blocked(env):
         ("ENV", "PROD", "environment_not_prod"),
         ("IB_TARGET_MODE", "PAPER", "target_not_explicit"),
         ("IB_TARGET_MODE", "LIVE", "target_not_explicit"),
+        ("IB_CLIENT_ID", "0", "client_id_unknown"),
+        ("IB_CLIENT_ID", "not-numeric", "client_id_unknown"),
+        ("IB_PAPER_ACCOUNT", "", "paper_account_unknown"),
+        ("IB_PAPER_ACCOUNT", "replace-with-your-paper-account-id", "paper_account_unknown"),
+        ("IB_PAPER_ACCOUNT", "DU 123456", "paper_account_unknown"),
     ],
 )
 def test_preflight_rejects_values_runtime_literals_do_not_accept(key, value, code):
     result = assess(container({key: value}), container())
     assert code in {item["code"] for item in result["findings"]}
     assert result["blocker_count"] > 0
+
+
+def test_live_readonly_preflight_does_not_require_a_paper_account():
+    result = assess(container({"IB_TARGET_MODE": "live", "IB_PAPER_ACCOUNT": ""}), container())
+    assert "paper_account_unknown" not in {item["code"] for item in result["findings"]}
 
 
 def test_uppercase_literal_values_do_not_match_runtime_settings():
