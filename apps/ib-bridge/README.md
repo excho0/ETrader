@@ -282,11 +282,12 @@ digest, and the host path must be the one Compose will mount at
 
 ```sh
 candidate_data_dir="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/ib-bridge"}}{{.Source}}{{end}}{{end}}' etrader-ib-bridge)"
-uv run python scripts/deployment_preflight.py \
+sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --expected-revision "$APPROVED_BRIDGE_REVISION" \
   --candidate-image "$IB_BRIDGE_IMAGE" \
   --candidate-data-dir "$candidate_data_dir" \
-  --bridge etrader-ib-bridge --broker etrader-ib-tws
+  --bridge etrader-ib-bridge --broker etrader-ib-tws \
+  --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
 
 Use the full source commit SHA approved for deployment as
@@ -294,9 +295,11 @@ Use the full source commit SHA approved for deployment as
 `org.opencontainers.image.revision` label; missing or mismatched provenance is a
 blocker. The label detects accidental drift but is self-reported metadata, not a
 cryptographic attestation; deploy the exact CI-published digest as well. The
-preflight also checks that the digest-pinned candidate is non-root and can
-read/write the configured data directory using an isolated, no-network probe
-that makes no host-file changes. Resolve `candidate_data_dir_access_unsafe`
+preflight resolves the protected production Compose model in memory and checks
+its risk settings without printing tokens or account values. It also checks that
+the digest-pinned candidate is non-root and can read/write the configured data
+directory using an isolated, no-network probe that makes no host-file changes.
+Resolve `candidate_data_dir_access_unsafe`
 before recreating the service. Use the gateway container name if applicable.
 An external broker cannot be inspected by this command and must be verified
 separately. Missing explicit security settings are reported as blockers,
