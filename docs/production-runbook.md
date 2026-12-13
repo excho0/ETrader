@@ -30,17 +30,16 @@ preserves raw execution rows and only labels possible correction groups; PR
 #743 returns independent leg histories when IBKR cannot provide broker combo
 bars, without synthesizing a combo price; PR #745 returns independent BAG-leg
 quotes only when the broker has no sized combo quote, without deriving a combo
-price. This candidate has not been deployed.
-The running bridge remains on its local image; its restart loop was observed in
-an earlier host snapshot, not freshly verified against the current host state.
-
-No fresh read-only preflight has been run against this exact candidate. The
-previous candidate's 19-blocker result is recorded in
-[issue #12](https://github.com/excho0/ETrader/issues/12) and is stale for this
-digest. No protected off-host backup/restore target or approved maintenance
-window is available. Do not migrate, restart, alter active data permissions, or
-enable LIVE until those prerequisites and a fresh exact-digest preflight are
-complete and all blockers are resolved.
+price. This candidate has not been deployed. A fresh read-only preflight using
+this exact digest and its intended `/var/lib/etrader-ib-bridge` data path
+returned **20 blockers**. The active bridge remains on its local image and is
+restarting; the intended candidate data directory is absent. The preflight did
+not change data, permissions, broker settings, or services. The complete
+blocker list is tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
+No protected off-host backup/restore target or approved maintenance window is
+available. Do not migrate, restart, alter active data permissions, or enable
+LIVE until those prerequisites, the data migration, and a clean fresh preflight
+are complete.
 
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
@@ -207,11 +206,12 @@ also owned by `1000:100` with mode `0755`, and its existing files are root-owned
 with mode `0644`; these would still fail the logger's private ownership checks
 once the parent is accessible. The active bridge reports `ENV=dev`.
 
-The exact candidate preflight again reported 19 blockers on 2026-12-13. This
-diagnostic made no changes to permissions, containers, data, or broker
-settings. Recreate the data mount with verified service ownership only after a
-protected off-host backup, restore rehearsal, and approved maintenance window
-are available.
+The fresh exact-digest preflight on 2026-12-13 returned 20 blockers, including
+the absent `/var/lib/etrader-ib-bridge` candidate directory and inaccessible
+active mount. It made no changes to permissions, containers, data, or broker
+settings. Create and populate the dedicated data mount only after a protected
+off-host backup, restore rehearsal, and approved maintenance window are
+available.
 
 A conservative Paper deployment also does not resolve account-value freshness or
 FX exposure and cannot authorize LIVE orders.
