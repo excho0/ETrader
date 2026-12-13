@@ -74,15 +74,18 @@ directory's owner and mode, and does not recursively change its contents.
 
    ```sh
    candidate_data_dir="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/ib-bridge"}}{{.Source}}{{end}}{{end}}' etrader-ib-bridge)"
-   uv run python scripts/deployment_preflight.py \
+   sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
      --expected-revision "$APPROVED_BRIDGE_REVISION" \
      --candidate-image "$IB_BRIDGE_IMAGE" \
      --candidate-data-dir "$candidate_data_dir" \
-     --bridge etrader-ib-bridge --broker etrader-ib-tws
+     --bridge etrader-ib-bridge --broker etrader-ib-tws \
+     --deployment-env-file /etc/etrader/production.env --broker-profile tws
    ```
 
-   The preflight verifies the digest-pinned candidate's revision and non-root
-   UID/GID, then uses a disposable, network-isolated container to check
+   The preflight resolves the protected production Compose model in memory and
+   checks its risk settings without printing tokens or account values. It
+   verifies the digest-pinned candidate's revision and non-root UID/GID, then
+   uses a disposable, network-isolated container to check
    read/write access to the data directory and existing entries without
    writing to them. After recreation, run the same command again to check the
    deployed revision and complete runtime configuration. The source label is

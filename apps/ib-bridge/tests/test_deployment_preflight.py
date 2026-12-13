@@ -631,6 +631,8 @@ def test_cli_report_separates_current_runtime_from_candidate_findings(monkeypatc
     monkeypatch.setattr(deployment_preflight, '_active_data_mount', lambda _container: '/active-data')
     monkeypatch.setattr(deployment_preflight, '_candidate_findings',
                         lambda *_args, **_kwargs: [candidate_finding])
+    monkeypatch.setattr(deployment_preflight, '_deployment_config_findings',
+                        lambda *_args, **_kwargs: [])
     monkeypatch.setattr(sys, 'argv', [
         'deployment_preflight.py',
         '--bridge', 'active-bridge',
@@ -638,6 +640,8 @@ def test_cli_report_separates_current_runtime_from_candidate_findings(monkeypatc
         '--expected-revision', EXPECTED_REVISION,
         '--candidate-image', 'ghcr.io/example/bridge@sha256:' + ('b' * 64),
         '--candidate-data-dir', '/candidate-data',
+        '--deployment-env-file', '/private/production.env',
+        '--broker-profile', 'tws',
     ])
 
     assert deployment_preflight.main() == 1
@@ -649,6 +653,137 @@ def test_cli_report_separates_current_runtime_from_candidate_findings(monkeypatc
     assert candidate_codes == {'candidate_data_dir_access_missing'}
     assert report['candidate']['image'].endswith('@sha256:' + ('b' * 64))
     assert report['candidate']['started'] is False
+    assert report['deployment_candidate']['compose_model_resolved'] is True
+    assert report['deployment_candidate']['broker_profile'] == 'tws'
     assert report['blocker_count'] == (
-        report['current_runtime']['blocker_count'] + report['candidate']['blocker_count'])
-    assert 'proposed Compose configuration' in report['notice']
+        report['current_runtime']['blocker_count'] + report['candidate']['blocker_count']
+        + report['deployment_candidate']['blocker_count'])
+    assert 'proposed production Compose configuration' in report['notice']
+
+
+def _production_compose_model():
+    bridge_env = {
+        'ENV': 'prod', 'AUTH_ENABLED': 'true',
+        'MCP_HTTP_LOCALHOST_AUTH_BYPASS': 'false', 'MCP_STDIO_AUTH_BYPASS': 'false',
+        'IB_TARGET_MODE': 'paper', 'IB_READ_ONLY': 'true',
+        'ALLOW_PAPER_ORDERS': 'false', 'ALLOW_LIVE_ORDERS': 'false',
+        'ENABLE_PAPER_MARGIN_PREVIEW': 'false', 'RISK_ALLOW_ORDERS_WITHOUT_QUOTE': 'false',
+        'RISK_BLOCK_DELAYED_MARKET_ORDERS': 'true',
+        'RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD': 'true', 'RISK_LIVE_REQUIRE_APPROVAL': 'true',
+        'AUTH_AGENT_TOKEN': AGENT_SECRET, 'AUTH_EXECUTE_TOKEN': EXEC_SECRET,
+        'IB_PAPER_ACCOUNT': 'DU123456', 'IB_CLIENT_ID': '11',
+    }
+    logs = {'driver': 'local', 'options': {'max-size': '10m', 'max-file': '5', 'compress': 'true'}}
+    ports = [{'host_ip': '127.0.0.1', 'published': '8040'}]
+    return {'services': {
+        'ib-bridge': {
+            'image': 'ghcr.io/example/bridge@sha256:' + 'b' * 64,
+            'environment': bridge_env,
+            'logging': logs,
+            'ports': ports,
+        },
+        'ib-tws': {
+            'environment': {'READ_ONLY_API': 'yes'},
+            'logging': logs,
+            'ports': ports,
+        },
+        'ib-gateway': {
+            'environment': {'TWS_READ_ONLY_API': 'yes'},
+            'logging': logs,
+            'ports': ports,
+        },
+    }}
+
+
+def test_deployment_compose_model_checks_proposed_settings_without_leaking_credentials(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        encoding='utf-8',
+    )
+    config = _production_compose_model()
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
+
+    assert findings == []
+    serialized = json.dumps(findings)
+    assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
+
+
+def test_deployment_compose_model_checks_gateway_read_only_setting(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        encoding='utf-8',
+    )
+    config = _production_compose_model()
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'gw', EXPECTED_REVISION, candidate_image)
+
+    assert findings == []
+
+
+def test_deployment_compose_model_fails_closed_and_never_echoes_secrets(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        encoding='utf-8',
+    )
+    config = _production_compose_model()
+    config['services']['ib-bridge']['environment']['ALLOW_LIVE_ORDERS'] = 'true'
+    config['services']['ib-bridge']['environment']['AUTH_EXECUTE_TOKEN'] = AGENT_SECRET
+    config['services']['ib-tws']['environment']['READ_ONLY_API'] = 'no'
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
+
+    codes = {item['code'] for item in findings}
+    assert {'deployment_live_orders_unsafe', 'deployment_tokens_invalid',
+            'deployment_broker_read_only_unsafe'} <= codes
+    serialized = json.dumps(findings)
+    assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
+
+
+def test_deployment_compose_model_rejects_example_token_placeholders(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        encoding='utf-8',
+    )
+    config = _production_compose_model()
+    config['services']['ib-bridge']['environment']['AUTH_AGENT_TOKEN'] = (
+        'replace-with-a-unique-random-read-token')
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
+
+    assert 'deployment_tokens_invalid' in {item['code'] for item in findings}
+    assert 'replace-with-' not in json.dumps(findings)
+
+
+def test_deployment_compose_failure_does_not_print_command_output(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    env_file.write_text('', encoding='utf-8')
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=1, stdout=AGENT_SECRET, stderr=EXEC_SECRET))
+
+    with pytest.raises(RuntimeError) as exc_info:
+        deployment_preflight._deployment_config_findings(
+            str(env_file), 'tws', EXPECTED_REVISION, 'image@sha256:' + 'b' * 64)
+
+    assert AGENT_SECRET not in str(exc_info.value)
+    assert EXEC_SECRET not in str(exc_info.value)
