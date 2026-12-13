@@ -23,9 +23,10 @@ this exact digest. Pull-by-digest inspection confirmed image ID
 `sha256:db26bd2964c3a20226dabd0998a4fa1a688890143c61e48e763e491877d9e2d7`,
 user `10001:10001`, and the matching OCI revision. This candidate has not been
 deployed. A read-only preflight on 2026-12-13 used this exact candidate against
-the currently running bridge and broker containers and reported **20 blockers**:
-18 findings about current container state/configuration (including the local
-bridge restart loop and current logging/environment settings), plus 2 candidate
+the currently running bridge and broker containers and reported **21 blockers**:
+19 findings about current container state/configuration (including the local
+bridge restart loop, current logging/environment settings, and missing
+explicit Paper account identity), plus 2 candidate
 data-access findings (target directory absent and candidate UID/GID unable to
 access the active data mount). The report checks the active containers and the
 candidate's image metadata/data access; it does not inspect the proposed
@@ -98,6 +99,13 @@ contain only non-token runtime settings; the Compose interpolation file supplies
 the two required bearer tokens. The bootstrap command creates a root-owned
 mode-`0600` interpolation file; run Compose commands that read it with `sudo`,
 as shown below.
+
+The private template must contain the exact expected Paper account ID in
+`IB_PAPER_ACCOUNT` before bootstrap; the preflight never prints the value. The
+production overlay requires it, and the Paper order binding accepts only the
+sole managed account that matches it. `IB_CLIENT_ID` defaults to `11`; keep it
+unique from any other client connected to the same TWS/Gateway.
+
 The base Compose file and production overlay configure Docker's `local` logging
 driver for the bridge and broker containers, with compressed rotation capped
 at five 10 MB files per container. This applies only when containers are
@@ -231,7 +239,7 @@ also owned by `1000:100` with mode `0755`, and its existing files are root-owned
 with mode `0644`; these would still fail the logger's private ownership checks
 once the parent is accessible. The active bridge reports `ENV=dev`.
 
-The preflight for the prior image candidate on 2026-12-13 returned 20 blockers, including
+The preflight for the prior image candidate on 2026-12-13 returned 21 blockers, including
 the absent `/var/lib/etrader-ib-bridge` candidate directory and inaccessible
 active mount. It made no changes to permissions, containers, data, or broker
 settings. Create and populate the dedicated data mount only after a protected
@@ -246,16 +254,21 @@ FX exposure and cannot authorize LIVE orders.
   desktop directly to the public internet.
 - Set `AUTH_ENABLED=true`; use different, long random values for
   `AUTH_AGENT_TOKEN` and `AUTH_EXECUTE_TOKEN`. From a trusted checkout, create
-  the protected Compose interpolation file:
+  a private working copy of the Compose interpolation template:
   ```sh
+  install -d -m 0700 "$HOME/.etrader-private"
+  install -m 0600 .env.production.example "$HOME/.etrader-private/production-template.env"
+  # Edit the private copy: set IB_PAPER_ACCOUNT to the exact expected DU account ID.
   sudo install -d -o root -g root -m 0700 /etc/etrader
   sudo python3 apps/ib-bridge/scripts/bootstrap_production_env.py \
+    --template "$HOME/.etrader-private/production-template.env" \
     --output /etc/etrader/production.env
   ```
-  The command uses the checked-in
-  production template, generates both credentials independently, creates a
-  new file with mode `0600`, refuses to overwrite an existing file, and never
-  prints the generated values. Retrieve the credentials only through the host's
+  The bootstrap requires a private template owned by the invoking user and
+  refuses unresolved Paper-account placeholders. It generates both credentials
+  independently, creates a new root-owned file with mode `0600`, refuses to
+  overwrite an existing file, and never prints the generated values. Retrieve
+  the credentials only through the host's
   approved secret-handling method when coordinating clients. Production rejects
   invalid bearer syntax, short credentials and obvious repetition; this sanity
   check cannot prove randomness. Rotate nonconforming tokens before deploying.
