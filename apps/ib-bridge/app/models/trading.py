@@ -1804,6 +1804,7 @@ class PositionExitOcaRequest(InstrumentTypeAwareModel):
     run_id: str | None = Field(default=None, min_length=1, max_length=128)
     strategy_id: str | None = Field(default=None, min_length=1, max_length=128)
     client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
+    approval_mandate_id: str | None = Field(default=None, min_length=1, max_length=64, exclude=True)
 
 
 class OcaPairApprovalRequest(BaseModel):
