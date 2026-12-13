@@ -1,4 +1,5 @@
 import json
+from urllib.parse import urlsplit
 
 import pytest
 from pydantic import ValidationError
@@ -15,6 +16,14 @@ from app.core.security import (
 
 AGENT = "dummy-agent-canary-0123456789abcdef"
 EXECUTE = "dummy-execute-canary-0123456789ab"
+
+
+def test_default_mcp_resource_uri_matches_mounted_http_endpoint():
+    settings = Settings(_env_file=None, env="test")
+    resource = urlsplit(settings.mcp_http_resource_server_url)
+    assert resource.path == "/mcp/"
+    assert resource.hostname == settings.mcp_http_host == "127.0.0.1"
+    assert resource.port == settings.mcp_http_port
 
 
 @pytest.mark.parametrize("environment", ["dev", "test", "prod"])
