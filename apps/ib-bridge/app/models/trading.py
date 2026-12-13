@@ -111,6 +111,10 @@ class ContractDiscoveryRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_specific_identity(self):
+        if self.sec_type.upper() in {"EVENT", "EC"}:
+            raise ValueError(
+                "ib_async accepts EVENT/EC aliases, but TWS event contracts use OPT or FOP depending on the contract"
+            )
         if bool(self.sec_id_type) != bool(self.sec_id):
             raise ValueError("sec_id_type and sec_id must be supplied together")
         news_provider_lookup = self.sec_type.upper() == "NEWS" and bool(self.exchange)
