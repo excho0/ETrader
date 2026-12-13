@@ -13,28 +13,27 @@ verified. Configuration flags in isolation are not a live-readiness test.
 
 ## Current candidate and rollout status — 2026-12-13
 
-The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:2bd3f977a44bc37419d5dede745b0f134f9fc3d965beb2710d33bcd2d8813655`,
-built from merged source revision `a895b71b2af47f6fe6e25d026a4ba022237035bd`.
-Bridge CI [#49057302806](https://github.com/excho0/ETrader/actions/runs/49057302806)
-and CodeQL [#49057302829](https://github.com/excho0/ETrader/actions/runs/49057302829)
-passed. Provenance ([attestation #80451226](https://github.com/excho0/ETrader/attestations/80451226))
-and SPDX SBOM ([attestation #80451244](https://github.com/excho0/ETrader/attestations/80451244))
-were published and verified for this exact digest. Pull-by-digest inspection
-confirmed image ID
-`sha256:6fcb0a2014cde43b602bbf59e36fe386f0149246676e2871cd56d79b19a304ee`,
-user `10001:10001`, and the matching OCI revision. The full CI test, security,
-container-smoke, and publication jobs passed. This candidate has not been
-deployed. A fresh read-only preflight against this exact digest and the intended
-`/var/lib/etrader-ib-bridge` data path returned **20 blockers**. The active
-bridge remains on its local image and is restarting; the intended candidate
-data directory is absent. The preflight did not change data, permissions,
-broker settings, or services. The complete blocker list is tracked in
-[issue #12](https://github.com/excho0/ETrader/issues/12). No protected
-off-host backup/restore target or approved maintenance window is available.
-Do not migrate, restart, alter active data permissions, or enable LIVE until
-those prerequisites, the data migration, and a clean fresh preflight are
-complete.
+The latest CI-published candidate is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:aea6270f3a9bd30343fe21f4c74cce190f2bb0e17737811a428a2bd7b0b574e2`,
+built from merged source revision `eed5dcf056d9b81bdf7558d010c64d09f36a8b6b`.
+Bridge CI [#49063769836](https://github.com/excho0/ETrader/actions/runs/49063769836)
+and CodeQL [#49063769846](https://github.com/excho0/ETrader/actions/runs/49063769846)
+passed. Provenance and SPDX SBOM attestations were published and verified for
+this exact digest. Pull-by-digest inspection confirmed image ID
+`sha256:db26bd2964c3a20226dabd0998a4fa1a688890143c61e48e763e491877d9e2d7`,
+user `10001:10001`, and the matching OCI revision. This candidate has not been
+deployed and has not received a fresh host preflight. The last read-only
+preflight, against the prior digest
+`sha256:2bd3f977a44bc37419d5dede745b0f134f9fc3d965beb2710d33bcd2d8813655`,
+returned **20 blockers** on 2026-12-13; the active bridge was then restarting
+on its local image and the intended data directory was absent. Those findings
+do not establish the latest candidate's host status. The prior preflight did
+not change data, permissions, broker settings, or services; its blocker list
+is tracked in [issue #12](https://github.com/excho0/ETrader/issues/12). No
+protected off-host ETrader backup/restore and recovery procedure or approved
+maintenance window has been established. Do not migrate, restart, alter active
+data permissions, or enable LIVE until those prerequisites, the data migration,
+and a clean fresh preflight against the exact latest digest are complete.
 
 ## TWS compatibility candidate — 2026-12-12
 
@@ -207,7 +206,7 @@ also owned by `1000:100` with mode `0755`, and its existing files are root-owned
 with mode `0644`; these would still fail the logger's private ownership checks
 once the parent is accessible. The active bridge reports `ENV=dev`.
 
-The fresh exact-digest preflight on 2026-12-13 returned 20 blockers, including
+The preflight for the prior image candidate on 2026-12-13 returned 20 blockers, including
 the absent `/var/lib/etrader-ib-bridge` candidate directory and inaccessible
 active mount. It made no changes to permissions, containers, data, or broker
 settings. Create and populate the dedicated data mount only after a protected
@@ -279,9 +278,17 @@ and account-wide FX exposure are independently verified. The local receipt time
 of an account summary is not proof that its underlying values are current. Existing
 orders are not canceled by this block; manage them in the broker UI.
 
-New OCA exits are blocked until pair-aware risk, approval and recovery controls
-are implemented and verified. Manage existing broker orders in TWS or Gateway;
-the block does not cancel or alter them. See [issue #319](https://github.com/excho0/ETrader/issues/319).
+OCA exit submission requires a one-use pair-specific approval and an exact
+account/session/contract match. Both leg attempts are journaled before broker
+effects. If either send or its acknowledgement is uncertain, the parent intent
+remains unresolved and blocks retries; ETrader does not automatically retry or
+cancel either leg. Reconcile both broker references in TWS/Gateway before any
+operator recovery. Existing broker orders are not changed by this gate. The
+source path remains blocked by the independent account-value and account-wide
+FX gate until broker freshness and currency coverage are verified. Supervised
+Paper verification and independent review are still required. See
+[issue #319](https://github.com/excho0/ETrader/issues/319) and
+[#311](https://github.com/excho0/ETrader/issues/311).
 
 Production configuration requires `RISK_ALLOW_ORDERS_WITHOUT_QUOTE=false`. Keep
 this explicit even for limit orders: an order price can estimate notional, but it

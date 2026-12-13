@@ -231,7 +231,7 @@ class StockProductAdapter(ProductAdapter):
         broker_reference: str,
     ):
         from app.services.oca_safety import require_verified_oca_controls
-        require_verified_oca_controls()
+        require_verified_oca_controls(broker_reference, binding)
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id, "STK")
         oca_group = f"etrader-exit-{spec.symbol}-{uuid4()}"
