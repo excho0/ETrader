@@ -471,8 +471,9 @@ def main() -> int:
     args = parser.parse_args()
     try:
         bridge = _inspect(args.bridge)
-        report = assess(bridge, _inspect(args.broker) if args.broker else None,
-                        args.expected_revision)
+        broker = _inspect(args.broker) if args.broker else None
+        report = assess(bridge, broker, args.expected_revision)
+        runtime_findings = report["findings"]
         active_data_dir = _active_data_mount(bridge)
         candidate_findings = _candidate_findings(args.candidate_image, args.candidate_data_dir,
                                                  args.expected_revision,
@@ -482,8 +483,32 @@ def main() -> int:
         if active_data_dir is None:
             candidate_findings.append({"severity": "blocker", "code": "active_data_mount_unknown",
                                        "message": "The active bridge data bind mount could not be identified for access verification."})
-        report["findings"].extend(candidate_findings)
-        report["blocker_count"] += sum(item["severity"] == "blocker" for item in candidate_findings)
+        report["current_runtime"] = {
+            "bridge_container": args.bridge,
+            "broker_container": args.broker,
+            "findings": runtime_findings,
+            "blocker_count": sum(item["severity"] == "blocker" for item in runtime_findings),
+        }
+        report["candidate"] = {
+            "image": args.candidate_image,
+            "expected_revision": args.expected_revision,
+            "migration_copy_check_requested": args.migration_source_dir is not None,
+            "findings": candidate_findings,
+            "blocker_count": sum(item["severity"] == "blocker" for item in candidate_findings),
+            "started": False,
+        }
+        report["findings"] = runtime_findings + candidate_findings
+        report["blocker_count"] = sum(
+            item["severity"] == "blocker" for item in report["findings"])
+        report["notice"] = (
+            "current_runtime findings inspect the existing bridge and broker containers, "
+            "including their current environment; they do not assess a proposed Compose "
+            "configuration. Candidate findings check the pinned image metadata and test "
+            "data-directory access with a temporary no-network container; the candidate "
+            "is not started. This does not verify broker identity or behavior, entitlements, "
+            "account values, order safety, firewall rules, host log retention, artifact "
+            "signatures, or production readiness."
+        )
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2
