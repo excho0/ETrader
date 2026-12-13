@@ -55,6 +55,8 @@ services:
       MCP_HTTP_LOCALHOST_AUTH_BYPASS: "false"
       MCP_STDIO_AUTH_BYPASS: "false"
       IB_TARGET_MODE: "paper"
+      IB_CLIENT_ID: ${IB_CLIENT_ID:-11}
+      IB_PAPER_ACCOUNT: ${IB_PAPER_ACCOUNT:?Set the expected Paper account ID in the protected Compose environment file}
       IB_READ_ONLY: "true"
       ALLOW_PAPER_ORDERS: "false"
       ALLOW_LIVE_ORDERS: "false"
