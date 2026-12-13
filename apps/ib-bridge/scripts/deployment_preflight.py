@@ -467,6 +467,135 @@ def _candidate_findings(image: str | None, data_dir: str | None,
     return findings
 
 
+def _deployment_config_findings(env_file: str, broker_profile: str,
+                                expected_revision: str,
+                                candidate_image: str) -> list[dict[str, str]]:
+    """Resolve the proposed production Compose model and inspect safety settings.
+
+    Compose's resolved model contains credentials. Keep it in memory and only
+    return fixed, non-sensitive finding messages.
+    """
+    root = Path(__file__).resolve().parents[3]
+    try:
+        result = subprocess.run(
+            ["docker", "compose", "--project-directory", str(root),
+             "--env-file", env_file,
+             "-f", str(root / "docker-compose.yml"),
+             "-f", str(root / "docker-compose.production.yml"),
+             "--profile", "mcp", "--profile", broker_profile,
+             "config", "--format", "json"],
+            cwd=root, capture_output=True, text=True, check=False, timeout=30,
+        )
+        if result.returncode != 0:
+            raise RuntimeError("Production Compose configuration could not be resolved; check the protected interpolation file.")
+        config = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        raise RuntimeError("Production Compose configuration could not be resolved; check the protected interpolation file.") from exc
+
+    findings: list[dict[str, str]] = []
+
+    def add(code: str, message: str) -> None:
+        if any(item["code"] == code for item in findings):
+            return
+        findings.append({"severity": "blocker", "code": code, "message": message})
+
+    services = config.get("services") if isinstance(config, dict) else None
+    bridge = services.get("ib-bridge") if isinstance(services, dict) else None
+    broker_name = "ib-tws" if broker_profile == "tws" else "ib-gateway"
+    broker = services.get(broker_name) if isinstance(services, dict) else None
+    if not isinstance(bridge, dict):
+        add("deployment_bridge_unknown", "Resolved production Compose model has no bridge service.")
+    if not isinstance(broker, dict):
+        add("deployment_broker_unknown", "Resolved production Compose model has no selected broker service.")
+    if not isinstance(bridge, dict) or not isinstance(broker, dict):
+        return findings
+
+    def environment(service: dict[str, Any], name: str) -> dict[str, str]:
+        raw = service.get("environment")
+        if not isinstance(raw, dict):
+            add(f"deployment_{name}_environment_unknown", f"Resolved {name} environment is unavailable.")
+            return {}
+        return {key: value for key, value in raw.items()
+                if isinstance(key, str) and isinstance(value, str)}
+
+    bridge_env = environment(bridge, "bridge")
+    broker_env = environment(broker, "broker")
+    for key, code, wanted in (
+        ("ENV", "environment", "prod"),
+        ("AUTH_ENABLED", "auth", "true"),
+        ("MCP_HTTP_LOCALHOST_AUTH_BYPASS", "mcp_http_bypass", "false"),
+        ("MCP_STDIO_AUTH_BYPASS", "mcp_stdio_bypass", "false"),
+        ("IB_TARGET_MODE", "target_mode", "paper"),
+        ("IB_READ_ONLY", "bridge_read_only", "true"),
+        ("ALLOW_PAPER_ORDERS", "paper_orders", "false"),
+        ("ALLOW_LIVE_ORDERS", "live_orders", "false"),
+        ("ENABLE_PAPER_MARGIN_PREVIEW", "paper_margin_preview", "false"),
+        ("RISK_ALLOW_ORDERS_WITHOUT_QUOTE", "orders_without_quote", "false"),
+        ("RISK_BLOCK_DELAYED_MARKET_ORDERS", "delayed_market_orders", "true"),
+        ("RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD", "wide_spread_limit", "true"),
+        ("RISK_LIVE_REQUIRE_APPROVAL", "live_approval", "true"),
+    ):
+        if bridge_env.get(key, "").lower() != wanted:
+            add(f"deployment_{code}_unsafe", f"Resolved Compose setting {key} does not meet the production policy.")
+
+    if bridge.get("image") != candidate_image or not _IMAGE_DIGEST.search(str(bridge.get("image", ""))):
+        add("deployment_image_mismatch", "Resolved bridge image must match the approved digest-pinned candidate.")
+    if "build" in bridge:
+        add("deployment_build_enabled", "Production bridge service must use the published image without a local build.")
+    try:
+        env_lines = Path(env_file).read_text(encoding="utf-8").splitlines()
+        approved_revisions = [line.partition("=")[2] for line in env_lines
+                              if line.startswith("APPROVED_BRIDGE_REVISION=")]
+        configured_images = [line.partition("=")[2] for line in env_lines
+                             if line.startswith("IB_BRIDGE_IMAGE=")]
+    except (OSError, UnicodeError):
+        approved_revisions, configured_images = [], []
+    if len(approved_revisions) != 1 or approved_revisions[0] != expected_revision:
+        add("deployment_revision_mismatch", "Protected interpolation file must contain the approved source revision exactly once.")
+    if len(configured_images) != 1 or configured_images[0] != candidate_image:
+        add("deployment_image_mismatch", "Protected interpolation file must contain the approved image digest exactly once.")
+    if not _REVISION.fullmatch(expected_revision):
+        if not any(item["code"] == "deployment_revision_invalid" for item in findings):
+            add("deployment_revision_invalid", "Production deployment requires the approved full source revision.")
+
+    agent = bridge_env.get("AUTH_AGENT_TOKEN", "")
+    execute = bridge_env.get("AUTH_EXECUTE_TOKEN", "")
+    if (agent == execute or not is_plausible_production_bearer(agent)
+            or not is_plausible_production_bearer(execute)):
+        add("deployment_tokens_invalid", "Resolved Compose credentials must be distinct valid production bearer tokens.")
+    if not re.fullmatch(r"DU[0-9]{1,62}", bridge_env.get("IB_PAPER_ACCOUNT", "")):
+        add("deployment_paper_account_unknown", "Resolved Paper account must be set to the expected DU account ID.")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", bridge_env.get("IB_CLIENT_ID", "")):
+        add("deployment_client_id_unknown", "Resolved API client ID must be a positive numeric value.")
+
+    expected_read_only = "READ_ONLY_API" if broker_profile == "tws" else "TWS_READ_ONLY_API"
+    other_read_only = "TWS_READ_ONLY_API" if broker_profile == "tws" else "READ_ONLY_API"
+    if _bool(broker_env.get(expected_read_only)) is not True or (
+            other_read_only in broker_env and _bool(broker_env.get(other_read_only)) is not True):
+        add("deployment_broker_read_only_unsafe", "Selected broker service must explicitly enable its API read-only setting.")
+
+    def safe_logs(service: dict[str, Any]) -> bool:
+        logging = service.get("logging")
+        options = logging.get("options") if isinstance(logging, dict) else None
+        return (isinstance(logging, dict) and logging.get("driver") == "local"
+                and isinstance(options, dict)
+                and options.get("max-size") == "10m"
+                and options.get("max-file") == "5"
+                and options.get("compress") == "true")
+
+    if not safe_logs(bridge):
+        add("deployment_bridge_logging_unsafe", "Resolved bridge logging must use bounded compressed local rotation.")
+    if not safe_logs(broker):
+        add("deployment_broker_logging_unsafe", "Resolved broker logging must use bounded compressed local rotation.")
+    for service, name in ((bridge, "bridge"), (broker, "broker")):
+        ports = service.get("ports")
+        if not isinstance(ports, list) or any(
+                not isinstance(port, dict) or not _is_loopback(str(port.get("host_ip", "")))
+                for port in ports):
+            add(f"deployment_{name}_ports_unsafe", f"Resolved {name} ports must be bound to loopback.")
+    return findings
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge", default="etrader-ib-bridge")
@@ -479,6 +608,10 @@ def main() -> int:
                         help="absolute host directory that Compose will mount at /data/ib-bridge")
     parser.add_argument("--migration-source-dir",
                         help="verify an exact data copy from the stopped active bridge directory")
+    parser.add_argument("--deployment-env-file", required=True,
+                        help="protected Compose interpolation file; its resolved secrets are never printed")
+    parser.add_argument("--broker-profile", choices=("tws", "gw"), required=True,
+                        help="production Compose broker profile to validate")
     args = parser.parse_args()
     try:
         bridge = _inspect(args.bridge)
@@ -491,6 +624,9 @@ def main() -> int:
                                                  active_data_dir,
                                                  migration_source_dir=args.migration_source_dir,
                                                  bridge_stopped=(bridge.get("State") or {}).get("Status") == "exited")
+        deployment_findings = _deployment_config_findings(
+            args.deployment_env_file, args.broker_profile,
+            args.expected_revision, args.candidate_image)
         if active_data_dir is None:
             candidate_findings.append({"severity": "blocker", "code": "active_data_mount_unknown",
                                        "message": "The active bridge data bind mount could not be identified for access verification."})
@@ -508,13 +644,20 @@ def main() -> int:
             "blocker_count": sum(item["severity"] == "blocker" for item in candidate_findings),
             "started": False,
         }
-        report["findings"] = runtime_findings + candidate_findings
+        report["deployment_candidate"] = {
+            "broker_profile": args.broker_profile,
+            "findings": deployment_findings,
+            "blocker_count": sum(item["severity"] == "blocker" for item in deployment_findings),
+            "compose_model_resolved": True,
+        }
+        report["findings"] = runtime_findings + candidate_findings + deployment_findings
         report["blocker_count"] = sum(
             item["severity"] == "blocker" for item in report["findings"])
         report["notice"] = (
             "current_runtime findings inspect the existing bridge and broker containers, "
-            "including their current environment; they do not assess a proposed Compose "
-            "configuration. Candidate findings check the pinned image metadata and test "
+            "including their current environment. deployment_candidate findings separately "
+            "validate the proposed production Compose configuration without printing its "
+            "credentials. Candidate findings check the pinned image metadata and test "
             "data-directory access with a temporary no-network container; the candidate "
             "is not started. This does not verify broker identity or behavior, entitlements, "
             "account values, order safety, firewall rules, host log retention, artifact "

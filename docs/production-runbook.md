@@ -52,18 +52,20 @@ From the repository root, run the preflight with the exact approved revision,
 digest and intended data directory:
 
 ```sh
-python apps/ib-bridge/scripts/deployment_preflight.py \
+sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
   --expected-revision 44f254b1b44c7a31f127b590a84a7ce6dbb93f7f \
   --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:c2320a98c38806c15922452e674cbb5302cc18051dfe2bb5043bcaa623f6f6a9 \
-  --candidate-data-dir /var/lib/etrader-ib-bridge
+  --candidate-data-dir /var/lib/etrader-ib-bridge \
+  --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
 
-The candidate image must already be available to Docker. The report separates
-findings from existing containers from candidate image/data checks. It does not
-start the candidate or parse the proposed Compose settings; the candidate data
-permission check uses a temporary no-network container. Do not add
+Run as root so Docker can read the protected interpolation file. The resolved
+Compose model is inspected in memory; the report never prints its tokens or
+account value. The report separates current runtime, proposed deployment, and
+candidate image/data findings. It does not start the candidate; the candidate
+data permission check uses a temporary no-network container. Do not add
 `--migration-source-dir` while the active bridge is running. Stop it only in
 an approved maintenance window after a protected backup and restore rehearsal.
 
@@ -197,11 +199,12 @@ candidate_data_dir="$(sudo docker compose --project-directory . \
   -f docker-compose.yml -f docker-compose.production.yml \
   --profile mcp --profile tws config --format json | \
   jq -er '.services["ib-bridge"].volumes[] | select(.target == "/data/ib-bridge").source')"
-uv run python scripts/deployment_preflight.py \
+sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --expected-revision "$approved_revision" \
   --candidate-image "$candidate_image" \
   --candidate-data-dir "$candidate_data_dir" \
-  --bridge etrader-ib-bridge --broker etrader-ib-tws
+  --bridge etrader-ib-bridge --broker etrader-ib-tws \
+  --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
 
 The preflight also starts a disposable, network-isolated container with the
