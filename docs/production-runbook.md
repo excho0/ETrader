@@ -37,6 +37,35 @@ maintenance window has been established. Do not migrate, restart, alter active
 data permissions, or enable LIVE until those prerequisites, the data migration,
 and a clean deployment preflight against the exact latest digest are complete.
 
+Docker Compose labels on the active bridge and TWS containers show that they
+were created from the base `docker-compose.yml` only; the production overlay
+is not applied to the running services. A syntax-only
+`docker compose config --quiet` check of the base plus production overlay with
+`.env.production.example` passed. That uses placeholder tokens and does not
+validate the protected runtime secrets, change active containers, or establish
+that the overlay is safe to apply.
+
+### Repeat the read-only preflight
+
+From the repository root, run the preflight with the exact approved revision,
+digest and intended data directory:
+
+```sh
+python apps/ib-bridge/scripts/deployment_preflight.py \
+  --bridge etrader-ib-bridge \
+  --broker etrader-ib-tws \
+  --expected-revision eed5dcf056d9b81bdf7558d010c64d09f36a8b6b \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:aea6270f3a9bd30343fe21f4c74cce190f2bb0e17737811a428a2bd7b0b574e2 \
+  --candidate-data-dir /var/lib/etrader-ib-bridge
+```
+
+The candidate image must already be available to Docker. The report separates
+findings from existing containers from candidate image/data checks. It does not
+start the candidate or parse the proposed Compose settings; the candidate data
+permission check uses a temporary no-network container. Do not add
+`--migration-source-dir` while the active bridge is running. Stop it only in
+an approved maintenance window after a protected backup and restore rehearsal.
+
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
 [`docker-compose.live-readonly.yml`](../docker-compose.live-readonly.yml) overlay
