@@ -18,7 +18,10 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert all(row.paper_order_adapter == 'unsupported' for key, row in rows.items() if key not in {'STK', 'CASH'})
     assert rows['STK'].paper_margin_preview == 'experimental_paper_opt_in'
     assert rows['BAG'].paper_margin_preview == 'unsupported'
-    assert rows['IND'].paper_margin_preview == rows['EVENT'].paper_margin_preview == rows['EC'].paper_margin_preview == 'experimental_paper_opt_in'
+    assert rows['IND'].paper_margin_preview == 'experimental_paper_opt_in'
+    assert rows['EVENT'].discovery == rows['EC'].discovery == 'unsupported'
+    assert rows['EVENT'].risk_preview == rows['EC'].risk_preview == 'unsupported'
+    assert all(row.paper_execution == row.live_execution == 'blocked' for row in (rows['EVENT'], rows['EC']))
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'conditional'
     assert any('event-specific payout and settlement rules are not interpreted' in note
                for note in rows['OPT'].notes)
@@ -66,7 +69,36 @@ def test_capability_inventory_covers_every_ib_async_contract_factory_type():
         if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value
     }
     matrix_types = {item.sec_type for item in contract_capabilities().products}
-    assert factory_types <= matrix_types, f"Capability matrix missing ib_async types: {sorted(factory_types - matrix_types)}"
+    assert factory_types == matrix_types, (
+        f"Capability inventory differs from ib_async types; missing={sorted(factory_types - matrix_types)}, "
+        f"not broker SecTypes={sorted(matrix_types - factory_types)}"
+    )
+
+
+def test_event_aliases_are_reported_as_library_only_names():
+    for alias in ("EVENT", "EC"):
+        response = contract_capabilities(alias)
+        assert len(response.products) == 1
+        capability = response.products[0]
+        assert capability.sec_type == alias
+        assert "library alias" in capability.notes[0]
+        assert "Use OPT or FOP" in capability.notes[0]
+        assert "maximum-loss" in capability.notes[1]
+        assert capability.discovery == capability.generic_quote == "unsupported"
+        assert capability.paper_execution == capability.live_execution == "blocked"
+
+
+def test_event_contract_discovery_requires_tws_security_type():
+    import pytest
+    from pydantic import ValidationError
+    from app.models.trading import ContractDiscoveryRequest
+
+    for alias in ("EVENT", "EC"):
+        with pytest.raises(ValidationError, match="TWS event contracts use OPT or FOP"):
+            ContractDiscoveryRequest(sec_type=alias, symbol="KXTEST")
+    for sec_type in ("OPT", "FOP"):
+        request = ContractDiscoveryRequest(sec_type=sec_type, symbol="KXTEST", exchange="KALSHI", expiry="20261231")
+        assert request.sec_type == sec_type
 
 
 def test_capability_endpoint_requires_read_access():
