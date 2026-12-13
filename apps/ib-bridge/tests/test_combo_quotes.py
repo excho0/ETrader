@@ -82,9 +82,40 @@ async def test_combo_quote_fallback_and_unsized_sentinel():
     service = TradingService(Settings(env='test'))
     service._client = client
     result = await service.get_combo_quote(request())
-    assert calls == [1, 3] and not result.quote_available
+    assert calls == [1, 3, 1, 3, 1, 3] and not result.quote_available
     assert result.bid is None and result.ask is None and result.data_mode == 'unavailable'
     assert result.availability_note
+    assert result.representation == 'independent_leg_quotes'
+    assert 'no combo price is derived' in result.notice
+    assert [quote.con_id for quote in result.leg_quotes] == [10, 20]
+    assert all(not quote.quote_available and quote.data_mode == 'unavailable' for quote in result.leg_quotes)
+
+
+@pytest.mark.asyncio
+async def test_combo_quote_returns_independent_leg_observations_without_aggregate_price():
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    qualify(client)
+    calls = []
+    async def data(contract, *, market_data_type, signed_quotes, require_sized_sides):
+        calls.append((contract.secType, contract.conId, market_data_type))
+        ticker = Ticker(marketDataType=market_data_type)
+        if contract.secType == 'STK':
+            ticker.bid, ticker.bidSize = contract.conId / 10, 2
+        return ticker
+    client.request_market_data = data
+    service = TradingService(Settings(env='test'))
+    service._client = client
+
+    result = await service.get_combo_quote(request())
+
+    assert not result.quote_available and result.bid is None and result.ask is None
+    assert result.representation == 'independent_leg_quotes'
+    assert [(quote.con_id, quote.bid, quote.bid_size, quote.data_mode)
+            for quote in result.leg_quotes] == [(10, 1, 2, 'live'), (20, 2, 2, 'live')]
+    assert calls == [('BAG', 0, 1), ('BAG', 0, 3), ('STK', 10, 1), ('STK', 20, 1)]
 
 
 def test_combo_quote_requires_explicit_valid_legs():
@@ -129,8 +160,9 @@ async def test_combo_quote_keeps_open_world_support_for_individual_factory_types
         return ticker
     client.request_market_data = data
 
-    _, _, _, _, resolved = await client.combo_contract_quote(request())
+    _, _, _, _, resolved, leg_quotes = await client.combo_contract_quote(request())
     assert [leg.secType for leg in resolved] == [sec_type, sec_type]
+    assert leg_quotes == []
 
 
 @pytest.mark.parametrize('sec_type', ['BAG', 'CONTFUT', 'FUT+CONTFUT', 'NEWS'])
@@ -198,7 +230,7 @@ def test_combo_quote_api_requires_read_scope():
         ticker.bid, ticker.bidSize = -1, 2
         legs = [Contract(secType='STK', conId=leg.con_id, symbol=f'LEG{leg.con_id}', currency='USD')
                 for leg in query.legs]
-        return contract, ticker, 'delayed', None, legs
+        return contract, ticker, 'delayed', None, legs, []
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(combo_contract_quote=quote)
     app = FastAPI()

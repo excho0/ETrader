@@ -76,6 +76,7 @@ from app.models.trading import (
     ContractComboLeg,
     ComboQuoteRequest,
     ComboQuoteResponse,
+    ComboLegQuoteObservation,
     QualifiedComboQuoteLeg,
     ComboHistoryRequest,
     ComboHistoryResponse,
@@ -648,7 +649,7 @@ class TradingService:
 
     async def get_combo_quote(self, query: ComboQuoteRequest) -> ComboQuoteResponse:
         async with self._request_lock:
-            contract, ticker, data_mode, note, resolved_legs = await self._client.combo_contract_quote(query)
+            contract, ticker, data_mode, note, resolved_legs, raw_leg_quotes = await self._client.combo_contract_quote(query)
 
         def side(price: object, size: object) -> tuple[float | None, float | None]:
             price_value = self._normalize_optional_float(price)
@@ -674,12 +675,31 @@ class TradingService:
                 right=resolved.right,
                 multiplier=resolved.multiplier,
             ))
+        leg_quotes = []
+        for requested, (leg_ticker, leg_mode, leg_note) in zip(query.legs, raw_leg_quotes, strict=bool(raw_leg_quotes)):
+            leg_bid, leg_bid_size = side(leg_ticker.bid, leg_ticker.bidSize)
+            leg_ask, leg_ask_size = side(leg_ticker.ask, leg_ticker.askSize)
+            leg_time = getattr(leg_ticker, "time", None)
+            leg_quotes.append(ComboLegQuoteObservation(
+                con_id=requested.con_id, exchange=requested.exchange.upper(), data_mode=leg_mode,
+                bid=leg_bid, bid_size=leg_bid_size, ask=leg_ask, ask_size=leg_ask_size,
+                quote_time=leg_time.isoformat() if isinstance(leg_time, datetime) else None,
+                quote_available=leg_bid is not None or leg_ask is not None,
+                availability_note=leg_note,
+            ))
         return ComboQuoteResponse(
             symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
             legs=legs,
             data_mode=data_mode, bid=bid, bid_size=bid_size, ask=ask, ask_size=ask_size,
             quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
             quote_available=bid is not None or ask is not None, availability_note=note,
+            representation="broker_combo" if not raw_leg_quotes else "independent_leg_quotes",
+            leg_quotes=leg_quotes,
+            notice=("Independent per-leg broker observations only; no combo price is derived, and quote "
+                    "freshness, leg entitlements, execution or risk support are not established."
+                    if raw_leg_quotes else
+                    "Broker-reported combination quote for broker-qualified legs; quote freshness, "
+                    "leg entitlements and execution or risk support are not established."),
         )
 
     async def get_combo_leg_history(self, query: ComboHistoryRequest) -> ComboLegHistoryResponse:
@@ -2547,12 +2567,12 @@ class TradingService:
         return self.historical_request_timeout_seconds * requests + 3.0
 
     def combo_quote_total_timeout_seconds(self, legs: int) -> float:
-        # Resolve each explicit leg sequentially, then allow one live and one
-        # delayed quote request for the assembled BAG contract.
+        # Resolve each explicit leg sequentially, then allow live/delayed BAG
+        # quotes and live/delayed independent quotes for every explicit leg.
         connect = max(0.0, self._settings.ib_connect_timeout_seconds)
         request = max(0.0, self._settings.ib_request_timeout_seconds)
         market_data = max(0.0, self._settings.ib_market_data_timeout_seconds)
-        return connect + legs * (connect + request) + 2 * market_data + 3.0
+        return connect + legs * (connect + request) + (2 + 2 * legs) * market_data + 3.0
 
     async def _historical_session_generation(self) -> int:
         async with self._request_lock:

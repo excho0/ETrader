@@ -348,8 +348,24 @@ class ComboQuoteResponse(BaseModel):
     quote_time: str | None = None
     quote_available: bool
     availability_note: str | None = None
+    representation: Literal["broker_combo", "independent_leg_quotes"] = "broker_combo"
+    leg_quotes: list["ComboLegQuoteObservation"] = Field(default_factory=list)
     notice: str = ("Broker-reported combination quote for broker-qualified legs; quote freshness, "
                    "leg entitlements and execution or risk support are not established.")
+
+
+class ComboLegQuoteObservation(BaseModel):
+    """Independent observation for one explicit leg; never an aggregate combo price."""
+    con_id: int
+    exchange: str
+    data_mode: str
+    bid: float | None = None
+    bid_size: float | None = None
+    ask: float | None = None
+    ask_size: float | None = None
+    quote_time: str | None = None
+    quote_available: bool
+    availability_note: str | None = None
 
 
 class OptionGreeks(BaseModel):
