@@ -22,18 +22,20 @@ passed. Provenance and SPDX SBOM attestations were published and verified for
 this exact digest. Pull-by-digest inspection confirmed image ID
 `sha256:db26bd2964c3a20226dabd0998a4fa1a688890143c61e48e763e491877d9e2d7`,
 user `10001:10001`, and the matching OCI revision. This candidate has not been
-deployed and has not received a fresh host preflight. The last read-only
-preflight, against the prior digest
-`sha256:2bd3f977a44bc37419d5dede745b0f134f9fc3d965beb2710d33bcd2d8813655`,
-returned **20 blockers** on 2026-12-13; the active bridge was then restarting
-on its local image and the intended data directory was absent. Those findings
-do not establish the latest candidate's host status. The prior preflight did
-not change data, permissions, broker settings, or services; its blocker list
-is tracked in [issue #12](https://github.com/excho0/ETrader/issues/12). No
+deployed. A read-only preflight on 2026-12-13 used this exact candidate against
+the currently running bridge and broker containers and reported **20 blockers**:
+18 findings about current container state/configuration (including the local
+bridge restart loop and current logging/environment settings), plus 2 candidate
+data-access findings (target directory absent and candidate UID/GID unable to
+access the active data mount). The report checks the active containers and the
+candidate's image metadata/data access; it does not inspect the proposed
+production Compose environment or start the candidate. The complete codes are
+in [issue #12](https://github.com/excho0/ETrader/issues/12). This assessment
+did not change services, data, permissions, broker settings, or orders. No
 protected off-host ETrader backup/restore and recovery procedure or approved
 maintenance window has been established. Do not migrate, restart, alter active
 data permissions, or enable LIVE until those prerequisites, the data migration,
-and a clean fresh preflight against the exact latest digest are complete.
+and a clean deployment preflight against the exact latest digest are complete.
 
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
