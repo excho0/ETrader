@@ -1751,7 +1751,7 @@ class IBGatewayClient:
 
     async def combo_contract_quote(
         self, query: ComboQuoteRequest
-    ) -> tuple[Contract, Ticker, str, str | None, list[Contract]]:
+    ) -> tuple[Contract, Ticker, str, str | None, list[Contract], list[tuple[Ticker, str, str | None]]]:
         await self.ensure_connected()
         generation = self._session_generation
         broker = self._ib
@@ -1803,10 +1803,36 @@ class IBGatewayClient:
                 raise TradingValidationError("Broker session changed during combination quote")
             errors.extend(self.market_data_errors(ticker))
         if self.combo_ticker_has_value(ticker):
-            return contract, ticker, self.ticker_data_mode(ticker), None, resolved_legs
+            return contract, ticker, self.ticker_data_mode(ticker), None, resolved_legs, []
         note = (f"IB market data error code {errors[-1][0]}" if errors
                 else "IB did not return a sized combination bid or ask before timeout")
-        return contract, ticker, "unavailable", note, resolved_legs
+        # Some products/venues do not publish a BAG quote even when individual
+        # legs are observable. Keep these independent observations separate;
+        # never synthesize a combo price from them.
+        leg_quotes: list[tuple[Ticker, str, str | None]] = []
+        for leg in resolved_legs:
+            leg_errors: list[tuple[int, str]] = []
+            observed = await self.request_market_data(
+                leg, market_data_type=1, signed_quotes=True, require_sized_sides=True)
+            if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                raise TradingValidationError("Broker session changed during combination leg quote")
+            leg_errors.extend(getattr(observed, "_etrader_market_data_errors", []))
+            mode = self.ticker_data_mode(observed)
+            if not self.combo_ticker_has_value(observed):
+                observed = await self.request_market_data(
+                    leg, market_data_type=3, signed_quotes=True, require_sized_sides=True)
+                if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
+                    raise TradingValidationError("Broker session changed during combination leg quote")
+                leg_errors.extend(getattr(observed, "_etrader_market_data_errors", []))
+                mode = self.ticker_data_mode(observed)
+            if not self.combo_ticker_has_value(observed):
+                leg_note = (f"IB market data error code {leg_errors[-1][0]}" if leg_errors
+                            else "IB did not return a sized leg bid or ask before timeout")
+                mode = "unavailable"
+            else:
+                leg_note = None
+            leg_quotes.append((observed, mode, leg_note))
+        return contract, ticker, "unavailable", note, resolved_legs, leg_quotes
 
 
     async def combo_contract_history(self, query: ComboHistoryRequest):

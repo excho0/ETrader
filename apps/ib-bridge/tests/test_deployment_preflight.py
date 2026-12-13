@@ -380,6 +380,24 @@ def test_candidate_access_diagnostic_identifies_root_or_contents_without_paths(p
     assert "/srv/private-data" not in str(findings)
 
 
+def test_missing_candidate_data_directory_is_identified_without_echoing_path(monkeypatch):
+    monkeypatch.setattr("scripts.deployment_preflight._inspect_candidate",
+                        lambda _image: ("10001:10001", EXPECTED_REVISION))
+    missing_path = "/srv/private-data/bridge"
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(
+        returncode=125, stdout="", stderr=f"invalid mount config: bind source path does not exist: {missing_path}"))
+
+    findings = _candidate_findings(
+        "example/bridge@sha256:" + "1" * 64, missing_path, EXPECTED_REVISION)
+
+    assert findings == [{
+        "severity": "blocker",
+        "code": "candidate_data_dir_access_missing",
+        "message": "Configured data directory does not exist on the Docker host.",
+    }]
+    assert missing_path not in str(findings)
+
+
 def test_candidate_image_must_be_digest_pinned_and_data_path_absolute(monkeypatch):
     def unexpected(*_args, **_kwargs):
         raise AssertionError("candidate image should not be inspected")
