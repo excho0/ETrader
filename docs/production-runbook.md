@@ -14,28 +14,25 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-13
 
 The current CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:e64e76daa9dc8eba9173767e252ea47324572f47abc4e92b0d5f2f9b28fea32e`,
-built from merged source revision `77d516daacb001b6aa82aca1e59a0d1c17089398`.
-Post-merge Bridge CI [#49047358324](https://github.com/excho0/ETrader/actions/runs/49047358324)
-and CodeQL [#49047358344](https://github.com/excho0/ETrader/actions/runs/49047358344)
-passed. Provenance ([attestation #80426283](https://github.com/excho0/ETrader/attestations/80426283))
-and SPDX SBOM ([attestation #80426301](https://github.com/excho0/ETrader/attestations/80426301))
-were published; `gh attestation verify` succeeded for both on this exact digest.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:2a1e482ae1b079b181fb621c2e760b60f8e8870106a879223e0ec4854b4fb295`,
+built from merged source revision `432681e9e30342147e5b363391c3b577fcb17adf`.
+Bridge CI [#49050557931](https://github.com/excho0/ETrader/actions/runs/49050557931)
+and CodeQL [#49050557919](https://github.com/excho0/ETrader/actions/runs/49050557919)
+passed. Provenance ([attestation #80435605](https://github.com/excho0/ETrader/attestations/80435605))
+and SPDX SBOM ([attestation #80435633](https://github.com/excho0/ETrader/attestations/80435633))
+were published; `gh attestation verify` succeeded for both on this exact image digest.
 Pull-by-digest inspection confirmed image ID
-`sha256:9c2480f4f9d0be6786b67a8dc35202fb8c15789f5fca0c61ed5836e6bf76b8fa`,
+`sha256:337b0ab1f09193606ba15e28c6c09f33e0e69d488974a5c41266f7f01b18c693`,
 user `10001:10001`, and the matching OCI revision. CI passed tests, repository
 automation, Compose validation, dependency audit, the configured High/Critical
-image scan, isolated non-root execution, and container smoke checks. PR #741
-preserves raw execution rows and only labels possible correction groups; PR
-#743 returns independent leg histories when IBKR cannot provide broker combo
-bars, without synthesizing a combo price; PR #745 returns independent BAG-leg
-quotes only when the broker has no sized combo quote, without deriving a combo
-price. This candidate has not been deployed. A fresh read-only preflight against
-this exact digest and its intended `/var/lib/etrader-ib-bridge` data path
-returned **20 blockers**. The active bridge remains on its local image and is
-restarting; the intended candidate data directory is absent. The preflight did
-not change data, permissions, broker settings, or services. The complete
-blocker list is tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
+image scan, isolated non-root execution, container smoke checks, and publication.
+A cache-save warning during the Grype scan did not fail the scan or workflow. This
+candidate has not been deployed. A fresh read-only preflight against this exact
+digest and the intended `/var/lib/etrader-ib-bridge` data path returned
+**20 blockers**. The active bridge remains on its local image and is restarting;
+the intended candidate data directory is absent. The preflight did not change
+data, permissions, broker settings, or services. The complete blocker list is
+tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
 No protected off-host backup/restore target or approved maintenance window is
 available. Do not migrate, restart, alter active data permissions, or enable
 LIVE until those prerequisites, the data migration, and a clean fresh preflight
