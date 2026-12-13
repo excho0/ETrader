@@ -1,7 +1,8 @@
-"""Internal OCA send-boundary primitives. These do not submit orders.
+"""Internal OCA send-boundary journal primitives.
 
 An attempted leg may or may not have reached the broker. Neither state is
-broker acknowledgement or evidence of fills. The OCA send path stays blocked.
+broker acknowledgement or evidence of fills. Account-value and FX gates still
+block OCA submission until their independent verification is complete.
 """
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -42,6 +43,8 @@ def no_attempts(request: PositionExitOcaRequest, *, account: str) -> bool:
         (request_id,)).fetchall()
     return (len(rows) == 2 and [row[0] for row in rows] == [0, 1]
             and all(row[1] == f'{reference}-{row[0]}' and row[2] == 'planned' for row in rows))
+
+
 def mark_attempted(request: PositionExitOcaRequest, *, account: str, leg: int) -> None:
     """Persist possible effect before a send; a retry is deliberately rejected."""
     if type(leg) is not int or leg not in (0, 1):
