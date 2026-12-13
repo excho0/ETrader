@@ -251,6 +251,21 @@ async def approved_intent_service():
     return svc, created
 
 
+async def submission_ready_service(mandate_id):
+    from eventkit import Event
+    svc = service()
+    svc._settings.allow_paper_orders = True
+    svc._settings.ib_read_only = False
+    svc._capture_paper_order_binding = lambda: asyncio.sleep(0, result=(1, 'DU123'))
+    svc._assert_live_order_submission_allowed = lambda: None
+    async def exposure(**_):
+        return SimpleNamespace(con_id=123, current_position=10, open_sell_quantity=0)
+    svc.get_symbol_exposure = exposure
+    svc._client.ib = SimpleNamespace(orderStatusEvent=Event())
+    svc._client._paper_order_binding = lambda: (1, 'DU123')
+    return svc, order(approval_mandate_id=mandate_id)
+
+
 async def test_pair_intent_requires_owned_guard_and_commits_three_records(db):
     from app.db import SubmissionIntent
     from app.services import execution_guard
@@ -266,6 +281,75 @@ async def test_pair_intent_requires_owned_guard_and_commits_three_records(db):
     intent = SubmissionIntent.get_by_id('pair-1')
     assert intent.operation == 'oca' and intent.state == 'pending' and intent.account == 'DU123'
     assert AuditEventRecord.select().where(AuditEventRecord.event_type == 'oca_pair_approval_mandate_consumed').count() == 1
+
+
+async def test_pair_send_boundary_requires_matching_prepared_scope(db):
+    from app.services import execution_guard, oca_safety, submission_journal
+    svc, created = await approved_intent_service()
+    reference = submission_journal.broker_reference('oca', order())
+    with execution_guard.hold('test_oca_boundary'):
+        await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+        with pytest.raises(TradingValidationError, match='blocked'):
+            oca_safety.require_verified_oca_controls(reference, (1, 'DU123'))
+        with oca_safety.prepared_oca_submission(order(), account='DU123', binding=(1, 'DU123')):
+            oca_safety.require_verified_oca_controls(reference, (1, 'DU123'))
+            oca_safety.require_verified_oca_controls(f'{reference}-0', (1, 'DU123'))
+            with pytest.raises(TradingValidationError, match='does not match'):
+                oca_safety.require_verified_oca_controls(f'{reference}-0', (2, 'DU123'))
+            with pytest.raises(TradingValidationError, match='does not match'):
+                oca_safety.require_verified_oca_controls('other-0', (1, 'DU123'))
+        with pytest.raises(TradingValidationError, match='blocked'):
+            oca_safety.require_verified_oca_controls(reference, (1, 'DU123'))
+
+
+async def test_partial_pair_send_stays_unresolved_and_blocks_retry(db, monkeypatch):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard, oca_leg_journal, oca_safety, submission_journal
+    from app.services.risk import account_value_execution_gate
+    svc = service()
+    created = await svc.create_oca_pair_approval_mandate(OcaPairApprovalRequest(order=order()))
+    await svc.approve_mandate(created.mandate_id, ApprovalDecisionRequest(actor='operator'))
+    svc, request = await submission_ready_service(created.mandate_id)
+    monkeypatch.setattr(account_value_execution_gate, 'require_verified_account_values', lambda: None)
+    async def send_one_then_lose_connection(**kwargs):
+        oca_safety.require_verified_oca_controls(kwargs['broker_reference'], kwargs['expected_binding'])
+        reference = kwargs['broker_reference']
+        oca_leg_journal.mark_attempted_reference(f'{reference}-0', account='DU123')
+        raise RuntimeError('simulated second-leg outcome uncertainty')
+    svc._client.place_position_exit_oca = send_one_then_lose_connection
+    with pytest.raises(TradingValidationError, match='outcome is unresolved'):
+        await svc.submit_position_exit_oca(request)
+    unresolved = submission_journal.unresolved()
+    assert len(unresolved.intents) == 1
+    assert [(leg.leg_index, leg.state) for leg in unresolved.intents[0].oca_legs] == [(0, 'attempted'), (1, 'planned')]
+    assert SubmissionIntent.get_by_id('pair-1').state == 'pending'
+    assert execution_guard.status()['unresolved_intents'] == 1
+
+
+async def test_pair_failure_before_first_leg_is_durable_not_sent(db, monkeypatch):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard, oca_safety
+    from app.services.risk import account_value_execution_gate
+    svc = service()
+    created = await svc.create_oca_pair_approval_mandate(OcaPairApprovalRequest(order=order()))
+    await svc.approve_mandate(created.mandate_id, ApprovalDecisionRequest(actor='operator'))
+    svc, request = await submission_ready_service(created.mandate_id)
+    monkeypatch.setattr(account_value_execution_gate, 'require_verified_account_values', lambda: None)
+    async def fail_before_first_leg(**kwargs):
+        oca_safety.require_verified_oca_controls(kwargs['broker_reference'], kwargs['expected_binding'])
+        raise RuntimeError('simulated qualification failure')
+    svc._client.place_position_exit_oca = fail_before_first_leg
+    with pytest.raises(TradingValidationError, match='before either leg was sent'):
+        await svc.submit_position_exit_oca(request)
+    assert SubmissionIntent.get_by_id('pair-1').state == 'not_sent'
+    assert execution_guard.status()['held'] is False
+    assert execution_guard.status()['unresolved_intents'] == 0
+def test_approval_mandate_is_not_part_of_order_identity():
+    from app.services import submission_journal
+    first = order()
+    approved = order(approval_mandate_id='mandate-123')
+    assert 'approval_mandate_id' not in approved.model_dump()
+    assert submission_journal._identity('oca', first) == submission_journal._identity('oca', approved)
 
 
 @pytest.mark.parametrize('changes', [
@@ -454,7 +538,7 @@ async def test_pair_scope_rejects_requester_column_inconsistency(db):
 
 
 async def test_leg_markers_are_atomic_ordered_and_never_evidence_of_acceptance(db):
-    from app.services import execution_guard, oca_leg_journal
+    from app.services import execution_guard, oca_leg_journal, submission_journal
     svc, created = await approved_intent_service()
     with execution_guard.hold('test_oca_legs'):
         await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
@@ -468,28 +552,44 @@ async def test_leg_markers_are_atomic_ordered_and_never_evidence_of_acceptance(d
         with pytest.raises(TradingValidationError):
             oca_leg_journal.mark_attempted(order(), account='DU999', leg=0)
         assert execution_guard.status()['phase'] == 'pre_effect'
-        oca_leg_journal.mark_attempted(order(), account='DU123', leg=0)
+        reference = submission_journal.broker_reference('oca', order())
+        oca_leg_journal.mark_attempted_reference(f'{reference}-0', account='DU123')
         assert execution_guard.status()['phase'] == 'effect_possible'
         assert rows() == [(0, 'attempted'), (1, 'planned')]
         with pytest.raises(TradingValidationError):
-            oca_leg_journal.mark_attempted(order(), account='DU123', leg=0)
-        oca_leg_journal.mark_attempted(order(), account='DU123', leg=1)
+            oca_leg_journal.mark_attempted_reference(f'{reference}-0', account='DU123')
+        oca_leg_journal.mark_attempted_reference(f'{reference}-1', account='DU123')
         assert rows() == [(0, 'attempted'), (1, 'attempted')]
         events = AuditEventRecord.select().where(AuditEventRecord.event_type == 'oca_leg_send_attempted')
         assert events.count() == 2 and all(e.status == 'outcome_unknown' for e in events)
 
 
 async def test_failed_leg_audit_rolls_back_effect_marker_and_leg_state(db):
-    from app.services import execution_guard, oca_leg_journal
+    from app.services import execution_guard, oca_leg_journal, submission_journal
     svc, created = await approved_intent_service()
     with execution_guard.hold('test_oca_legs'):
         await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
         database.execute_sql("CREATE TRIGGER reject_leg_audit BEFORE INSERT ON audit_event_record "
                              "WHEN NEW.event_type = 'oca_leg_send_attempted' BEGIN SELECT RAISE(ABORT, 'audit failure'); END")
+        reference = submission_journal.broker_reference('oca', order())
         with pytest.raises(IntegrityError):
-            oca_leg_journal.mark_attempted(order(), account='DU123', leg=0)
+            oca_leg_journal.mark_attempted_reference(f'{reference}-0', account='DU123')
         assert execution_guard.status()['phase'] == 'pre_effect'
         assert database.execute_sql('SELECT state FROM oca_leg_journal ORDER BY leg_index').fetchall() == [('planned',), ('planned',)]
+
+
+async def test_pair_can_be_marked_not_sent_only_when_both_legs_are_planned(db):
+    from app.db import SubmissionIntent
+    from app.services import execution_guard, submission_journal
+    svc, created = await approved_intent_service()
+    with execution_guard.hold('test_oca_presend'):
+        await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
+        submission_journal.record_pre_send_rejection(
+            'oca', order(), account='DU123', reason='oca_pair_rejected_before_send')
+        assert SubmissionIntent.get_by_id('pair-1').state == 'not_sent'
+        assert submission_journal.unresolved().intents == []
+        with pytest.raises(TradingValidationError, match='rejected before submission'):
+            submission_journal.replay('oca', order(), account='DU123')
 
 
 async def test_leg_initialization_failure_rolls_back_mandate_and_intent(db):
@@ -512,12 +612,15 @@ async def test_unresolved_observation_reports_local_legs_without_claiming_broker
     svc, created = await approved_intent_service()
     with execution_guard.hold('test_oca_legs'):
         await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
-        oca_leg_journal.mark_attempted(order(), account='DU123', leg=0)
+        reference = submission_journal.broker_reference('oca', order())
+        oca_leg_journal.mark_attempted_reference(f'{reference}-0', account='DU123')
         observation = submission_journal.unresolved()
         legs = observation.intents[0].oca_legs
         assert [(leg.leg_index, leg.state) for leg in legs] == [(0, 'attempted'), (1, 'planned')]
         assert all(leg.broker_reference.endswith(f'-{leg.leg_index}') for leg in legs)
         assert 'not broker acknowledgements' in observation.notice
         assert 'not proof of safety' in observation.notice
+        with pytest.raises(TradingValidationError, match='outcome is unresolved'):
+            submission_journal.replay('oca', order(), account='DU123')
         database.execute_sql('DELETE FROM oca_leg_journal WHERE leg_index = 1')
         assert len(submission_journal.unresolved().intents[0].oca_legs) == 1
