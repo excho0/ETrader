@@ -2,6 +2,7 @@ name: Bridge CI
 
 on:
   push:
+    branches: [dev, main]
   pull_request:
 
 permissions:
