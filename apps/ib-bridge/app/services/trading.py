@@ -5896,11 +5896,12 @@ class TradingService:
     def _account_base_currency(summary: list[BrokerAccountValue], account: str | None) -> str | None:
         if not account:
             return None
-        explicit = {str(item.value).strip().upper() for item in summary
-                    if item.account == account and item.tag == "RealCurrency" and item.currency == "BASE"
-                    and item.value and str(item.value).strip().upper() != "BASE"}
-        if explicit:
-            if len(explicit) != 1:
+        explicit_rows = [item for item in summary
+                         if item.account == account and item.tag == "RealCurrency" and item.currency == "BASE"]
+        if explicit_rows:
+            values = [str(item.value).strip().upper() for item in explicit_rows if item.value]
+            explicit = set(values)
+            if len(explicit) != 1 or len(values) != len(explicit_rows) or "BASE" in explicit:
                 return None
             currency = next(iter(explicit))
             return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
