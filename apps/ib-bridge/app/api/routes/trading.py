@@ -314,7 +314,7 @@ async def combo_contract_history(query: ComboHistoryRequest, trading_service: Tr
                                  _: object = Depends(require_http_scopes(READ_SCOPE))) -> ComboHistoryResponse:
     return await _with_market_data_timeout(
         trading_service.get_combo_history(query),
-        seconds=trading_service.historical_request_timeout_seconds,
+        seconds=trading_service.historical_total_timeout_seconds(len(query.legs) + 1),
     )
 
 
