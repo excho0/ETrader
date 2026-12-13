@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import sys
@@ -27,8 +28,9 @@ class BootstrapError(Exception):
 def _read_template(path: Path) -> str:
     try:
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise BootstrapError("Template must be a regular, singly linked file")
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            raise BootstrapError("Template must be a private file owned by the current user")
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         raise BootstrapError("Cannot read the production environment template") from None
@@ -38,6 +40,8 @@ def _render(template: str) -> str:
     lines = template.splitlines(keepends=True)
     seen: set[str] = set()
     tokens: dict[str, str] = {}
+    paper_accounts: list[str] = []
+    client_ids: list[str] = []
     for key in _PLACEHOLDERS:
         token = secrets.token_urlsafe(48)
         while not is_plausible_production_bearer(token) or token in tokens.values():
@@ -49,6 +53,10 @@ def _render(template: str) -> str:
         content = line.rstrip("\r\n")
         key, separator, value = content.partition("=")
         if key not in _PLACEHOLDERS:
+            if key == "IB_PAPER_ACCOUNT":
+                paper_accounts.append(value)
+            elif key == "IB_CLIENT_ID":
+                client_ids.append(value)
             rendered.append(line)
             continue
         if key in seen or not separator or value != _PLACEHOLDERS[key]:
@@ -59,6 +67,11 @@ def _render(template: str) -> str:
 
     if seen != set(_PLACEHOLDERS):
         raise BootstrapError("Template is missing a required token placeholder")
+    if len(paper_accounts) != 1 or not re.fullmatch(r"DU[0-9]{1,62}", paper_accounts[0]):
+        raise BootstrapError("Template must contain one explicit expected Paper account ID")
+    if (len(client_ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", client_ids[0])
+            or int(client_ids[0]) > 2147483647):
+        raise BootstrapError("Template must contain one positive numeric IB_CLIENT_ID")
     return "".join(rendered)
 
 
