@@ -11,20 +11,21 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
-## Current candidate and rollout status — 2026-12-13
+## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:83b2bf68db553e538810b84d0087b0aab0c96b88ecd05f53a1a28a68aa7d3ddb`,
-built from merged source revision `d0192ef9e012340c56c867e6c5ed483caf5b3b58` by
-Bridge CI [#49162819062](https://github.com/excho0/ETrader/actions/runs/49162819062).
-Its digest-bound provenance and SPDX SBOM were verified. Pull-by-digest
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a1a17b2b22ad1ca54691e3f99725e7a2541f60e637214a66072af0abc9973e0a`,
+built from merged source revision `6e1b1e0b2b76ff1ad7243510092f52ff0b83bf5d` by
+Bridge CI [#49169813052](https://github.com/excho0/ETrader/actions/runs/49169813052).
+Its SLSA provenance and SPDX SBOM attestations were cryptographically verified
+against this digest and the `Bridge CI` workflow on `dev`. Pull-by-digest
 inspection confirmed the matching OCI revision and user `10001:10001`. This
 candidate has not been started. A read-only preflight against the active
-containers reported **19 runtime blockers** and **2 candidate data-access
-blockers**. A separate resolved Compose check against a temporary copy of the
-checked-in example reported 2 expected template blockers: placeholder bearer
-tokens and an unset Paper account. That result does not validate the protected
-production interpolation file, which could not be read from this workspace.
+containers and this exact image reported **23 blockers**: 19 runtime blockers,
+2 candidate data-access blockers, and 2 expected template blockers from a
+temporary copy of the checked-in example (placeholder bearer tokens and an
+unset Paper account). This does not validate the protected production
+interpolation file, which could not be read from this workspace.
 The preflight now checks the proposed Compose model in memory as well as current
 runtime and candidate data access; it does not start the candidate. The active
 bridge restart is caused by its UID:GID `10001:10001` being unable to write the
@@ -56,8 +57,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision d0192ef9e012340c56c867e6c5ed483caf5b3b58 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:83b2bf68db553e538810b84d0087b0aab0c96b88ecd05f53a1a28a68aa7d3ddb \
+  --expected-revision 6e1b1e0b2b76ff1ad7243510092f52ff0b83bf5d \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:a1a17b2b22ad1ca54691e3f99725e7a2541f60e637214a66072af0abc9973e0a \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
