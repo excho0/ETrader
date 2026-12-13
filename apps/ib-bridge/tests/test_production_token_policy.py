@@ -27,13 +27,22 @@ def test_accepts_supported_bearer_syntax(token):
     'ABCdef0123456789' * 2, 'AbCdEf0123456789-._~+/qrs===',
     'AbCdEf0123456789-._~+/q=rs', 'AbCdEf0123456789-._~+/qr s',
     'AbCdEf0123456789-._~+/qrש',
+    'replace-with-a-unique-random-read-token',
+    'replace-with-a-different-random-execution-token',
+    'change-me-unique-token-value-0123456789',
+    'example-generated-token-value-0123456789',
+    'placeholder-generated-token-value-0123456789',
 ])
 def test_rejects_invalid_or_obviously_weak_values(token):
     assert not is_plausible_production_bearer(token)
 
 
 @pytest.mark.parametrize('field', ['auth_agent_token', 'auth_execute_token'])
-@pytest.mark.parametrize('bad', ['!' * 32, 'a' * 32, 'AbCdEf01' * 4, ' ' * 32])
+@pytest.mark.parametrize('bad', [
+    '!' * 32, 'a' * 32, 'AbCdEf01' * 4, ' ' * 32,
+    'replace-with-a-unique-random-read-token',
+    'replace-with-a-different-random-execution-token',
+])
 def test_production_validation_preflight_and_runtime_fail_closed(field, bad):
     config = dict(env='prod', auth_enabled=True, ib_target_mode='paper',
                   auth_agent_token=AGENT_SECRET, auth_execute_token=EXEC_SECRET)
