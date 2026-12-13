@@ -2,6 +2,7 @@
 import re
 
 _BEARER = re.compile(r'[A-Za-z0-9._~+/-]{24,}={0,2}', re.ASCII)
+_PLACEHOLDER_PREFIXES = ('replace-with-', 'change-me', 'example-', 'placeholder-')
 
 
 def is_plausible_production_bearer(value: object) -> bool:
@@ -10,7 +11,8 @@ def is_plausible_production_bearer(value: object) -> bool:
     A passing value is not proof of randomness. Generate each credential with a
     cryptographically secure random generator and store it as a secret.
     """
-    if not isinstance(value, str) or not _BEARER.fullmatch(value):
+    if (not isinstance(value, str) or not _BEARER.fullmatch(value)
+            or value.lower().startswith(_PLACEHOLDER_PREFIXES)):
         return False
     core = value.rstrip('=')
     if len(set(core)) < 8:
