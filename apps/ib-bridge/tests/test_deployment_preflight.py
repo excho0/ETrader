@@ -755,6 +755,26 @@ def test_deployment_compose_model_fails_closed_and_never_echoes_secrets(monkeypa
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
 
 
+def test_deployment_compose_model_rejects_example_token_placeholders(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        encoding='utf-8',
+    )
+    config = _production_compose_model()
+    config['services']['ib-bridge']['environment']['AUTH_AGENT_TOKEN'] = (
+        'replace-with-a-unique-random-read-token')
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
+
+    assert 'deployment_tokens_invalid' in {item['code'] for item in findings}
+    assert 'replace-with-' not in json.dumps(findings)
+
+
 def test_deployment_compose_failure_does_not_print_command_output(monkeypatch, tmp_path):
     env_file = tmp_path / 'production.env'
     env_file.write_text('', encoding='utf-8')
