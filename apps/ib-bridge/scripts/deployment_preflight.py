@@ -419,7 +419,10 @@ def _candidate_findings(image: str | None, data_dir: str | None,
         else:
             if result.returncode != 0:
                 diagnostic = (getattr(result, "stdout", "") or "").strip()
-                if diagnostic == "ETRADER_DATA_ACCESS:root_access":
+                docker_error = (getattr(result, "stderr", "") or "").lower()
+                if "bind source path does not exist" in docker_error:
+                    add(code + "_missing", "Configured data directory does not exist on the Docker host.")
+                elif diagnostic == "ETRADER_DATA_ACCESS:root_access":
                     add(code + "_unsafe", "Candidate UID/GID cannot access the data-directory root; make the mount root traversable by the service identity.")
                 elif diagnostic == "ETRADER_DATA_ACCESS:entry_access":
                     add(code + "_unsafe", "Candidate UID/GID cannot read and write every regular file and directory under the data mount.")
