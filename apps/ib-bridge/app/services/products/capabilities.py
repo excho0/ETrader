@@ -16,15 +16,16 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         ("WAR", "Warrant"), ("IOPT", "Warrant or structured option"),
         ("BAG", "Combination"), ("CRYPTO", "Cryptocurrency"),
         ("NEWS", "News provider selector"),
-        ("EVENT", "ib_async event-contract alias (TWS API uses OPT)"),
-        ("EC", "ib_async event-contract alias (TWS API uses OPT)"),
+        ("EVENT", "ib_async event-contract alias (TWS API uses OPT or FOP)"),
+        ("EC", "ib_async event-contract alias (TWS API uses OPT or FOP)"),
     ]
     result = []
     for product_sec_type, description in products:
         item = ContractCapability(sec_type=product_sec_type, description=description)
         if product_sec_type in {"EVENT", "EC"}:
-            # The SDK factory accepts these names, but IBKR's TWS API event
-            # contract examples use OPT as the actual SecType.
+            # These aliases are accepted by the SDK factory but are not the
+            # TWS API representation. IBKR documents event products through
+            # OPT and, for some CME contracts, FOP.
             item.discovery = "unsupported"
             item.generic_quote = "unsupported"
             item.generic_history = "unsupported"
@@ -34,8 +35,8 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.risk_preview = "unsupported"
             item.paper_margin_preview = "unsupported"
             item.notes.append(
-                "ib_async.Contract.create accepts this library alias; it is not the documented TWS API event-contract SecType. "
-                "Use sec_type OPT with the event symbol, expiry, right, strike, currency and exchange (FORECASTX, KALSHI or CME)."
+                "ib_async.Contract.create accepts this library alias; it is not a TWS API SecType. "
+                "Use OPT or FOP with the event contract's broker-returned identity and venue."
             )
             item.notes.append(
                 "Event-specific payout, settlement and maximum-loss semantics are not modeled. "

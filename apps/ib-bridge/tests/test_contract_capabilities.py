@@ -82,7 +82,7 @@ def test_event_aliases_are_reported_as_library_only_names():
         capability = response.products[0]
         assert capability.sec_type == alias
         assert "library alias" in capability.notes[0]
-        assert "sec_type OPT" in capability.notes[0]
+        assert "Use OPT or FOP" in capability.notes[0]
         assert "maximum-loss" in capability.notes[1]
         assert capability.discovery == capability.generic_quote == "unsupported"
         assert capability.paper_execution == capability.live_execution == "blocked"
@@ -94,10 +94,11 @@ def test_event_contract_discovery_requires_tws_opt_representation():
     from app.models.trading import ContractDiscoveryRequest
 
     for alias in ("EVENT", "EC"):
-        with pytest.raises(ValidationError, match="event contracts use sec_type OPT"):
+        with pytest.raises(ValidationError, match="TWS event contracts use OPT or FOP"):
             ContractDiscoveryRequest(sec_type=alias, symbol="KXTEST")
-    request = ContractDiscoveryRequest(sec_type="OPT", symbol="KXTEST", exchange="KALSHI", expiry="20261231")
-    assert request.sec_type == "OPT"
+    for sec_type in ("OPT", "FOP"):
+        request = ContractDiscoveryRequest(sec_type=sec_type, symbol="KXTEST", exchange="KALSHI", expiry="20261231")
+        assert request.sec_type == sec_type
 
 
 def test_capability_endpoint_requires_read_access():
