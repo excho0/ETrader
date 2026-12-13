@@ -40,6 +40,10 @@ async def test_reading_partial_fill_never_changes_order_lifecycle(service):
     assert len(first) == len(second) == 1
     assert first[0].execution_id == 'exec-1' and first[0].account == 'DU1'
     assert first[0].contract_id == 123 and first[0].sec_type == 'STK'
+    assert (first[0].client_id, first[0].order_id, first[0].perm_id, first[0].order_reference) == (
+        7, '10', '20', 'reference',
+    )
+    assert (second[0].client_id, second[0].order_id, second[0].perm_id) == (7, '10', '20')
     assert 'may be partial' in first[0].notice
     assert list(OrderLifecycleRecord.select().dicts()) == before
     assert service._latest_order_lifecycle_rows()[0].latest_status == 'Submitted'
