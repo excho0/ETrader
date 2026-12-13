@@ -14,26 +14,58 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-13
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:aea6270f3a9bd30343fe21f4c74cce190f2bb0e17737811a428a2bd7b0b574e2`,
-built from merged source revision `eed5dcf056d9b81bdf7558d010c64d09f36a8b6b`.
-Bridge CI [#49063769836](https://github.com/excho0/ETrader/actions/runs/49063769836)
-and CodeQL [#49063769846](https://github.com/excho0/ETrader/actions/runs/49063769846)
-passed. Provenance and SPDX SBOM attestations were published and verified for
-this exact digest. Pull-by-digest inspection confirmed image ID
-`sha256:db26bd2964c3a20226dabd0998a4fa1a688890143c61e48e763e491877d9e2d7`,
+`ghcr.io/excho0/etrader/ib-bridge@sha256:c2320a98c38806c15922452e674cbb5302cc18051dfe2bb5043bcaa623f6f6a9`,
+built from merged source revision `44f254b1b44c7a31f127b590a84a7ce6dbb93f7f`.
+Bridge CI [#49069586927](https://github.com/excho0/ETrader/actions/runs/49069586927)
+and CodeQL [#49069586928](https://github.com/excho0/ETrader/actions/runs/49069586928)
+passed. Provenance and SPDX SBOM attestations were published for this exact
+digest. Pull-by-digest inspection confirmed image ID
+`sha256:f05263b680f9d3f3c95ec70578db12301acfc494fc0c9d08ebc240ab47136945`,
 user `10001:10001`, and the matching OCI revision. This candidate has not been
-deployed and has not received a fresh host preflight. The last read-only
-preflight, against the prior digest
-`sha256:2bd3f977a44bc37419d5dede745b0f134f9fc3d965beb2710d33bcd2d8813655`,
-returned **20 blockers** on 2026-12-13; the active bridge was then restarting
-on its local image and the intended data directory was absent. Those findings
-do not establish the latest candidate's host status. The prior preflight did
-not change data, permissions, broker settings, or services; its blocker list
-is tracked in [issue #12](https://github.com/excho0/ETrader/issues/12). No
+deployed. A read-only preflight on 2026-12-13 used this exact candidate against
+the currently running bridge and broker containers and reported **21 blockers**:
+19 findings about current container state/configuration (including the local
+bridge restart loop, current logging/environment settings, and missing
+explicit Paper account identity), plus 2 candidate
+data-access findings (target directory absent and candidate UID/GID unable to
+access the active data mount). The report checks the active containers and the
+candidate's image metadata/data access; it does not inspect the proposed
+production Compose environment or start the candidate. The complete codes are
+in [issue #12](https://github.com/excho0/ETrader/issues/12). This assessment
+did not change services, data, permissions, broker settings, or orders. No
 protected off-host ETrader backup/restore and recovery procedure or approved
 maintenance window has been established. Do not migrate, restart, alter active
 data permissions, or enable LIVE until those prerequisites, the data migration,
-and a clean fresh preflight against the exact latest digest are complete.
+and a clean deployment preflight against the exact latest digest are complete.
+
+Docker Compose labels on the active bridge and TWS containers show that they
+were created from the base `docker-compose.yml` only; the production overlay
+is not applied to the running services. A syntax-only
+`docker compose config --quiet` check of the base plus production overlay with
+`.env.production.example` passed. That uses placeholder tokens and does not
+validate the protected runtime secrets, change active containers, or establish
+that the overlay is safe to apply.
+
+### Repeat the read-only preflight
+
+From the repository root, run the preflight with the exact approved revision,
+digest and intended data directory:
+
+```sh
+python apps/ib-bridge/scripts/deployment_preflight.py \
+  --bridge etrader-ib-bridge \
+  --broker etrader-ib-tws \
+  --expected-revision 44f254b1b44c7a31f127b590a84a7ce6dbb93f7f \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:c2320a98c38806c15922452e674cbb5302cc18051dfe2bb5043bcaa623f6f6a9 \
+  --candidate-data-dir /var/lib/etrader-ib-bridge
+```
+
+The candidate image must already be available to Docker. The report separates
+findings from existing containers from candidate image/data checks. It does not
+start the candidate or parse the proposed Compose settings; the candidate data
+permission check uses a temporary no-network container. Do not add
+`--migration-source-dir` while the active bridge is running. Stop it only in
+an approved maintenance window after a protected backup and restore rehearsal.
 
 ## TWS compatibility candidate — 2026-12-12
 
@@ -73,6 +105,13 @@ contain only non-token runtime settings; the Compose interpolation file supplies
 the two required bearer tokens. The bootstrap command creates a root-owned
 mode-`0600` interpolation file; run Compose commands that read it with `sudo`,
 as shown below.
+
+The private template must contain the exact expected Paper account ID in
+`IB_PAPER_ACCOUNT` before bootstrap; the preflight never prints the value. The
+production overlay requires it, and the Paper order binding accepts only the
+sole managed account that matches it. `IB_CLIENT_ID` defaults to `11`; keep it
+unique from any other client connected to the same TWS/Gateway.
+
 The base Compose file and production overlay configure Docker's `local` logging
 driver for the bridge and broker containers, with compressed rotation capped
 at five 10 MB files per container. This applies only when containers are
@@ -206,7 +245,7 @@ also owned by `1000:100` with mode `0755`, and its existing files are root-owned
 with mode `0644`; these would still fail the logger's private ownership checks
 once the parent is accessible. The active bridge reports `ENV=dev`.
 
-The preflight for the prior image candidate on 2026-12-13 returned 20 blockers, including
+The preflight for the prior image candidate on 2026-12-13 returned 21 blockers, including
 the absent `/var/lib/etrader-ib-bridge` candidate directory and inaccessible
 active mount. It made no changes to permissions, containers, data, or broker
 settings. Create and populate the dedicated data mount only after a protected
@@ -221,16 +260,21 @@ FX exposure and cannot authorize LIVE orders.
   desktop directly to the public internet.
 - Set `AUTH_ENABLED=true`; use different, long random values for
   `AUTH_AGENT_TOKEN` and `AUTH_EXECUTE_TOKEN`. From a trusted checkout, create
-  the protected Compose interpolation file:
+  a private working copy of the Compose interpolation template:
   ```sh
+  install -d -m 0700 "$HOME/.etrader-private"
+  install -m 0600 .env.production.example "$HOME/.etrader-private/production-template.env"
+  # Edit the private copy: set IB_PAPER_ACCOUNT to the exact expected DU account ID.
   sudo install -d -o root -g root -m 0700 /etc/etrader
   sudo python3 apps/ib-bridge/scripts/bootstrap_production_env.py \
+    --template "$HOME/.etrader-private/production-template.env" \
     --output /etc/etrader/production.env
   ```
-  The command uses the checked-in
-  production template, generates both credentials independently, creates a
-  new file with mode `0600`, refuses to overwrite an existing file, and never
-  prints the generated values. Retrieve the credentials only through the host's
+  The bootstrap requires a private template owned by the invoking user and
+  refuses unresolved Paper-account placeholders. It generates both credentials
+  independently, creates a new root-owned file with mode `0600`, refuses to
+  overwrite an existing file, and never prints the generated values. Retrieve
+  the credentials only through the host's
   approved secret-handling method when coordinating clients. Production rejects
   invalid bearer syntax, short credentials and obvious repetition; this sanity
   check cannot prove randomness. Rotate nonconforming tokens before deploying.

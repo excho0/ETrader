@@ -34,7 +34,8 @@ def _bool(value: str | None) -> bool | None:
 _RELEVANT_ENV = frozenset({
     "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
     "ALLOW_LIVE_ORDERS", "ENABLE_PAPER_MARGIN_PREVIEW", "AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN",
-    "ENV", "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
+    "ENV", "IB_TARGET_MODE", "IB_CLIENT_ID", "IB_PAPER_ACCOUNT", "IB_READ_ONLY",
+    "ALLOW_PAPER_ORDERS", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
     "RISK_BLOCK_DELAYED_MARKET_ORDERS", "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD",
     "RISK_LIVE_REQUIRE_APPROVAL", "READ_ONLY_API", "TWS_READ_ONLY_API",
 })
@@ -275,6 +276,16 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
         add("blocker", "environment_not_prod", "ENV must be explicitly set to prod for production checks.")
     if values.get("IB_TARGET_MODE") not in {"paper", "live"}:
         add("blocker", "target_not_explicit", "IB_TARGET_MODE must explicitly select paper or live.")
+    elif values["IB_TARGET_MODE"] == "paper":
+        account = values.get("IB_PAPER_ACCOUNT", "")
+        if not isinstance(account, str) or not re.fullmatch(r"DU[0-9]{1,62}", account):
+            add("blocker", "paper_account_unknown",
+                "IB_PAPER_ACCOUNT must contain the expected Paper account ID; its value is never reported.")
+    client_id = values.get("IB_CLIENT_ID", "")
+    if (not isinstance(client_id, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", client_id)
+            or int(client_id) > 2147483647):
+        add("blocker", "client_id_unknown",
+            "IB_CLIENT_ID must be an explicit positive numeric API client ID.")
     return {"blocker_count": sum(item["severity"] == "blocker" for item in findings),
             "findings": findings,
             "notice": "Configuration inspection only; the image revision label is self-reported metadata, not cryptographic provenance. Broker read-only is checked from the container environment, not independently from the TWS/Gateway UI or broker behavior. This does not verify firewall rules, access from container networks, token strength, broker identity, host journal retention/access, order safety, artifact signatures, or production readiness."}
@@ -471,8 +482,9 @@ def main() -> int:
     args = parser.parse_args()
     try:
         bridge = _inspect(args.bridge)
-        report = assess(bridge, _inspect(args.broker) if args.broker else None,
-                        args.expected_revision)
+        broker = _inspect(args.broker) if args.broker else None
+        report = assess(bridge, broker, args.expected_revision)
+        runtime_findings = report["findings"]
         active_data_dir = _active_data_mount(bridge)
         candidate_findings = _candidate_findings(args.candidate_image, args.candidate_data_dir,
                                                  args.expected_revision,
@@ -482,8 +494,32 @@ def main() -> int:
         if active_data_dir is None:
             candidate_findings.append({"severity": "blocker", "code": "active_data_mount_unknown",
                                        "message": "The active bridge data bind mount could not be identified for access verification."})
-        report["findings"].extend(candidate_findings)
-        report["blocker_count"] += sum(item["severity"] == "blocker" for item in candidate_findings)
+        report["current_runtime"] = {
+            "bridge_container": args.bridge,
+            "broker_container": args.broker,
+            "findings": runtime_findings,
+            "blocker_count": sum(item["severity"] == "blocker" for item in runtime_findings),
+        }
+        report["candidate"] = {
+            "image": args.candidate_image,
+            "expected_revision": args.expected_revision,
+            "migration_copy_check_requested": args.migration_source_dir is not None,
+            "findings": candidate_findings,
+            "blocker_count": sum(item["severity"] == "blocker" for item in candidate_findings),
+            "started": False,
+        }
+        report["findings"] = runtime_findings + candidate_findings
+        report["blocker_count"] = sum(
+            item["severity"] == "blocker" for item in report["findings"])
+        report["notice"] = (
+            "current_runtime findings inspect the existing bridge and broker containers, "
+            "including their current environment; they do not assess a proposed Compose "
+            "configuration. Candidate findings check the pinned image metadata and test "
+            "data-directory access with a temporary no-network container; the candidate "
+            "is not started. This does not verify broker identity or behavior, entitlements, "
+            "account values, order safety, firewall rules, host log retention, artifact "
+            "signatures, or production readiness."
+        )
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2
