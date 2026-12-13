@@ -273,9 +273,17 @@ and account-wide FX exposure are independently verified. The local receipt time
 of an account summary is not proof that its underlying values are current. Existing
 orders are not canceled by this block; manage them in the broker UI.
 
-New OCA exits are blocked until pair-aware risk, approval and recovery controls
-are implemented and verified. Manage existing broker orders in TWS or Gateway;
-the block does not cancel or alter them. See [issue #319](https://github.com/excho0/ETrader/issues/319).
+OCA exit submission requires a one-use pair-specific approval and an exact
+account/session/contract match. Both leg attempts are journaled before broker
+effects. If either send or its acknowledgement is uncertain, the parent intent
+remains unresolved and blocks retries; ETrader does not automatically retry or
+cancel either leg. Reconcile both broker references in TWS/Gateway before any
+operator recovery. Existing broker orders are not changed by this gate. The
+source path remains blocked by the independent account-value and account-wide
+FX gate until broker freshness and currency coverage are verified. Supervised
+Paper verification and independent review are still required. See
+[issue #319](https://github.com/excho0/ETrader/issues/319) and
+[#311](https://github.com/excho0/ETrader/issues/311).
 
 Production configuration requires `RISK_ALLOW_ORDERS_WITHOUT_QUOTE=false`. Keep
 this explicit even for limit orders: an order price can estimate notional, but it

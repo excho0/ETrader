@@ -600,7 +600,7 @@ class IBGatewayClient:
                                  require_account_observation: bool = False) -> Trade:
         if getattr(order, "ocaGroup", ""):
             from app.services.oca_safety import require_verified_oca_controls
-            require_verified_oca_controls()
+            require_verified_oca_controls(getattr(order, "orderRef", None), binding)
         broker = self._ib
         if self._paper_order_binding() != binding or self._ib is not broker:
             raise TradingValidationError("Broker session changed during order preparation")
@@ -640,6 +640,9 @@ class IBGatewayClient:
         if order_reference is not None:
             order.orderRef = order_reference
         execution_guard.assert_owned()
+        if getattr(order, "ocaGroup", ""):
+            from app.services.oca_leg_journal import mark_attempted_reference
+            mark_attempted_reference(order.orderRef, account=binding[1])
         execution_guard.mark_effect_possible()
         # Persisting the guard can block on SQLite. Recheck after it, before entering placeOrder.
         if require_account_observation:
@@ -2112,7 +2115,7 @@ class IBGatewayClient:
         broker_reference: str,
     ) -> tuple[str, Trade, Trade]:
         from app.services.oca_safety import require_verified_oca_controls
-        require_verified_oca_controls()
+        require_verified_oca_controls(broker_reference, expected_binding)
         await self._require_paper_order_binding(expected_binding)
         binding = expected_binding
         return await get_product_adapter(instrument_type).place_position_exit_oca(
