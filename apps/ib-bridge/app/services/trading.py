@@ -4271,8 +4271,9 @@ class TradingService:
     async def _submit_position_exit_oca_locked(self, request: PositionExitOcaRequest, *, _binding: tuple[int, str] | None = None) -> OrderSubmissionResponse:
         if self._settings.ib_target_mode != "paper" or self._client.connected_mode == "live":
             raise TradingValidationError("OCA submission requires an explicit paper target until broker session and account verification is implemented; use the broker UI to manage live positions")
-        from app.services.oca_safety import require_verified_oca_controls
-        require_verified_oca_controls()
+        mandate_id = request.approval_mandate_id
+        if not mandate_id:
+            raise TradingValidationError("OCA submission is blocked without a pair-specific approval mandate")
         account_value_execution_gate.require_verified_account_values()
         if not self._settings.allow_paper_orders:
             raise TradingValidationError("Order submission is disabled by configuration")
@@ -4307,6 +4308,12 @@ class TradingService:
             raise TradingValidationError(
                 "Cannot submit OCA exit while open sell orders already exist for this symbol; cancel or replace them first"
             )
+        from app.services.oca_approval_scope import validated_scope
+        approved_scope = validated_scope(
+            self._approval_mandate_record(mandate_id).request_context.get("oca_scope"))
+        if (approved_scope.target_mode != "paper" or approved_scope.account != binding[1]
+                or approved_scope.con_id != exposure.con_id):
+            raise TradingValidationError("OCA exposure does not match the approved Paper contract and account")
 
         async with self._runtime.idempotency_lock:
             if request.client_request_id and request.client_request_id in self._runtime.pending_request_ids:
@@ -4317,30 +4324,49 @@ class TradingService:
                 self._runtime.pending_request_ids.add(request.client_request_id)
 
         try:
-            replay = submission_journal.begin("oca", request, account=binding[1])
+            replay = await self._prepare_oca_pair_intent(
+                mandate_id=mandate_id, request=request, binding=binding)
             if replay is not None:
                 return replay
             reference = submission_journal.broker_reference("oca", request)
             if reference is None:
                 raise TradingValidationError("Missing broker correlation reference")
-            async with self._request_lock:
-                with PaperAcknowledgements(self._client, binding) as ack:
-                    oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
-                        instrument_type=request.instrument_type,
-                        symbol=request.symbol,
-                        quantity=request.quantity,
-                        exchange=request.exchange,
-                        currency=request.currency,
-                        primary_exchange=request.primary_exchange,
-                        take_profit_price=request.take_profit_price,
-                        stop_loss_price=request.stop_loss_price,
-                        time_in_force=request.time_in_force,
-                        expected_binding=binding,
-                        expected_con_id=exposure.con_id,
-                        broker_reference=reference,
-                    )
-                    await ack.wait([take_profit_trade, stop_loss_trade], exposure.con_id, reference,
-                                   self._settings.ib_request_timeout_seconds)
+            from app.services.oca_safety import prepared_oca_submission
+            try:
+                with prepared_oca_submission(request, account=binding[1], binding=binding):
+                    async with self._request_lock:
+                        with PaperAcknowledgements(self._client, binding) as ack:
+                            oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
+                                instrument_type=request.instrument_type,
+                                symbol=request.symbol,
+                                quantity=request.quantity,
+                                exchange=request.exchange,
+                                currency=request.currency,
+                                primary_exchange=request.primary_exchange,
+                                take_profit_price=request.take_profit_price,
+                                stop_loss_price=request.stop_loss_price,
+                                time_in_force=request.time_in_force,
+                                expected_binding=binding,
+                                expected_con_id=exposure.con_id,
+                                broker_reference=reference,
+                            )
+                            await ack.wait([take_profit_trade, stop_loss_trade], exposure.con_id, reference,
+                                           self._settings.ib_request_timeout_seconds)
+            except BaseException as error:
+                from app.services import oca_leg_journal
+                if oca_leg_journal.no_attempts(request, account=binding[1]):
+                    submission_journal.record_pre_send_rejection(
+                        "oca", request, account=binding[1], reason="oca_pair_rejected_before_send")
+                    if not isinstance(error, Exception):
+                        raise
+                    raise TradingValidationError(
+                        "OCA request was rejected before either leg was sent"
+                    ) from None
+                if not isinstance(error, Exception):
+                    raise
+                raise TradingValidationError(
+                    "OCA submission outcome is unresolved; reconcile both broker references before retrying"
+                ) from None
             order_id = f"{take_profit_trade.order.orderId}:{stop_loss_trade.order.orderId}"
             status = f"{take_profit_trade.orderStatus.status}/{stop_loss_trade.orderStatus.status}"
             response = OrderSubmissionResponse(
@@ -4659,11 +4685,7 @@ class TradingService:
 
     async def _prepare_oca_pair_intent(self, *, mandate_id: str, request: PositionExitOcaRequest,
                                        binding: tuple[int, str]) -> OrderSubmissionResponse | None:
-        """Atomically prepare a pair intent; no broker submission is permitted here.
-
-        This internal primitive is deliberately not wired to the blocked OCA
-        submission path. Partial-send handling and broker verification remain open.
-        """
+        """Atomically consume pair approval and persist intent and planned legs."""
         from app.services.oca_approval_scope import validated_scope
         order = PositionExitOcaRequest.model_validate(request.model_dump())
         _, request_fingerprint = submission_journal._identity("oca", order)
