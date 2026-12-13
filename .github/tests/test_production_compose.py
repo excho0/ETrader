@@ -81,9 +81,12 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
         "ENV", "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
         "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "ALLOW_LIVE_ORDERS",
         "ENABLE_PAPER_MARGIN_PREVIEW", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
+        "IB_CLIENT_ID", "IB_PAPER_ACCOUNT",
     )} == {
         "ENV": "prod", "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false",
         "MCP_STDIO_AUTH_BYPASS": "false", "IB_TARGET_MODE": "paper", "IB_READ_ONLY": "true",
+        "IB_CLIENT_ID": "11",
+        "IB_PAPER_ACCOUNT": interpolation["IB_PAPER_ACCOUNT"],
         "ALLOW_PAPER_ORDERS": "false", "ALLOW_LIVE_ORDERS": "false",
         "ENABLE_PAPER_MARGIN_PREVIEW": "false", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
     }

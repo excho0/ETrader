@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from scripts import deployment_preflight
 from scripts.deployment_preflight import (_DATA_COPY_CHECK, _active_data_mount, _candidate_findings, _inspect,
                                           _inspect_candidate, assess as _assess)
 
@@ -23,7 +24,8 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
     env = {
         "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false", "MCP_STDIO_AUTH_BYPASS": "false",
         "ALLOW_LIVE_ORDERS": "false", "ALLOW_PAPER_ORDERS": "false", "ENABLE_PAPER_MARGIN_PREVIEW": "false", "IB_READ_ONLY": "true", "ENV": "prod",
-        "IB_TARGET_MODE": "paper", "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
+        "IB_TARGET_MODE": "paper", "IB_CLIENT_ID": "11", "IB_PAPER_ACCOUNT": "DU123456",
+        "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
         "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
         "RISK_BLOCK_DELAYED_MARKET_ORDERS": "true",
         "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD": "true",
@@ -146,7 +148,7 @@ def test_missing_explicit_settings_and_missing_broker_are_not_reported_safe():
     codes = {item["code"] for item in result["findings"]}
     assert {"auth_unknown", "mcp_http_bypass_unknown", "mcp_stdio_bypass_unknown", "live_orders_unknown",
             "tokens_invalid", "environment_not_prod", "target_not_explicit", "broker_not_inspected",
-            "paper_margin_preview_unknown", "orders_without_quote_unknown"} <= codes
+            "paper_margin_preview_unknown", "orders_without_quote_unknown", "client_id_unknown"} <= codes
     assert result["blocker_count"] > 0
 
 
@@ -518,12 +520,22 @@ def test_invalid_container_environment_is_blocked(env):
         ("ENV", "PROD", "environment_not_prod"),
         ("IB_TARGET_MODE", "PAPER", "target_not_explicit"),
         ("IB_TARGET_MODE", "LIVE", "target_not_explicit"),
+        ("IB_CLIENT_ID", "0", "client_id_unknown"),
+        ("IB_CLIENT_ID", "not-numeric", "client_id_unknown"),
+        ("IB_PAPER_ACCOUNT", "", "paper_account_unknown"),
+        ("IB_PAPER_ACCOUNT", "replace-with-your-paper-account-id", "paper_account_unknown"),
+        ("IB_PAPER_ACCOUNT", "DU 123456", "paper_account_unknown"),
     ],
 )
 def test_preflight_rejects_values_runtime_literals_do_not_accept(key, value, code):
     result = assess(container({key: value}), container())
     assert code in {item["code"] for item in result["findings"]}
     assert result["blocker_count"] > 0
+
+
+def test_live_readonly_preflight_does_not_require_a_paper_account():
+    result = assess(container({"IB_TARGET_MODE": "live", "IB_PAPER_ACCOUNT": ""}), container())
+    assert "paper_account_unknown" not in {item["code"] for item in result["findings"]}
 
 
 def test_uppercase_literal_values_do_not_match_runtime_settings():
@@ -602,3 +614,41 @@ def test_preflight_blocks_missing_market_and_live_risk_controls(key, expected):
     result = assess(bridge, container())
     assert expected in {finding['code'] for finding in result['findings'] if finding['severity'] == 'blocker'}
     assert result['blocker_count'] > 0
+
+
+def test_cli_report_separates_current_runtime_from_candidate_findings(monkeypatch, capsys):
+    bridge = container()
+    bridge['State'] = {'Status': 'restarting', 'Running': False}
+    bridge['_ImageRevision'] = None
+    broker = container()
+    candidate_finding = {
+        'severity': 'blocker',
+        'code': 'candidate_data_dir_access_missing',
+        'message': 'Configured data directory does not exist on the Docker host.',
+    }
+    monkeypatch.setattr(deployment_preflight, '_inspect',
+                        lambda name: bridge if name == 'active-bridge' else broker)
+    monkeypatch.setattr(deployment_preflight, '_active_data_mount', lambda _container: '/active-data')
+    monkeypatch.setattr(deployment_preflight, '_candidate_findings',
+                        lambda *_args, **_kwargs: [candidate_finding])
+    monkeypatch.setattr(sys, 'argv', [
+        'deployment_preflight.py',
+        '--bridge', 'active-bridge',
+        '--broker', 'active-broker',
+        '--expected-revision', EXPECTED_REVISION,
+        '--candidate-image', 'ghcr.io/example/bridge@sha256:' + ('b' * 64),
+        '--candidate-data-dir', '/candidate-data',
+    ])
+
+    assert deployment_preflight.main() == 1
+    report = json.loads(capsys.readouterr().out)
+    runtime_codes = {item['code'] for item in report['current_runtime']['findings']}
+    candidate_codes = {item['code'] for item in report['candidate']['findings']}
+    assert {'bridge_restarting', 'bridge_image_revision_unknown'} <= runtime_codes
+    assert 'candidate_data_dir_access_missing' not in runtime_codes
+    assert candidate_codes == {'candidate_data_dir_access_missing'}
+    assert report['candidate']['image'].endswith('@sha256:' + ('b' * 64))
+    assert report['candidate']['started'] is False
+    assert report['blocker_count'] == (
+        report['current_runtime']['blocker_count'] + report['candidate']['blocker_count'])
+    assert 'proposed Compose configuration' in report['notice']
