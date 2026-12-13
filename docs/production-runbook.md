@@ -14,13 +14,13 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-13
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:aea6270f3a9bd30343fe21f4c74cce190f2bb0e17737811a428a2bd7b0b574e2`,
-built from merged source revision `eed5dcf056d9b81bdf7558d010c64d09f36a8b6b`.
-Bridge CI [#49063769836](https://github.com/excho0/ETrader/actions/runs/49063769836)
-and CodeQL [#49063769846](https://github.com/excho0/ETrader/actions/runs/49063769846)
-passed. Provenance and SPDX SBOM attestations were published and verified for
-this exact digest. Pull-by-digest inspection confirmed image ID
-`sha256:db26bd2964c3a20226dabd0998a4fa1a688890143c61e48e763e491877d9e2d7`,
+`ghcr.io/excho0/etrader/ib-bridge@sha256:c2320a98c38806c15922452e674cbb5302cc18051dfe2bb5043bcaa623f6f6a9`,
+built from merged source revision `44f254b1b44c7a31f127b590a84a7ce6dbb93f7f`.
+Bridge CI [#49069586927](https://github.com/excho0/ETrader/actions/runs/49069586927)
+and CodeQL [#49069586928](https://github.com/excho0/ETrader/actions/runs/49069586928)
+passed. Provenance and SPDX SBOM attestations were published for this exact
+digest. Pull-by-digest inspection confirmed image ID
+`sha256:f05263b680f9d3f3c95ec70578db12301acfc494fc0c9d08ebc240ab47136945`,
 user `10001:10001`, and the matching OCI revision. This candidate has not been
 deployed. A read-only preflight on 2026-12-13 used this exact candidate against
 the currently running bridge and broker containers and reported **21 blockers**:
@@ -55,8 +55,8 @@ digest and intended data directory:
 python apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision eed5dcf056d9b81bdf7558d010c64d09f36a8b6b \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:aea6270f3a9bd30343fe21f4c74cce190f2bb0e17737811a428a2bd7b0b574e2 \
+  --expected-revision 44f254b1b44c7a31f127b590a84a7ce6dbb93f7f \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:c2320a98c38806c15922452e674cbb5302cc18051dfe2bb5043bcaa623f6f6a9 \
   --candidate-data-dir /var/lib/etrader-ib-bridge
 ```
 
