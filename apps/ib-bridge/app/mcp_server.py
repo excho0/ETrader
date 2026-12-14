@@ -1666,8 +1666,9 @@ async def create_oca_pair_approval_mandate(
     name="trading_submit_position_exit_oca",
     title="Submit Position Exit OCA",
     description=(
-        "OCA submission is blocked pending pair-aware risk and approval controls. "
-        "Manage existing orders through TWS or Gateway."
+        "OCA submission through this MCP tool is disabled pending connected Paper verification of both-leg "
+        "broker acknowledgement and recovery behavior. Pair-risk previews and approval scopes are "
+        "non-authorizing. Manage existing orders through TWS or Gateway."
     ),
     annotations=EXECUTION,
     structured_output=True,
