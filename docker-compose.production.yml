@@ -4,7 +4,7 @@ services:
     # Gateway is an optional backend and has not been runtime-validated here.
     image: ghcr.io/gnzsnz/ib-gateway:latest@sha256:d87c79dc1232803d409c65cb74da5c5696928d18bd95bad80598fbe6b86aa323
     environment:
-      TWS_READ_ONLY_API: "yes"
+      TWS_READ_ONLY_API: ${GATEWAY_API_READ_ONLY:-yes}
     logging:
       driver: local
       options:
@@ -20,7 +20,7 @@ services:
     # TWS container remains on its existing digest until explicitly recreated.
     image: ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9
     environment:
-      READ_ONLY_API: "yes"
+      READ_ONLY_API: ${TWS_API_READ_ONLY:-yes}
     logging:
       driver: local
       options:
@@ -57,8 +57,8 @@ services:
       IB_TARGET_MODE: "paper"
       IB_CLIENT_ID: ${IB_CLIENT_ID:-11}
       IB_PAPER_ACCOUNT: ${IB_PAPER_ACCOUNT:?Set the expected Paper account ID in the protected Compose environment file}
-      IB_READ_ONLY: "true"
-      ALLOW_PAPER_ORDERS: "false"
+      IB_READ_ONLY: ${IB_READ_ONLY:-true}
+      ALLOW_PAPER_ORDERS: ${ALLOW_PAPER_ORDERS:-false}
       ALLOW_LIVE_ORDERS: "false"
       ENABLE_PAPER_MARGIN_PREVIEW: "false"
       RISK_ALLOW_ORDERS_WITHOUT_QUOTE: "false"
