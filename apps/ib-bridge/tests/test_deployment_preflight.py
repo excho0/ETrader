@@ -686,6 +686,45 @@ def test_cli_report_separates_current_runtime_from_candidate_findings(monkeypatc
     assert 'proposed production Compose configuration' in report['notice']
 
 
+def test_cli_reports_unresolved_compose_alongside_runtime_and_candidate_findings(monkeypatch, capsys):
+    bridge = container()
+    bridge['State'] = {'Status': 'restarting', 'Running': False}
+    broker = container()
+    monkeypatch.setattr(deployment_preflight, '_inspect',
+                        lambda name: bridge if name == 'active-bridge' else broker)
+    monkeypatch.setattr(deployment_preflight, '_active_data_mount', lambda _container: '/active-data')
+    monkeypatch.setattr(deployment_preflight, '_candidate_findings',
+                        lambda *_args, **_kwargs: [{'severity': 'blocker',
+                                                    'code': 'candidate_data_dir_access_missing',
+                                                    'message': 'Configured candidate data directory is unavailable.'}])
+    monkeypatch.setattr(deployment_preflight, '_deployment_config_findings',
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                            RuntimeError('Production Compose configuration could not be resolved.')))
+    monkeypatch.setattr(sys, 'argv', [
+        'deployment_preflight.py',
+        '--bridge', 'active-bridge',
+        '--broker', 'active-broker',
+        '--expected-revision', EXPECTED_REVISION,
+        '--candidate-image', 'ghcr.io/example/bridge@sha256:' + ('b' * 64),
+        '--candidate-data-dir', '/candidate-data',
+        '--deployment-env-file', '/private/production.env',
+        '--broker-profile', 'tws',
+    ])
+
+    assert deployment_preflight.main() == 1
+    output = capsys.readouterr()
+    report = json.loads(output.out)
+    assert output.err == ''
+    assert {item['code'] for item in report['current_runtime']['findings']} >= {'bridge_restarting'}
+    assert {item['code'] for item in report['candidate']['findings']} == {
+        'candidate_data_dir_access_missing'}
+    deployment_findings = report['deployment_candidate']['findings']
+    assert {item['code'] for item in deployment_findings} == {'deployment_compose_unresolved'}
+    assert report['deployment_candidate']['compose_model_resolved'] is False
+    assert report['blocker_count'] == 3
+    assert 'protected interpolation file' in json.dumps(report)
+
+
 def _production_compose_model():
     bridge_env = {
         'ENV': 'prod', 'AUTH_ENABLED': 'true',
