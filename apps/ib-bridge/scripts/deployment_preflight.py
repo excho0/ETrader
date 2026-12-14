@@ -42,7 +42,7 @@ _RELEVANT_ENV = frozenset({
 })
 _REVISION = re.compile(r"^[0-9a-f]{40}$")
 _IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
-_PAPER_ACCOUNT = re.compile(r"DU[A-Za-z0-9]{1,62}")
+_PAPER_ACCOUNT = re.compile(r"DU[A-Za-z0-9]{4,62}")
 _REVISION_LABEL = "org.opencontainers.image.revision"
 _RESTART_STABILITY_SECONDS = 120
 
