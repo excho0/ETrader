@@ -38,7 +38,8 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert any('does not infer face value' in note for note in rows['BOND'].notes)
     assert rows['CMDTY'].risk_preview == 'conditional'
     assert any('spot commodity' in note for note in rows['CMDTY'].notes)
-    assert rows['IOPT'].risk_preview == 'unsupported'
+    assert rows['IOPT'].risk_preview == 'conditional'
+    assert any('broker-reported market value' in note and 'Short IOPT downside' in note for note in rows['IOPT'].notes)
     assert rows['NEWS'].discovery == 'conditional'
     assert rows['NEWS'].generic_quote == rows['NEWS'].generic_history == 'unsupported'
     assert rows['NEWS'].generic_position_pnl == rows['NEWS'].portfolio_read == 'unsupported'
