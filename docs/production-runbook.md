@@ -534,6 +534,47 @@ changing any cap. Do not treat a healthy startup as proof of order safety or
 broker-data completeness. The running deployment must be migrated and checked
 separately; editing this runbook or the `dev` branch does not change it.
 
+## Diagnose IBKR market-data entitlement failures
+
+An unavailable or delayed quote is not a zero-price quote. If IBKR reports an
+entitlement error (for example, error 10089), check the data subscription and
+API acknowledgement for the exact username logged into TWS or IB Gateway. A
+quote visible in the trading platform does not by itself prove that the same
+feed is licensed for API use; exchanges can distinguish on-platform and
+off-platform data.
+
+1. Sign in to the IBKR Client Portal as the username used by the running TWS or
+   Gateway session. Open **Settings → Market Data Subscriptions** and check
+   that the required region, product and live/delayed service is active for
+   that username. Review IBKR's [Market Data API Acknowledgement](https://www.interactivebrokers.com/docs/market-data/compliance/api-acknowledgement)
+   so that this username is authorized to request data through the API. After
+   changing the acknowledgement or subscription, log out of active IBKR
+   platforms and sign in again before retesting.
+2. Check the **Paper username separately**. Market-data subscriptions are
+   provisioned per username. Either subscribe that user where eligible or
+   confirm that it is linked to the intended live user's market-data sharing
+   arrangement. IBKR documents that one live user may share with one Paper
+   user, and that TWS/Gateway sessions must run on the same machine for this
+   sharing path. Do not infer Paper API entitlement from the live platform's
+   quote display.
+3. Check API connectivity separately from data entitlement: confirm that the
+   selected TWS/Gateway session allows socket API clients, that the bridge is
+   pointed at the intended Paper or live host and port, and that the session's
+   API read-only policy matches the approved phase. API connectivity does not
+   grant market-data or trading permissions; market-data access does not grant
+   order permissions.
+4. Use ETrader's read-only quote path to confirm whether the response is
+   `live`, `delayed` or `unavailable`. Resolve entitlement errors with IBKR's
+   Client Portal or Market Data support. Do not disable read-only mode, infer a
+   price from an error, or treat delayed data as live data to make a check pass.
+
+See IBKR's [Market Data & Users](https://www.interactivebrokers.com/docs/market-data/market-data-users),
+[TWS Data vs API Data](https://ibkrcampus.com/docs/general/market-data-subscriptions/tws-data-vs-api-data),
+and [General API FAQ](https://www.interactivebrokers.com/support/faq/articles/general-api-629297841)
+for the current subscription, Paper-sharing, and API-data requirements. These
+requirements are account- and username-specific; a successful contract lookup
+or connection handshake does not establish quote entitlement.
+
 ## Test before connecting a live account
 
 1. Run the automated tests and lint, then complete a paper-account smoke test of
