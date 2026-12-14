@@ -66,6 +66,26 @@ async def test_malformed_primary_execution_invalidates_isolated_snapshot(caplog)
     guard.restore()
 
 
+async def test_valid_then_malformed_execution_before_end_rejects_cached_rows(caplog):
+    client, broker, guard = make_client()
+    decoder = broker.client.decoder
+
+    decoder.interpret([
+        "11", "1", "10", "123", "ABC", "STK", "", "0", "", "1", "SMART", "USD",
+        "ABC", "ABC", "e.01", "20261214 12:00:00", "DU1", "SMART", "BOT", "1", "10.5",
+        "12", "4", "0", "1", "10.5", "ref", "", "0", "", "0",
+    ])
+    assert len(broker.fills()) == 1
+
+    decoder.interpret(["11", "1", "PRIVATE_MALFORMED_EXECUTION_ROW"])
+    decoder.interpret(["55", "1"])
+
+    with pytest.raises(TradingConnectionError, match="execution cache is invalid"):
+        await client.fills()
+    assert "PRIVATE_MALFORMED_EXECUTION_ROW" not in caplog.text
+    guard.restore()
+
+
 async def test_primary_execution_cache_is_rechecked_after_isolated_observation(monkeypatch, caplog):
     client, broker, guard = make_client()
     client._connected_host = "localhost"
