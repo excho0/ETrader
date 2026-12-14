@@ -37,6 +37,7 @@ class RiskPnLCacheDecoderGuard:
                 return guard.original_logger.exception(*args, **kwargs)
 
         self.logger_hook = SanitizedDecoderLogger()
+        self.logger_hook.original_logger = self.original_logger
         self.decoder.logger = self.logger_hook
         self.interpret_hook = self._guard_interpret
         self.decoder.interpret = self.interpret_hook
