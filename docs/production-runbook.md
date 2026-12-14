@@ -14,10 +14,10 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:be7b68f9399273f3b0ec656be97bb58d2b17ceb503df057864abfa2257b95f31`,
-built from merged revision [`e85277f5ff93a4a1ee75950a9b67d8c2b193946a`](https://github.com/excho0/ETrader/commit/e85277f5ff93a4a1ee75950a9b67d8c2b193946a)
-by Bridge CI [#49295762346](https://github.com/excho0/ETrader/actions/runs/49295762346)
-after PR #826 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
+`ghcr.io/excho0/etrader/ib-bridge@sha256:525129ded8727f631c06256217dd6626c8375c44abc1658d305ae0405c4fadec`,
+built from merged revision [`8a99c8e9d49b638948c6b54515de398b385bdec6`](https://github.com/excho0/ETrader/commit/8a99c8e9d49b638948c6b54515de398b385bdec6)
+by Bridge CI [#49300503303](https://github.com/excho0/ETrader/actions/runs/49300503303)
+after PR #828 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
 non-root container checks, and smoke checks passed. The workflow attached SLSA
 provenance and an SPDX SBOM to this digest. This is a published candidate, not
 a deployed image.
@@ -100,8 +100,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision e85277f5ff93a4a1ee75950a9b67d8c2b193946a \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:be7b68f9399273f3b0ec656be97bb58d2b17ceb503df057864abfa2257b95f31 \
+  --expected-revision 8a99c8e9d49b638948c6b54515de398b385bdec6 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:525129ded8727f631c06256217dd6626c8375c44abc1658d305ae0405c4fadec \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
