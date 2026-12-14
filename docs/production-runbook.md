@@ -180,12 +180,15 @@ Keep `/etc/etrader/production.env` root-owned and mode `0600`; reference it as
 a runtime string path so its contents are not copied into the Nix store. It
 supplies Compose interpolation values, including the approved image and source
 revision, the distinct agent and execute tokens, the expected Paper account ID,
-and paths to separate bridge and broker runtime environment files. Keep
-`/etc/etrader/ib-bridge.env` and the selected
-`/etc/etrader/ib-tws.env` (or `ib-gateway.env`) root-owned, regular files with
-mode `0600`. The production overlay requires those broker credential files and
-does not fall back to untracked files in the checkout. The privileged preflight
-blocks missing paths, symlinks, incorrect ownership, and broader permissions.
+and the selected bridge and broker env-file paths. To avoid an extra file,
+`IB_BRIDGE_ENV_FILE` may point back to `/etc/etrader/production.env`; this host
+uses that arrangement. Keep the selected `/etc/etrader/ib-tws.env` (or
+`ib-gateway.env`) root-owned, regular, and mode `0600` for broker login
+credentials. A separate `/etc/etrader/ib-bridge.env` is optional when the
+bridge runtime settings are intentionally split from Compose interpolation.
+The production overlay does not fall back to untracked files in the checkout.
+The privileged preflight blocks missing paths, symlinks, incorrect ownership,
+and broader permissions.
 For Paper order submission, explicitly set `IB_READ_ONLY=false`,
 `ALLOW_PAPER_ORDERS=true`, and the selected TWS API setting to `no`; keep LIVE
 submission disabled. Resolve the Production overlay with the privileged
@@ -199,10 +202,10 @@ For Ubuntu, Debian, Fedora or another distribution with systemd and Docker
 Compose v2.24.4+, use the checked-in unit at
 [`infra/systemd/etrader-compose.service`](../infra/systemd/etrader-compose.service).
 It starts the Paper TWS and MCP profiles from `/srv/etrader` with the protected
-`/etc/etrader/production.env`. Bridge and TWS credentials stay in their
-separate runtime env files referenced by Compose. The unit runs as root so it
-can access the Docker socket and root-owned secrets; restrict administrative
-access to the host.
+`/etc/etrader/production.env`. Bridge tokens and settings can live in that same
+file through `IB_BRIDGE_ENV_FILE`; TWS login credentials stay in the selected
+broker env file. The unit runs as root so it can access the Docker socket and
+root-owned secrets; restrict administrative access to the host.
 
 Install the reviewed checkout at `/srv/etrader`, prepare the protected
 interpolation and runtime env files, then complete the candidate, storage and
@@ -249,15 +252,16 @@ broker's API variable to `no` (`TWS_API_READ_ONLY` or
 the explicit Paper target and account binding, and always rejects LIVE order
 submission. After startup, independently confirm the selected broker API
 setting in the broker UI; preflight cannot verify actual runtime behavior.
-Supply interpolation values from a separate owner-only
-file based on [`.env.production.example`](../.env.production.example). That
-example pins the latest verified CI candidate by digest and pairs it with the
-source revision; it is not deployment approval. Its bearer values remain
-deliberately invalid and must never be deployed. The bridge env file should
-contain only non-token runtime settings; the Compose interpolation file supplies
-the two required bearer tokens. The bootstrap command creates a root-owned
-mode-`0600` interpolation file; run Compose commands that read it with `sudo`,
-as shown below.
+Use one owner-only `/etc/etrader/production.env` based on
+[`.env.production.example`](../.env.production.example) for Compose
+interpolation and bridge runtime settings by setting `IB_BRIDGE_ENV_FILE` to
+the same path. The example pins the latest verified CI candidate by digest and
+pairs it with the source revision; it is not deployment approval. Its bearer
+values remain deliberately invalid and must never be deployed. Keep TWS or
+Gateway login credentials in the separate broker env file. A separate bridge
+env file is optional if you choose to split non-token settings from the
+interpolation file. The bootstrap command creates a root-owned mode-`0600`
+file; run Compose commands that read it with `sudo`, as shown below.
 
 The private template must contain the exact expected Paper account ID in
 `IB_PAPER_ACCOUNT` before bootstrap; the preflight never prints the value. The
