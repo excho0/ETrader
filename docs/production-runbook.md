@@ -131,12 +131,17 @@ digest is a registry snapshot and has not been runtime-validated on this host.
 The TWS digest matches the image currently used by the running container. The
 overlay removes the local build path, replaces
 host port bindings with loopback-only bindings, sets `ENV=prod`, forces auth on
-and both bypasses off, configures the broker API as read-only, and disables
-Paper and LIVE order submission. It overrides the TWS `READ_ONLY_API` or Gateway
-`TWS_READ_ONLY_API` setting to `yes`, and the deployment preflight rejects a
-missing, disabled or ambiguous broker setting. After startup, independently
-confirm the read-only API checkbox in the broker UI; the preflight cannot verify
-the broker's actual runtime behavior. Supply interpolation values from a separate owner-only
+and both bypasses off, defaults the broker API to read-only, and disables Paper
+and LIVE order submission. Safe defaults are `IB_READ_ONLY=true`,
+`ALLOW_PAPER_ORDERS=false`, `TWS_API_READ_ONLY=yes`, and
+`GATEWAY_API_READ_ONLY=yes`. Production Paper execution is an explicit opt-in:
+set `ALLOW_PAPER_ORDERS=true`, `IB_READ_ONLY=false`, and set only the selected
+broker's API variable to `no` (`TWS_API_READ_ONLY` or
+`GATEWAY_API_READ_ONLY`). Preflight requires those settings to agree, requires
+the explicit Paper target and account binding, and always rejects LIVE order
+submission. After startup, independently confirm the selected broker API
+setting in the broker UI; preflight cannot verify actual runtime behavior.
+Supply interpolation values from a separate owner-only
 file based on [`.env.production.example`](../.env.production.example). That
 example pins the latest verified CI candidate by digest and pairs it with the
 source revision; it is not deployment approval. Its bearer values remain
@@ -198,8 +203,9 @@ host configuration switch. Applying a smaller limit may remove older journal
 archives, so keep this change unapplied until the protected backup and
 maintenance gates above are met.
 
-The application rejects `ENV=prod` startup unless `IB_READ_ONLY=true` and
-Paper/LIVE order submissions and Paper margin what-if are disabled.
+Production startup permits either read-only mode or an explicitly enabled
+Paper-only execution mode. LIVE submissions and Paper margin what-if remain
+disabled.
 The overlay uses Compose's `!override` and `!reset` tags, which require Docker
 Compose v2.24.4 or newer ([Compose merge reference](https://docs.docker.com/reference/compose-file/merge/)).
 

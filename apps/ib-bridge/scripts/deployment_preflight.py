@@ -42,6 +42,7 @@ _RELEVANT_ENV = frozenset({
 })
 _REVISION = re.compile(r"^[0-9a-f]{40}$")
 _IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+_PAPER_ACCOUNT = re.compile(r"DU[A-Za-z0-9]{4,62}")
 _REVISION_LABEL = "org.opencontainers.image.revision"
 _RESTART_STABILITY_SECONDS = 120
 
@@ -199,8 +200,9 @@ def _logging(container: dict[str, Any], name: str,
             f"{name}: bounded local log rotation must match the production policy.")
 
 
-def _broker_api_read_only(container: dict[str, Any], add: Callable[[str, str, str], None]) -> None:
-    """Require the matching broker image's explicit read-only API setting."""
+def _broker_api_read_only(container: dict[str, Any], add: Callable[[str, str, str], None],
+                          expected_read_only: bool = True) -> None:
+    """Check the selected broker image's API access against bridge order mode."""
     config = container.get("Config")
     image = config.get("Image") if isinstance(config, dict) else None
     if not isinstance(image, str):
@@ -225,9 +227,10 @@ def _broker_api_read_only(container: dict[str, Any], add: Callable[[str, str, st
     if observed is None:
         add("blocker", "broker_api_read_only_unknown",
             f"{key}: explicit broker-side API read-only setting is unavailable or invalid.")
-    elif observed is not True or (values.get(other) is not None and _bool(values.get(other)) is not True):
+    elif observed is not expected_read_only or (
+            values.get(other) is not None and _bool(values.get(other)) is not True):
         add("blocker", "broker_api_read_only_unsafe",
-            f"{key}: broker-side API read-only must be explicitly enabled.")
+            f"{key}: broker-side API read-only setting is inconsistent with the selected order mode.")
 
 
 def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
@@ -270,7 +273,6 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
     if broker is not None:
         ports(broker, "broker")
         _logging(broker, "broker", add)
-        _broker_api_read_only(broker, add)
     else:
         add("blocker", "broker_not_inspected", "Broker container not inspected; verify broker desktop and API access separately.")
 
@@ -286,14 +288,16 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
     if environment_ambiguous:
         add("blocker", "environment_ambiguous",
             "Container environment has malformed records or ambiguous security-setting names.")
+    paper_orders = _bool(values.get("ALLOW_PAPER_ORDERS"))
+    target_mode = values.get("IB_TARGET_MODE")
+    if paper_orders is True and target_mode != "paper":
+        add("blocker", "paper_orders_target_unsafe", "Paper submissions require an explicit Paper target.")
     for key, code, wanted in (
         ("AUTH_ENABLED", "auth", True),
         ("MCP_HTTP_LOCALHOST_AUTH_BYPASS", "mcp_http_bypass", False),
         ("MCP_STDIO_AUTH_BYPASS", "mcp_stdio_bypass", False),
         ("ALLOW_LIVE_ORDERS", "live_orders", False),
         ("ENABLE_PAPER_MARGIN_PREVIEW", "paper_margin_preview", False),
-        ("IB_READ_ONLY", "broker_read_only", True),
-        ("ALLOW_PAPER_ORDERS", "paper_orders", False),
         ("RISK_ALLOW_ORDERS_WITHOUT_QUOTE", "orders_without_quote", False),
         ("RISK_BLOCK_DELAYED_MARKET_ORDERS", "delayed_market_orders", True),
         ("RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD", "wide_spread_limit", True),
@@ -304,6 +308,17 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
             add("blocker", code + "_unknown", f"{key}: explicit effective setting is unavailable or invalid.")
         elif observed != wanted:
             add("blocker", code + "_unsafe", f"{key}: setting fails the conservative deployment check.")
+
+    if paper_orders is None:
+        add("blocker", "paper_orders_unknown", "ALLOW_PAPER_ORDERS: explicit effective setting is unavailable or invalid.")
+    else:
+        bridge_read_only = _bool(values.get("IB_READ_ONLY"))
+        if bridge_read_only is None:
+            add("blocker", "broker_read_only_unknown", "IB_READ_ONLY: explicit effective setting is unavailable or invalid.")
+        elif bridge_read_only is not (not paper_orders):
+            add("blocker", "broker_read_only_unsafe", "IB_READ_ONLY must match the explicit Paper order mode.")
+    if broker is not None:
+        _broker_api_read_only(broker, add, expected_read_only=not paper_orders)
 
     agent = values.get("AUTH_AGENT_TOKEN", "")
     execute = values.get("AUTH_EXECUTE_TOKEN", "")
@@ -316,7 +331,7 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
         add("blocker", "target_not_explicit", "IB_TARGET_MODE must explicitly select paper or live.")
     elif values["IB_TARGET_MODE"] == "paper":
         account = values.get("IB_PAPER_ACCOUNT", "")
-        if not isinstance(account, str) or not re.fullmatch(r"DU[0-9]{1,62}", account):
+        if not isinstance(account, str) or not _PAPER_ACCOUNT.fullmatch(account):
             add("blocker", "paper_account_unknown",
                 "IB_PAPER_ACCOUNT must contain the expected Paper account ID; its value is never reported.")
     client_id = values.get("IB_CLIENT_ID", "")
@@ -564,8 +579,6 @@ def _deployment_config_findings(env_file: str, broker_profile: str,
         ("MCP_HTTP_LOCALHOST_AUTH_BYPASS", "mcp_http_bypass", "false"),
         ("MCP_STDIO_AUTH_BYPASS", "mcp_stdio_bypass", "false"),
         ("IB_TARGET_MODE", "target_mode", "paper"),
-        ("IB_READ_ONLY", "bridge_read_only", "true"),
-        ("ALLOW_PAPER_ORDERS", "paper_orders", "false"),
         ("ALLOW_LIVE_ORDERS", "live_orders", "false"),
         ("ENABLE_PAPER_MARGIN_PREVIEW", "paper_margin_preview", "false"),
         ("RISK_ALLOW_ORDERS_WITHOUT_QUOTE", "orders_without_quote", "false"),
@@ -575,6 +588,15 @@ def _deployment_config_findings(env_file: str, broker_profile: str,
     ):
         if bridge_env.get(key, "").lower() != wanted:
             add(f"deployment_{code}_unsafe", f"Resolved Compose setting {key} does not meet the production policy.")
+
+    paper_orders = _bool(bridge_env.get("ALLOW_PAPER_ORDERS"))
+    bridge_read_only = _bool(bridge_env.get("IB_READ_ONLY"))
+    if paper_orders is None:
+        add("deployment_paper_orders_unknown", "Resolved Paper order setting must be explicit.")
+    elif bridge_read_only is not (not paper_orders):
+        add("deployment_broker_read_only_unsafe", "Bridge read-only setting must match the Paper order mode.")
+    if paper_orders and bridge_env.get("IB_TARGET_MODE") != "paper":
+        add("deployment_paper_orders_target_unsafe", "Paper order submission requires an explicit Paper target.")
 
     if bridge.get("image") != candidate_image or not _IMAGE_DIGEST.search(str(bridge.get("image", ""))):
         add("deployment_image_mismatch", "Resolved bridge image must match the approved digest-pinned candidate.")
@@ -601,16 +623,24 @@ def _deployment_config_findings(env_file: str, broker_profile: str,
     if (agent == execute or not is_plausible_production_bearer(agent)
             or not is_plausible_production_bearer(execute)):
         add("deployment_tokens_invalid", "Resolved Compose credentials must be distinct valid production bearer tokens.")
-    if not re.fullmatch(r"DU[0-9]{1,62}", bridge_env.get("IB_PAPER_ACCOUNT", "")):
+    if not _PAPER_ACCOUNT.fullmatch(bridge_env.get("IB_PAPER_ACCOUNT", "")):
         add("deployment_paper_account_unknown", "Resolved Paper account must be set to the expected DU account ID.")
     if not re.fullmatch(r"[1-9][0-9]{0,9}", bridge_env.get("IB_CLIENT_ID", "")):
         add("deployment_client_id_unknown", "Resolved API client ID must be a positive numeric value.")
 
     expected_read_only = "READ_ONLY_API" if broker_profile == "tws" else "TWS_READ_ONLY_API"
     other_read_only = "TWS_READ_ONLY_API" if broker_profile == "tws" else "READ_ONLY_API"
-    if _bool(broker_env.get(expected_read_only)) is not True or (
+    expected_broker_read_only = not paper_orders
+    if _bool(broker_env.get(expected_read_only)) is not expected_broker_read_only or (
             other_read_only in broker_env and _bool(broker_env.get(other_read_only)) is not True):
-        add("deployment_broker_read_only_unsafe", "Selected broker service must explicitly enable its API read-only setting.")
+        add("deployment_broker_read_only_unsafe", "Selected broker API access must match the bridge Paper order mode.")
+    other_service_name = "ib-gateway" if broker_profile == "tws" else "ib-tws"
+    other_service = services.get(other_service_name)
+    if isinstance(other_service, dict):
+        other_env = environment(other_service, other_service_name)
+        other_key = "TWS_READ_ONLY_API" if broker_profile == "tws" else "READ_ONLY_API"
+        if _bool(other_env.get(other_key)) is not True:
+            add("deployment_inactive_broker_read_only_unsafe", "Inactive broker service must remain read-only.")
 
     def safe_logs(service: dict[str, Any]) -> bool:
         logging = service.get("logging")
