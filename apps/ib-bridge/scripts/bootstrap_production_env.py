@@ -67,7 +67,7 @@ def _render(template: str) -> str:
 
     if seen != set(_PLACEHOLDERS):
         raise BootstrapError("Template is missing a required token placeholder")
-    if len(paper_accounts) != 1 or not re.fullmatch(r"DU[0-9]{1,62}", paper_accounts[0]):
+    if len(paper_accounts) != 1 or not re.fullmatch(r"DU[A-Za-z0-9]{4,62}", paper_accounts[0]):
         raise BootstrapError("Template must contain one explicit expected Paper account ID")
     if (len(client_ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", client_ids[0])
             or int(client_ids[0]) > 2147483647):

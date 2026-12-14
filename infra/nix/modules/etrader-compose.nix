@@ -129,8 +129,8 @@ in
       description = ''
         Dedicated host directory mounted at /data/ib-bridge. The module creates
         it with private permissions and the bridge container's configured UID/GID.
-        Existing state must be migrated into this path during a backed-up
-        maintenance window; the module does not copy database files.
+        Existing state is not copied automatically. When changing paths, migrate
+        it explicitly and align ownership with the bridge UID/GID before startup.
       '';
     };
 
@@ -194,12 +194,12 @@ in
   config = lib.mkIf cfg.enable {
     # Keep the host journal bounded when the ETrader host module is enabled.
     # Operators can override these defaults for an approved retention policy.
-    services.journald.settings.Journal = {
-      SystemMaxUse = lib.mkDefault "4G";
-      SystemKeepFree = lib.mkDefault "10G";
-      SystemMaxFiles = lib.mkDefault 100;
-      MaxRetentionSec = lib.mkDefault "90day";
-    };
+    services.journald.extraConfig = lib.mkDefault ''
+      SystemMaxUse=4G
+      SystemKeepFree=10G
+      SystemMaxFiles=100
+      MaxRetentionSec=90day
+    '';
 
     systemd.tmpfiles.rules = [
       "d ${cfg.bridgeDataDir} 0700 ${toString cfg.bridgeUid} ${toString cfg.bridgeGid} -"

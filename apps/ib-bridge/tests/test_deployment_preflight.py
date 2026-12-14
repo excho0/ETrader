@@ -591,7 +591,7 @@ def test_whitespace_padded_booleans_are_not_mistaken_for_effective_values(key, v
     ('IB_READ_ONLY', 'false', 'broker_read_only_unsafe'),
     ('IB_READ_ONLY', 'invalid', 'broker_read_only_unknown'),
     ('IB_READ_ONLY', ' true ', 'broker_read_only_unknown'),
-    ('ALLOW_PAPER_ORDERS', 'true', 'paper_orders_unsafe'),
+    ('ALLOW_PAPER_ORDERS', 'true', 'broker_read_only_unsafe'),
     ('ALLOW_PAPER_ORDERS', 'invalid', 'paper_orders_unknown'),
     ('ALLOW_PAPER_ORDERS', ' false ', 'paper_orders_unknown'),
 ])
@@ -600,6 +600,19 @@ def test_preflight_requires_explicit_safe_paper_settings(key, value, expected):
     assert expected in {finding['code'] for finding in result['findings'] if finding['severity'] == 'blocker'}
     assert result['blocker_count'] > 0
     assert AGENT_SECRET not in json.dumps(result) and EXEC_SECRET not in json.dumps(result)
+
+
+def test_preflight_accepts_coherent_paper_execution_and_rejects_live_target():
+    bridge = container({'IB_READ_ONLY': 'false', 'ALLOW_PAPER_ORDERS': 'true'})
+    broker = container({'READ_ONLY_API': 'no'}, mode='bridge')
+    assert 'broker_api_read_only_unsafe' not in {item['code'] for item in assess(bridge, broker)['findings']}
+    bridge['Config']['Env'] = [
+        item.replace('IB_TARGET_MODE=paper', 'IB_TARGET_MODE=live')
+        for item in bridge['Config']['Env']
+    ]
+    assert 'paper_orders_target_unsafe' in {
+        item['code'] for item in assess(bridge, broker)['findings']
+    }
 
 
 @pytest.mark.parametrize(('key', 'expected'), [
@@ -686,6 +699,45 @@ def test_cli_report_separates_current_runtime_from_candidate_findings(monkeypatc
     assert 'proposed production Compose configuration' in report['notice']
 
 
+def test_cli_reports_unresolved_compose_alongside_runtime_and_candidate_findings(monkeypatch, capsys):
+    bridge = container()
+    bridge['State'] = {'Status': 'restarting', 'Running': False}
+    broker = container()
+    monkeypatch.setattr(deployment_preflight, '_inspect',
+                        lambda name: bridge if name == 'active-bridge' else broker)
+    monkeypatch.setattr(deployment_preflight, '_active_data_mount', lambda _container: '/active-data')
+    monkeypatch.setattr(deployment_preflight, '_candidate_findings',
+                        lambda *_args, **_kwargs: [{'severity': 'blocker',
+                                                    'code': 'candidate_data_dir_access_missing',
+                                                    'message': 'Configured candidate data directory is unavailable.'}])
+    monkeypatch.setattr(deployment_preflight, '_deployment_config_findings',
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                            RuntimeError('Production Compose configuration could not be resolved.')))
+    monkeypatch.setattr(sys, 'argv', [
+        'deployment_preflight.py',
+        '--bridge', 'active-bridge',
+        '--broker', 'active-broker',
+        '--expected-revision', EXPECTED_REVISION,
+        '--candidate-image', 'ghcr.io/example/bridge@sha256:' + ('b' * 64),
+        '--candidate-data-dir', '/candidate-data',
+        '--deployment-env-file', '/private/production.env',
+        '--broker-profile', 'tws',
+    ])
+
+    assert deployment_preflight.main() == 1
+    output = capsys.readouterr()
+    report = json.loads(output.out)
+    assert output.err == ''
+    assert {item['code'] for item in report['current_runtime']['findings']} >= {'bridge_restarting'}
+    assert {item['code'] for item in report['candidate']['findings']} == {
+        'candidate_data_dir_access_missing'}
+    deployment_findings = report['deployment_candidate']['findings']
+    assert {item['code'] for item in deployment_findings} == {'deployment_compose_unresolved'}
+    assert report['deployment_candidate']['compose_model_resolved'] is False
+    assert report['blocker_count'] == 3
+    assert 'protected interpolation file' in json.dumps(report)
+
+
 def _production_compose_model():
     bridge_env = {
         'ENV': 'prod', 'AUTH_ENABLED': 'true',
@@ -737,6 +789,25 @@ def test_deployment_compose_model_checks_proposed_settings_without_leaking_crede
     assert findings == []
     serialized = json.dumps(findings)
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
+
+
+def test_deployment_compose_model_allows_explicit_paper_execution_only(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        encoding='utf-8',
+    )
+    config = _production_compose_model()
+    config['services']['ib-bridge']['environment'].update({
+        'IB_READ_ONLY': 'false', 'ALLOW_PAPER_ORDERS': 'true',
+    })
+    config['services']['ib-tws']['environment']['READ_ONLY_API'] = 'no'
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
+
+    assert deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image) == []
 
 
 def test_deployment_compose_model_checks_gateway_read_only_setting(monkeypatch, tmp_path):

@@ -15,8 +15,9 @@ _SAFE_POLICY_ERRORS = frozenset({
     "Production requires separate agent and execute tokens of at least 24 characters",
     "Production requires an explicit paper or live broker target",
     "Production does not permit orders without a usable quote",
-    "Production requires broker API read-only mode",
-    "Production disables Paper order submissions",
+    "Production requires broker API read-only mode unless Paper submissions are explicitly enabled",
+    "Production Paper order submissions require an explicit Paper target",
+    "Production Paper order submissions require broker API write access",
     "Production disables LIVE order submissions",
     "Production disables Paper margin preview",
     "Production tokens must be bearer-compatible and not trivially repetitive",
@@ -227,10 +228,13 @@ class Settings(BaseSettings):
             raise ValueError("Production requires an explicit paper or live broker target")
         if self.risk_allow_orders_without_quote:
             raise ValueError("Production does not permit orders without a usable quote")
-        if not self.ib_read_only:
-            raise ValueError("Production requires broker API read-only mode")
         if self.allow_paper_orders:
-            raise ValueError("Production disables Paper order submissions")
+            if self.ib_target_mode != "paper":
+                raise ValueError("Production Paper order submissions require an explicit Paper target")
+            if self.ib_read_only:
+                raise ValueError("Production Paper order submissions require broker API write access")
+        elif not self.ib_read_only:
+            raise ValueError("Production requires broker API read-only mode unless Paper submissions are explicitly enabled")
         if self.allow_live_orders:
             raise ValueError("Production disables LIVE order submissions")
         if self.enable_paper_margin_preview:
