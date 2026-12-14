@@ -26,25 +26,27 @@ published candidate, not a deployed image.
 The active bridge is running from the base `docker-compose.yml` as
 `etrader-ib-bridge:local`, `ENV=dev`, Paper target, authenticated, and configured
 for Paper submissions; the TWS API is writable for this Paper setup and LIVE
-submission is disabled. At the 07:55 UTC inspection it was running with zero restarts. Fresh MCP
-readiness reports connected/ready in Paper with one managed account, but
-account-summary and account-risk calls now fail closed with `Broker account
-summary contains an unknown account`. Paper submission remains blocked;
-account-value freshness and FX coverage are unverified. LIVE is disabled. No
-order was sent.
+submission is disabled. Fresh MCP readiness reports connected/ready in Paper
+with one managed account. However, both the request-scoped account summary and
+risk snapshot fail closed with `Broker account summary contains an unknown
+account`. No account IDs or values were printed. Account-value freshness and
+FX coverage remain unverified; Paper submission remains blocked. LIVE is
+disabled. No order was sent.
 
 The TWS container remains on the base Compose file, in Paper mode with
 `READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
-below the `10.51+` minimum for the `ib_async` 3.1 candidate. PRs #721 and #725
-remain Draft; #721 is synchronized to `dev`, and #725 pins the signed TWS
-10.53.1c candidate. The coordinated TWS/client migration has not been validated. Do not restart
-TWS until the Paper upgrade and interactive login are scheduled and verified.
+below the `10.51+` minimum for the `ib_async` 3.1 candidate. PR #721
+(`ib_async` 3.1) and PR #725 (signed TWS 10.53.1c candidate) are synchronized
+with `dev`; tests, Analyze Python, CodeQL and triage pass on both. Both remain
+Draft pending coordinated read-only Paper verification; the TWS/client migration
+has not been validated. Do not restart TWS until the Paper upgrade and
+interactive login are scheduled and verified.
 
 The Production overlay is not active. A protected Production Compose preflight
-has not been rerun against the new candidate: the root-only configuration cannot
-be read from this Codex execution container, and `sudo` is disabled here by
-`no new privileges`. I did not try to bypass that boundary. The new candidate
-has not been started, and no Production deployment or account change was made.
+has not been rerun against the new candidate. The protected configuration was
+not read or printed; a fresh preflight is still required before migration. The
+new candidate has not been started, and no Production deployment or account
+change was made.
 The operator waived an off-host database backup as a blocker for this small
 MCP deployment; the rollout checklist must not hold the work on that item.
 
@@ -85,12 +87,6 @@ checked here. Provision that target with the candidate service UID/GID after rev
 recovery risk and migration plan. Do not add `--migration-source-dir` while
 the active bridge is running. Stop it only in an approved maintenance window
 after confirming the rollback plan.
-
-## TWS compatibility candidate — 2026-12-12
-
-The production Compose candidate now pins TWS `10.53.1c` at `ghcr.io/gnzsnz/tws-rdesktop@sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`. Upstream release `v10.53.1c-latest` publishes this digest; Cosign verification succeeded against its `publish.yml` tag identity, and the OCI index contains linux/amd64 and linux/arm64 manifests. This is a source pin only: the image has not been pulled or deployed, and no broker connection was tested.
-
-The current bridge candidate remains on the `ib_async` 2.x line. Its behavior against TWS 10.53 is unverified. Do not recreate TWS alone; test the matching 3.1 bridge candidate from PR [#721](https://github.com/excho0/ETrader/pull/721) in read-only Paper mode as one coordinated migration. The operator waived an off-host backup as a deployment blocker; it remains an optional recovery measure. Review rollback, schedule maintenance, and run the fresh protected-config preflight before changing services.
 
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
