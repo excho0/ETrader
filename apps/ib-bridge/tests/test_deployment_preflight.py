@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -35,7 +36,8 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
     env.update(environment or {})
     return {"Config": {"Image": "ghcr.io/gnzsnz/tws-rdesktop:stable",
                         "Env": [f"{key}={value}" for key, value in env.items()]},
-            "State": {"Running": True},
+            "State": {"Status": "running", "Running": True},
+            "RestartCount": 0,
             "HostConfig": {
                 "NetworkMode": mode,
                 "LogConfig": {
@@ -165,6 +167,29 @@ def test_restart_loop_is_reported_even_when_running_flag_is_false():
     codes = {item["code"] for item in assess(bridge, container())["findings"]}
     assert "bridge_restarting" in codes
     assert "bridge_not_running" not in codes
+
+
+def test_recently_restarted_running_container_is_not_treated_as_stable():
+    bridge = container()
+    bridge["RestartCount"] = 2
+    bridge["State"]["StartedAt"] = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+    codes = {item["code"] for item in assess(bridge, container())["findings"]}
+    assert "bridge_restarting" in codes
+
+
+def test_container_that_stayed_up_after_prior_restart_is_stable():
+    bridge = container()
+    bridge["RestartCount"] = 2
+    bridge["State"]["StartedAt"] = (datetime.now(timezone.utc) - timedelta(seconds=180)).isoformat()
+    codes = {item["code"] for item in assess(bridge, container())["findings"]}
+    assert "bridge_restarting" not in codes
+
+
+def test_running_container_without_restart_metadata_is_not_reported_safe():
+    bridge = container()
+    del bridge["RestartCount"]
+    codes = {item["code"] for item in assess(bridge, container())["findings"]}
+    assert "bridge_restart_state_unknown" in codes
 
 
 @pytest.mark.parametrize("mounts", [None, [],

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import subprocess
@@ -42,6 +43,38 @@ _RELEVANT_ENV = frozenset({
 _REVISION = re.compile(r"^[0-9a-f]{40}$")
 _IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _REVISION_LABEL = "org.opencontainers.image.revision"
+_RESTART_STABILITY_SECONDS = 120
+
+
+def _restart_unstable(container: dict[str, Any]) -> bool | None:
+    """Return whether a container is restarting or has not stabilized after a restart."""
+    state = container.get("State")
+    if not isinstance(state, dict):
+        return None
+    if state.get("Status") == "restarting":
+        return True
+    if state.get("Running") is not True:
+        return False
+    if state.get("Status") != "running":
+        return None
+
+    count = container.get("RestartCount")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        return None
+    if count == 0:
+        return False
+
+    started_at = state.get("StartedAt")
+    if not isinstance(started_at, str):
+        return None
+    try:
+        started = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if started.tzinfo is None:
+        return None
+    uptime = (datetime.now(timezone.utc) - started).total_seconds()
+    return uptime < _RESTART_STABILITY_SECONDS
 _DATA_ACCESS_CHECK = """import os, stat, sys
 def reject(reason):
     print("ETRADER_DATA_ACCESS:" + reason)
@@ -205,10 +238,15 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
 
     def ports(container: dict[str, Any], name: str) -> None:
         state = container.get("State") or {}
-        if state.get("Status") == "restarting":
-            add("blocker", f"{name}_restarting", f"{name}: container is in a restart loop.")
+        restart_unstable = _restart_unstable(container)
+        if restart_unstable is True:
+            add("blocker", f"{name}_restarting",
+                f"{name}: container is restarting or has not stayed up after a restart.")
         elif state.get("Running") is not True:
             add("blocker", f"{name}_not_running", f"{name}: container is not confirmed running.")
+        elif restart_unstable is None:
+            add("blocker", f"{name}_restart_state_unknown",
+                f"{name}: container restart stability cannot be confirmed.")
         health = (state.get("Health") or {}).get("Status")
         if health is not None and health != "healthy":
             add("blocker", f"{name}_unhealthy", f"{name}: container health is not healthy.")
