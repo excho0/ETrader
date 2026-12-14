@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -415,6 +416,39 @@ async def test_event_contract_or_unverified_short_put_metadata_has_no_numeric_sc
     assert item.option_downside_estimate is None
     assert item.estimated_notional is None and item.notional_base_currency is None
     assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
+async def test_short_put_metadata_timeout_fails_closed_within_observation_deadline():
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='OPT',
+                               multiplier='100', right='P', strike=50)
+    position = SimpleNamespace(account='DU1', contract=contract, position=-1, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=-1,
+                                marketPrice=2.5, marketValue=-250)
+    cancelled = False
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+        async def contract_details(self, _requested):
+            nonlocal cancelled
+            try:
+                await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+
+    service = TradingService(Settings(env='test', ib_request_timeout_seconds=0.01))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.option_downside_scenario == 'short_put_payoff_unverified'
+    assert item.option_downside_estimate is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+    assert cancelled
 
 
 @pytest.mark.asyncio
