@@ -7,6 +7,11 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 
+_STANDARD_LOG_RECORD_ATTRIBUTES = frozenset(
+    logging.LogRecord("", logging.INFO, "", 0, "", (), None).__dict__
+)
+
+
 class PrivateRotatingFileHandler(RotatingFileHandler):
     """Write logs through no-follow, owner-only file descriptors."""
 
@@ -152,6 +157,58 @@ class FilePrivacyFilter(logging.Filter):
         return self.broker_privacy.filter(record)
 
 
+class LoggerPrivacyFilter(logging.Filter):
+    """Sanitize records before any handler, including private dependency handlers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.access_suppression = SuppressHealthAccessFilter()
+        self.access_privacy = AccessPrivacyFilter()
+        self.broker_privacy = BrokerPrivacyFilter()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name == "uvicorn.access":
+            if not self.access_suppression.filter(record):
+                return False
+            allowed = self.access_privacy.filter(record)
+        else:
+            allowed = self.broker_privacy.filter(record)
+        if not allowed:
+            return False
+
+        # `extra` fields are merged into the record before Logger.handle runs.
+        # Private formatters must not be able to expose them after message
+        # redaction, so retain their keys but replace their values.
+        for name in tuple(record.__dict__):
+            if name not in _STANDARD_LOG_RECORD_ATTRIBUTES:
+                setattr(record, name, "<withheld>")
+        return True
+
+
+_LOGGER_PRIVACY_FILTER = LoggerPrivacyFilter()
+
+
+def _install_logger_privacy_boundary() -> None:
+    """Redact in Logger.handle so non-propagating private handlers are covered."""
+    logger_class = logging.getLoggerClass()
+    if not getattr(logger_class, "_etrader_privacy_logger_class", False):
+        class ETraderPrivacyLogger(logger_class):
+            _etrader_privacy_logger_class = True
+
+            def __init__(self, name: str, level: int = logging.NOTSET) -> None:
+                super().__init__(name, level)
+                self.addFilter(_LOGGER_PRIVACY_FILTER)
+
+        logging.setLoggerClass(ETraderPrivacyLogger)
+
+    # Loggers imported before app startup already exist. Logger filters run
+    # before callHandlers, including handlers on loggers with propagation off.
+    logging.root.addFilter(_LOGGER_PRIVACY_FILTER)
+    for logger in logging.root.manager.loggerDict.values():
+        if isinstance(logger, logging.Logger):
+            logger.addFilter(_LOGGER_PRIVACY_FILTER)
+
+
 def configure_logging(
     level: str,
     *,
@@ -159,6 +216,7 @@ def configure_logging(
     max_bytes: int = 5 * 1024 * 1024,
     backup_count: int = 5,
 ) -> None:
+    _install_logger_privacy_boundary()
     normalized_level = getattr(logging, level.upper(), logging.INFO)
     handlers: dict[str, dict[str, object]] = {
         "default": {

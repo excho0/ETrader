@@ -1,4 +1,5 @@
 import logging
+from io import StringIO
 import stat
 
 import pytest
@@ -140,6 +141,48 @@ def test_unclassified_third_party_loggers_are_redacted_from_stream_and_file(tmp_
     assert marker not in text
     assert 'Unclassified diagnostic details withheld' in text
     assert 'RuntimeError' not in text
+
+
+@pytest.mark.parametrize("created_before_config", [True, False])
+def test_private_non_propagating_handler_receives_only_redacted_records(
+    created_before_config, tmp_path
+):
+    name = "private_handler.before_config" if created_before_config else "private_handler.after_config"
+    output = StringIO()
+    handler = logging.StreamHandler(output)
+    handler.setFormatter(logging.Formatter("%(message)s account=%(account_id)s request=%(request_line)s"))
+    logger = logging.getLogger(name) if created_before_config else None
+    previous_handlers = logger.handlers[:] if logger is not None else []
+    previous_propagate = logger.propagate if logger is not None else True
+    if logger is not None:
+        logger.handlers[:] = [handler]
+        logger.propagate = False
+    account = "DU_PRIVATE_HANDLER_ACCOUNT_98765"
+    token = "PRIVATE_HANDLER_TOKEN_abcdefghijklmnopqrstuvwxyz"
+    request = f"GET /account/{account}?token={token}"
+    try:
+        if not created_before_config:
+            logger = logging.getLogger(name)
+            logger.handlers[:] = [handler]
+            logger.propagate = False
+        configure_logging("DEBUG", log_path=str(tmp_path / f"{name.rsplit('.', 1)[-1]}.log"))
+        logger.error(
+            "untrusted dependency payload %s",
+            token,
+            extra={"account_id": account, "request_line": request},
+        )
+        handler.flush()
+        rendered = output.getvalue()
+        assert account not in rendered
+        assert token not in rendered
+        assert "/account/" not in rendered
+        assert "Unclassified diagnostic details withheld" in rendered
+        assert "account=<withheld> request=<withheld>" in rendered
+    finally:
+        handler.close()
+        if logger is not None:
+            logger.handlers[:] = previous_handlers
+            logger.propagate = previous_propagate
 
 
 def test_log_directory_files_and_rotations_are_private(tmp_path):
