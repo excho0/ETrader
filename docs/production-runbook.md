@@ -53,6 +53,16 @@ Do not change the active mount's ownership or permissions before protected
 backup and restore rehearsal and an approved maintenance window. See the
 sanitized, dated evidence in [issue #12](https://github.com/excho0/ETrader/issues/12).
 
+A secret-filtered Docker inspection on 2026-12-14 found the active TWS container
+configured with `TRADING_MODE=paper` but `READ_ONLY_API=no`. Its loopback host
+ports 7496 (TWS socket) and 7497 (Paper socket) were listening. No broker
+connection was attempted because the broker API is not configured read-only.
+The production overlay sets this value to `yes`, but that proposed Compose
+configuration does not change an already-running TWS container. Keep broker
+identity, account permissions, and Paper verification unconfirmed until the
+protected migration is approved, TWS is recreated with the read-only setting,
+and the read-only API state is independently checked in TWS.
+
 Docker Compose labels on the active bridge and TWS containers show that they
 were created from the base `docker-compose.yml` only; the production overlay
 is not applied to the running services. A syntax-only
@@ -192,7 +202,12 @@ the current deployment's journal may contain sensitive broker data.
 The NixOS Compose module sets explicit defaults of `SystemMaxUse=4G`,
 `SystemKeepFree=10G`, `SystemMaxFiles=100`, and `MaxRetentionSec=90day` when
 enabled. A host configuration may override these defaults to match its approved
-retention policy. On NixOS 26.11 these values are generated from
+retention policy. However, the effective host configuration inspected on
+2026-12-14 contained only `Storage=persistent`; it had no explicit
+`SystemMaxUse`, `SystemKeepFree`, `SystemMaxFiles`, or `MaxRetentionSec` values,
+and `journalctl --disk-usage` reported about 4 GiB. Do not assume the module
+defaults are active on a host until they appear in `systemd-analyze cat-config`.
+On NixOS 26.11 these values are generated from
 `services.journald.settings.Journal`; verify the effective merged file with
 `systemd-analyze cat-config systemd/journald.conf` after a separately approved
 host configuration switch. Applying a smaller limit may remove older journal
