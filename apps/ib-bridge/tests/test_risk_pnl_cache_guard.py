@@ -63,6 +63,20 @@ async def test_valid_pnl_callbacks_do_not_poison_observation_guard():
     order_guard.restore()
 
 
+async def test_order_and_pnl_decoder_guards_can_wrap_each_other_without_false_failure():
+    client, broker, order_guard, pnl_guard = make_client()
+
+    assert order_guard.intact()
+    assert pnl_guard.intact()
+    order_guard.require_healthy(1)
+    pnl_guard.require_healthy(1)
+    assert await client.open_trades() == []
+    assert await client.open_orders() == []
+
+    order_guard.restore()
+    pnl_guard.restore()
+
+
 def test_restore_preserves_decoder_hooks_replaced_by_another_owner():
     client = IBGatewayClient(Settings(env="test"))
     broker = IB()
