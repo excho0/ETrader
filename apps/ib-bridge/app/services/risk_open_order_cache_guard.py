@@ -5,6 +5,19 @@ import threading
 from app.core.errors import TradingConnectionError
 
 
+def _contains_wrapped_hook(current, expected, attribute: str) -> bool:
+    """Return whether a decoder hook is still present beneath a compatible wrapper."""
+    visited = set()
+    while current is not None and id(current) not in visited:
+        if current is expected:
+            return True
+        visited.add(id(current))
+        owner = getattr(current, "__self__", None)
+        current = (getattr(owner, attribute, None) if owner is not None
+                   else getattr(current, attribute, None))
+    return False
+
+
 class RiskOpenOrderCacheDecoderGuard:
     """Invalidate cached orders after malformed live order callbacks."""
 
@@ -52,6 +65,7 @@ class RiskOpenOrderCacheDecoderGuard:
                 return guard.original_logger.exception(*args, **kwargs)
 
         self.logger_hook = SanitizedDecoderLogger()
+        self.logger_hook.original_logger = self.original_logger
         self.decoder.logger = self.logger_hook
         self.interpret_hook = self._guard_interpret
         self.decoder.interpret = self.interpret_hook
@@ -70,8 +84,8 @@ class RiskOpenOrderCacheDecoderGuard:
     def intact(self) -> bool:
         return (self.client.ib is self.broker
                 and self.broker.client.decoder is self.decoder
-                and self.decoder.logger is self.logger_hook
-                and self.decoder.interpret is self.interpret_hook
+                and _contains_wrapped_hook(self.decoder.logger, self.logger_hook, "original_logger")
+                and _contains_wrapped_hook(self.decoder.interpret, self.interpret_hook, "original_interpret")
                 and all(self.handlers.get(message_id) is guard
                         for message_id, guard in self.guards.items()))
 
