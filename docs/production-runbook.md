@@ -14,21 +14,21 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:38be7a7ee02e214856a8bcdb3a622be92a299eb73a38f178744d0d1284ad93d8`,
-built from merged source revision `0794cc357f631f22be14cd3c8db54598432b50a5` by
-Bridge CI [#49194213294](https://github.com/excho0/ETrader/actions/runs/49194213294)
-after PR #780 merged. Its SLSA provenance and SPDX 2.3 attestations were
-verified against this exact digest, source revision, `dev` ref, and `Bridge CI`
-workflow. Pull-by-digest inspection confirmed the matching OCI revision and
-user `10001:10001`. A fresh read-only preflight against this exact candidate
-reported **23 blockers**:
+`ghcr.io/excho0/etrader/ib-bridge@sha256:e77867dcdc6aad3eb34ae912705473ab827f22f4bd6038a7e72b30d7f50c93f5`,
+built from merged source revision `f908a26716f51bd5d91501f1ba6dbcbc8ef19675` by
+Bridge CI [#49201333383](https://github.com/excho0/ETrader/actions/runs/49201333383)
+after PR #786 merged. GitHub CLI cryptographically verified its SLSA
+provenance and SPDX 2.3 attestations against this exact image digest, source
+revision, `dev` ref, repository, and Bridge CI workflow. Pull-by-digest
+inspection confirmed the matching OCI revision and user `10001:10001`. A fresh
+read-only preflight against this exact candidate reported **23 blockers**:
 19 current-runtime blockers, 2 candidate data-access blockers, and 2 example
-template blockers. It used the public `.env.production.example` updated to the
-exact digest and revision, plus an empty temporary bridge env file. Protected
-production configuration was not read or validated, and the candidate was not
-started. PR #780 rejects historical rows collected before request-correlated
-IBKR errors 162 and 200; this source fix does not resolve deployment blockers
-or prove complete broker history.
+template blockers. It used a temporary interpolation file with placeholder
+credentials and an empty temporary bridge env file. Protected production
+configuration was not read or validated, and the candidate was not started.
+PR #780 rejects historical rows collected before request-correlated IBKR
+errors 162 and 200; this source fix does not resolve deployment blockers or
+prove complete broker history.
 
 The preflight again found the bridge restarting, unsafe bridge and broker log
 drivers, broker API read-only mode disabled, insecure auth/bypass settings, and
@@ -43,12 +43,15 @@ those prerequisites, the data migration, and a clean deployment preflight
 with the protected production configuration are complete.
 
 On 2026-12-14, read-only inspection confirmed the active bridge exits during
-app startup because it cannot create `/data/ib-bridge/logs`. The service runs as
-UID:GID `10001:10001`, while the active bind mount is mode `0700` and owned by
-UID:GID `1000:100`. A network-isolated, read-only probe using the pinned
-candidate image confirmed that this UID cannot traverse the active mount; the
-probe started no application process and wrote no host data. This explains the
-current startup failure, but does not clear the other runtime blockers above.
+app startup because it cannot create `/data/ib-bridge/logs`. At 02:58 UTC the
+container had restarted 6,002 times, exiting with code 1 and without an OOM
+kill; its latest logs show `PermissionError` for that log directory. The
+service runs as UID:GID `10001:10001`, while the active bind mount is mode
+`0700` and owned by UID:GID `1000:100`. A network-isolated, read-only probe
+using the pinned candidate image confirmed that this UID cannot traverse the
+active mount; the probe started no application process and wrote no host data.
+This explains the current startup failure, but does not clear the other runtime
+blockers above.
 Do not change the active mount's ownership or permissions before protected
 backup and restore rehearsal and an approved maintenance window. See the
 sanitized, dated evidence in [issue #12](https://github.com/excho0/ETrader/issues/12).
@@ -80,8 +83,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 0794cc357f631f22be14cd3c8db54598432b50a5 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:38be7a7ee02e214856a8bcdb3a622be92a299eb73a38f178744d0d1284ad93d8 \
+  --expected-revision f908a26716f51bd5d91501f1ba6dbcbc8ef19675 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:e77867dcdc6aad3eb34ae912705473ab827f22f4bd6038a7e72b30d7f50c93f5 \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
