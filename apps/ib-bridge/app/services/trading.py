@@ -3115,11 +3115,22 @@ class TradingService:
             option_downside_estimate = None
             futures_pnl_per_price_point = None
             cfd_pnl_per_price_point = None
-            if sec_type in {'OPT', 'FOP', 'WAR'} and broker_item is not None:
+            if sec_type in {'OPT', 'FOP', 'WAR', 'IOPT'} and broker_item is not None:
                 option_right = str(getattr(position.contract, 'right', '') or '').strip().upper()
                 option_strike = contract_number(getattr(position.contract, 'strike', None))
                 option_multiplier = contract_number(getattr(position.contract, 'multiplier', None))
-                if sec_type == 'WAR' and quantity < 0:
+                if sec_type == 'IOPT' and quantity < 0:
+                    option_downside_scenario = 'short_iopt_downside_unmodeled'
+                elif sec_type == 'IOPT' and quantity > 0 and market_value is not None and market_value >= 0:
+                    # Dutch warrants and structured products have product-specific
+                    # payoff and multiplier conventions. Report only the broker's
+                    # matched total market value for a long position; do not infer
+                    # a payoff or add it to generic gross exposure.
+                    option_downside_scenario = 'current_long_iopt_market_value'
+                    option_downside_estimate = market_value
+                elif sec_type == 'IOPT':
+                    warnings.append(f"IOPT market-value scenario is unavailable for {position.contract.symbol}: matching broker value is invalid or missing.")
+                elif sec_type == 'WAR' and quantity < 0:
                     option_downside_scenario = 'short_warrant_downside_unmodeled'
                 elif option_multiplier is None or option_multiplier <= 0:
                     warnings.append(f"Option downside scenario is unavailable for {position.contract.symbol}: multiplier is invalid.")

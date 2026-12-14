@@ -354,8 +354,10 @@ async def test_broker_valued_products_use_matched_market_value_and_live_fx(
     ('FOP', -1, 'P', 50, 2.5, 'short_futures_option_unbounded', None),
     ('WAR', 2, 'C', 50, 2.5, 'current_long_warrant_mark_value', 500),
     ('WAR', -1, 'C', 50, 2.5, 'short_warrant_downside_unmodeled', None),
+    ('IOPT', 2, 'C', 50, 2.5, 'current_long_iopt_market_value', 500),
+    ('IOPT', -1, 'C', 50, 2.5, 'short_iopt_downside_unmodeled', None),
 ])
-async def test_option_futures_option_and_warrant_risk_reports_conservative_scenarios(
+async def test_option_warrant_and_structured_product_risk_reports_conservative_scenarios(
         sec_type, quantity, right, strike, mark, scenario, estimate):
     contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType=sec_type,
                                multiplier='100', right=right, strike=strike)
@@ -376,6 +378,32 @@ async def test_option_futures_option_and_warrant_risk_reports_conservative_scena
     assert item.option_downside_estimate == estimate
     assert item.estimated_notional is None and item.notional_base_currency is None
     assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('market_value', [None, -1, float('nan')])
+async def test_long_iopt_requires_a_nonnegative_matched_broker_market_value(market_value):
+    contract = SimpleNamespace(conId=42, symbol='STRUCTURED', currency='EUR', secType='IOPT')
+    position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=2,
+                                marketPrice=5, marketValue=market_value)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'EUR')]
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.option_downside_scenario is None
+    assert item.option_downside_estimate is None
+    assert item.estimated_notional is None and item.notional_base_currency is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+    assert any('IOPT market-value scenario is unavailable' in warning for warning in result.warnings)
 
 
 @pytest.mark.parametrize(('event_fields', 'identity_overrides', 'scenario'), [
