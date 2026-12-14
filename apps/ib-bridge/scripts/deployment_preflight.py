@@ -8,6 +8,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from typing import Any, Callable
@@ -45,6 +46,19 @@ _IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _PAPER_ACCOUNT = re.compile(r"DU[A-Za-z0-9]{4,62}")
 _REVISION_LABEL = "org.opencontainers.image.revision"
 _RESTART_STABILITY_SECONDS = 120
+
+
+def _protected_runtime_env_file(path: str) -> bool:
+    """Require credential env files to be regular root-owned 0600 files in /etc/etrader."""
+    candidate = Path(path)
+    if not candidate.is_absolute() or candidate.parent != Path("/etc/etrader"):
+        return False
+    try:
+        metadata = candidate.lstat()
+    except OSError:
+        return False
+    return (stat.S_ISREG(metadata.st_mode) and metadata.st_uid == 0
+            and stat.S_IMODE(metadata.st_mode) == 0o600)
 
 
 def _restart_unstable(container: dict[str, Any]) -> bool | None:
@@ -552,6 +566,10 @@ def _deployment_config_findings(env_file: str, broker_profile: str,
             return
         findings.append({"severity": "blocker", "code": code, "message": message})
 
+    if not _protected_runtime_env_file(env_file):
+        add("deployment_interpolation_file_unsafe",
+            "Protected Compose interpolation file must be root-owned mode 0600 under /etc/etrader.")
+
     services = config.get("services") if isinstance(config, dict) else None
     bridge = services.get("ib-bridge") if isinstance(services, dict) else None
     broker_name = "ib-tws" if broker_profile == "tws" else "ib-gateway"
@@ -609,7 +627,18 @@ def _deployment_config_findings(env_file: str, broker_profile: str,
         configured_images = [line.partition("=")[2] for line in env_lines
                              if line.startswith("IB_BRIDGE_IMAGE=")]
     except (OSError, UnicodeError):
-        approved_revisions, configured_images = [], []
+        env_lines, approved_revisions, configured_images = [], [], []
+    broker_env_variable = "IB_TWS_ENV_FILE" if broker_profile == "tws" else "IB_GATEWAY_ENV_FILE"
+    broker_env_default = ("/etc/etrader/ib-tws.env" if broker_profile == "tws"
+                          else "/etc/etrader/ib-gateway.env")
+    for variable, name in (("IB_BRIDGE_ENV_FILE", "bridge"), (broker_env_variable, "broker")):
+        configured_paths = [line.partition("=")[2] for line in env_lines
+                            if line.startswith(f"{variable}=")]
+        if not configured_paths and variable == broker_env_variable:
+            configured_paths = [broker_env_default]
+        if len(configured_paths) != 1 or not _protected_runtime_env_file(configured_paths[0]):
+            add(f"deployment_{name}_env_file_unsafe",
+                f"Protected {name} runtime env file must be root-owned mode 0600 under /etc/etrader.")
     if len(approved_revisions) != 1 or approved_revisions[0] != expected_revision:
         add("deployment_revision_mismatch", "Protected interpolation file must contain the approved source revision exactly once.")
     if len(configured_images) != 1 or configured_images[0] != candidate_image:
