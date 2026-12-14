@@ -40,6 +40,21 @@ async def test_all_bracket_legs_require_matching_broker_callbacks():
     assert len(broker.ib.orderStatusEvent) == 0
 
 
+async def test_both_oca_legs_require_matching_broker_callbacks():
+    broker = client()
+    legs = [make_trade(11, 'EToca-0'), make_trade(12, 'EToca-1')]
+    with PaperAcknowledgements(broker, (1, 'DU123')) as ack:
+        legs[0].orderStatus.status = 'Submitted'
+        broker.ib.orderStatusEvent.emit(legs[0])
+        with pytest.raises(TradingValidationError, match='acknowledgement incomplete'):
+            await ack.wait(legs, 42, 'EToca', 0.02)
+
+        legs[1].orderStatus.status = 'PreSubmitted'
+        broker.ib.orderStatusEvent.emit(legs[1])
+        await ack.wait(legs, 42, 'EToca', 0.02)
+    assert len(broker.ib.orderStatusEvent) == 0
+
+
 async def test_wrong_account_reference_and_missing_identity_do_not_acknowledge():
     broker = client()
     order = make_trade()
