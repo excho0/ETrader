@@ -14,24 +14,24 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:2cc0b864a6c9996f594db6ee387523b118e985079242cb40776a5518ffe8cd83`,
-built from merged source revision `8eed4a33d091e3c20e031737e8218d8b73554e22` by
-Bridge CI [#49175297738](https://github.com/excho0/ETrader/actions/runs/49175297738).
+`ghcr.io/excho0/etrader/ib-bridge@sha256:df2c6ecd7044b1e6489b20bd8183ddf95363297e37ac3e74cde86182efbc9114`,
+built from merged source revision `360a94b5e87ea81fb6c5712a0dc67c272cca9371` by
+Bridge CI [#49184733002](https://github.com/excho0/ETrader/actions/runs/49184733002).
 Its SLSA provenance and SPDX SBOM attestations were verified against this exact
-digest and the `Bridge CI` workflow on `dev`. Pull-by-digest inspection confirmed
-the matching OCI revision and user `10001:10001`. A read-only deployment preflight has now checked this **exact digest** and
-reported **23 blockers**: 19 current-runtime blockers, 2 candidate data-access
-blockers, and 2 expected template blockers (placeholder bearer tokens and an
-unset Paper account). The preflight used the public `.env.production.example`
-and an empty temporary bridge env file. It did not read or validate protected
-production configuration, and it did not start the candidate.
-The preflight now checks the proposed Compose model in memory as well as current
-runtime and candidate data access; it does not start the candidate. The active
-bridge restart is caused by its UID:GID `10001:10001` being unable to write the
-host bind mount at `/data/ib-bridge` (host UID:GID `1000:100`, mode `0700`), so
-startup raises `PermissionError` while creating its private log directory. The
-active TWS reports version 10.37, below the `ib_async` 3.1 requirement of
-TWS/Gateway 10.51+ (server version 226). Findings and sanitized codes are in
+digest, source revision, `dev` ref, and `Bridge CI` workflow. Pull-by-digest
+inspection confirmed the matching OCI revision and user `10001:10001`. A fresh
+read-only preflight against this exact candidate reported **23 blockers**:
+19 current-runtime blockers, 2 candidate data-access blockers, and 2 example
+template blockers. It used the public `.env.production.example` updated to the
+exact digest and revision, plus an empty temporary bridge env file. Protected
+production configuration was not read or validated, and the candidate was not
+started.
+
+The preflight again found the bridge restarting, unsafe bridge and broker log
+drivers, broker API read-only mode disabled, insecure auth/bypass settings, and
+an absent/inaccessible candidate data directory. The example-only blockers are
+placeholder credentials and an unset Paper account. This preflight did not
+establish the active TWS version. Findings and sanitized codes are in
 [issue #12](https://github.com/excho0/ETrader/issues/12). No service, data,
 permissions, broker settings or orders were changed. A protected off-host
 backup/restore target and an approved maintenance window are still unavailable.
@@ -56,8 +56,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 8eed4a33d091e3c20e031737e8218d8b73554e22 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:2cc0b864a6c9996f594db6ee387523b118e985079242cb40776a5518ffe8cd83 \
+  --expected-revision 360a94b5e87ea81fb6c5712a0dc67c272cca9371 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:df2c6ecd7044b1e6489b20bd8183ddf95363297e37ac3e74cde86182efbc9114 \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
