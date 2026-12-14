@@ -14,15 +14,16 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:e77867dcdc6aad3eb34ae912705473ab827f22f4bd6038a7e72b30d7f50c93f5`,
-built from merged source revision `f908a26716f51bd5d91501f1ba6dbcbc8ef19675` by
-Bridge CI [#49201333383](https://github.com/excho0/ETrader/actions/runs/49201333383)
-after PR #786 merged. GitHub CLI cryptographically verified its SLSA
+`ghcr.io/excho0/etrader/ib-bridge@sha256:66f0f2c06b8f06737dee1d81c7a2e5ae22146508a4e394a4d215803c467b1a6c`,
+built from merged source revision `5e8e69b2c5ab17a5e781ea61e09b836146c77ea7` by
+Bridge CI [#49207110787](https://github.com/excho0/ETrader/actions/runs/49207110787)
+after PR #792 merged. GitHub CLI cryptographically verified its SLSA
 provenance and SPDX 2.3 attestations against this exact image digest, source
 revision, `dev` ref, repository, and Bridge CI workflow. Pull-by-digest
 inspection confirmed the matching OCI revision and user `10001:10001`. A fresh
 read-only preflight against this exact candidate reported **23 blockers**:
 19 current-runtime blockers, 2 candidate data-access blockers, and 2 example
+PR #792 makes preflight fail closed when Docker reports a recent restart, even if the container momentarily reports `running`; the active bridge is currently reported as restarting.
 template blockers. It used a temporary interpolation file with placeholder
 credentials and an empty temporary bridge env file. Protected production
 configuration was not read or validated, and the candidate was not started.
@@ -83,8 +84,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision f908a26716f51bd5d91501f1ba6dbcbc8ef19675 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:e77867dcdc6aad3eb34ae912705473ab827f22f4bd6038a7e72b30d7f50c93f5 \
+  --expected-revision 5e8e69b2c5ab17a5e781ea61e09b836146c77ea7 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:66f0f2c06b8f06737dee1d81c7a2e5ae22146508a4e394a4d215803c467b1a6c \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
