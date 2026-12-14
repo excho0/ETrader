@@ -158,6 +158,38 @@ systemd unit is switched. For an existing installation, retain its active data
 paths until a data-copy check and preflight prove the migration; do not replace
 them with the fresh-install paths in this example.
 
+### Standard Linux systemd service
+
+For Ubuntu, Debian, Fedora or another distribution with systemd and Docker
+Compose v2.24.4+, use the checked-in unit at
+[`infra/systemd/etrader-compose.service`](../infra/systemd/etrader-compose.service).
+It starts the Paper TWS and MCP profiles from `/srv/etrader` with the protected
+`/etc/etrader/production.env`. Bridge and TWS credentials stay in their
+separate runtime env files referenced by Compose. The unit runs as root so it
+can access the Docker socket and root-owned secrets; restrict administrative
+access to the host.
+
+Install the reviewed checkout at `/srv/etrader`, prepare the protected
+interpolation and runtime env files, then complete the candidate, storage and
+broker checks in this runbook and the Paper migration guide. Do not enable the
+unit until the protected Compose configuration passes preflight and the rollout
+has an approved maintenance window. Installing the file alone does not validate
+those gates or restart anything.
+
+```sh
+sudo install -o root -g root -m 0644 infra/systemd/etrader-compose.service \
+  /etc/systemd/system/etrader-compose.service
+sudo systemctl daemon-reload
+# After preflight and the approved rollout window:
+sudo systemctl enable --now etrader-compose.service
+```
+
+For Gateway instead of TWS, change both `--profile tws` arguments to
+`--profile gw` in the unit before installation, and confirm
+`IB_GATEWAY_ENV_FILE`, the selected broker endpoint and read-only API setting in
+the protected Compose configuration. The unit's `ExecStop` runs `docker compose
+down`, so stopping or disabling it takes the selected ETrader containers down.
+
 ## Secure the deployment
 
 Use [`docker-compose.production.yml`](../docker-compose.production.yml) as an

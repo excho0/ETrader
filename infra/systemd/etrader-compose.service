@@ -1,0 +1,17 @@
+[Unit]
+Description=ETrader Paper stack (Docker Compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/srv/etrader
+ExecStartPre=/usr/bin/docker compose --project-directory /srv/etrader --env-file /etc/etrader/production.env -f docker-compose.yml -f docker-compose.production.yml --profile mcp --profile tws config --quiet
+ExecStart=/usr/bin/docker compose --project-directory /srv/etrader --env-file /etc/etrader/production.env -f docker-compose.yml -f docker-compose.production.yml --profile mcp --profile tws up -d --no-build
+ExecStop=/usr/bin/docker compose --project-directory /srv/etrader --env-file /etc/etrader/production.env -f docker-compose.yml -f docker-compose.production.yml --profile mcp --profile tws down
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target
