@@ -27,6 +27,15 @@ PR #792 makes preflight fail closed when Docker reports a recent restart, even i
 template blockers. It used a temporary interpolation file with placeholder
 credentials and an empty temporary bridge env file. Protected production
 configuration was not read or validated, and the candidate was not started.
+Read-only inspection of the systemd unit and its environment file confirms that
+the active service uses only the base Compose interpolation settings (project
+and file paths). The protected production-overlay interpolation file
+`/etc/etrader/production.env` is absent. The separate bridge and Gateway env
+files exist with owner-only `0600` permissions. The proposed candidate data
+directory `/var/lib/etrader-ib-bridge` is absent, while the active bridge still
+uses its existing inaccessible bind mount. This inventory does not expose
+environment values; the checked-in example is not a substitute for the missing
+protected production configuration.
 PR #780 rejects historical rows collected before request-correlated IBKR
 errors 162 and 200; this source fix does not resolve deployment blockers or
 prove complete broker history.
