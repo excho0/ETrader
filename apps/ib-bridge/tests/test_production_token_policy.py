@@ -77,8 +77,8 @@ def test_production_rejects_order_without_quote_and_preflight_flags_it():
 
 
 @pytest.mark.parametrize(('field', 'bad', 'message'), [
-    ('ib_read_only', False, 'requires broker API read-only mode'),
-    ('allow_paper_orders', True, 'disables Paper order submissions'),
+    ('ib_read_only', False, 'requires broker API read-only mode unless Paper submissions are explicitly enabled'),
+    ('allow_paper_orders', True, 'Paper order submissions require broker API write access'),
     ('allow_live_orders', True, 'disables LIVE order submissions'),
     ('enable_paper_margin_preview', True, 'disables Paper margin preview'),
 ])
@@ -87,6 +87,15 @@ def test_production_requires_read_only_broker_and_disables_order_paths(field, ba
                   auth_agent_token=AGENT_SECRET, auth_execute_token=EXEC_SECRET)
     with pytest.raises(ValidationError, match=message):
         Settings(_env_file=None, **(config | {field: bad}))
+
+
+def test_production_allows_explicit_paper_execution_only():
+    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper',
+                  ib_read_only=False, allow_paper_orders=True,
+                  auth_agent_token=AGENT_SECRET, auth_execute_token=EXEC_SECRET)
+    assert Settings(_env_file=None, **config).allow_paper_orders is True
+    with pytest.raises(ValidationError, match='explicit Paper target'):
+        Settings(_env_file=None, **(config | {'ib_target_mode': 'live'}))
 
 
 def test_direct_preflight_help_without_pythonpath():
