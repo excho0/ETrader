@@ -14,69 +14,50 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:66f0f2c06b8f06737dee1d81c7a2e5ae22146508a4e394a4d215803c467b1a6c`,
-built from merged source revision `5e8e69b2c5ab17a5e781ea61e09b836146c77ea7` by
-Bridge CI [#49207110787](https://github.com/excho0/ETrader/actions/runs/49207110787)
-after PR #792 merged. GitHub CLI cryptographically verified its SLSA
-provenance and SPDX 2.3 attestations against this exact image digest, source
-revision, `dev` ref, repository, and Bridge CI workflow. Pull-by-digest
-inspection confirmed the matching OCI revision and user `10001:10001`. A fresh
-read-only preflight against this exact candidate reported **23 blockers**:
-19 current-runtime blockers, 2 candidate data-access blockers, and 2 example
-PR #792 makes preflight fail closed when Docker reports a recent restart, even if the container momentarily reports `running`; the active bridge is currently reported as restarting.
-template blockers. It used a temporary interpolation file with placeholder
-credentials and an empty temporary bridge env file. Protected production
-configuration was not read or validated, and the candidate was not started.
-PR #780 rejects historical rows collected before request-correlated IBKR
-errors 162 and 200; this source fix does not resolve deployment blockers or
-prove complete broker history.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:49e1702a2e124dbe1472401039e729c8dfe6f55394560ef7be1fa8adfae02d56`,
+built from merged revision [`5541660b923903dfbb72a2ae23736af7cd40dcb0`](https://github.com/excho0/ETrader/commit/5541660b923903dfbb72a2ae23736af7cd40dcb0)
+by Bridge CI [#49238878099](https://github.com/excho0/ETrader/actions/runs/49238878099)
+after PR #801 merged. Bridge CI, lint, the full test job, vulnerability scan,
+non-root container checks, and smoke checks passed. GitHub CLI verified SLSA
+provenance for this exact digest, source commit, `dev` ref, and Bridge CI
+workflow; the workflow also attached an SPDX SBOM attestation. This is a
+published candidate, not a deployed image.
 
-The preflight again found the bridge restarting, unsafe bridge and broker log
-drivers, broker API read-only mode disabled, insecure auth/bypass settings, and
-an absent/inaccessible candidate data directory. The example-only blockers are
-placeholder credentials and an unset Paper account. Read-only inspection of
-the active broker image label and TWS logs report TWS `10.37.1q` (image
-version `10.37`), below the `10.51+` requirement for `ib_async` 3.1. Findings
-and sanitized codes are in
-[issue #12](https://github.com/excho0/ETrader/issues/12). No service, data,
-permissions, broker settings or orders were changed. A protected off-host
-backup/restore target and an approved maintenance window are still unavailable.
-Do not migrate, restart, alter active data permissions, or enable LIVE until
-those prerequisites, the data migration, and a clean deployment preflight
-with the protected production configuration are complete.
+The active bridge is running from the base `docker-compose.yml` as
+`etrader-ib-bridge:local`, `ENV=dev`, Paper target, authenticated, and configured
+for Paper submissions; the TWS API is writable for this Paper setup and LIVE
+submission is disabled. At the 07:55 UTC inspection it was running with zero
+restarts. The authenticated MCP readiness tool reported connected/ready in
+Paper with one managed account. The separate risk snapshot reports Paper
+submission **configured but not enabled** because account-value and FX
+verification remain incomplete; LIVE is disabled. No order was sent.
 
-On 2026-12-14, read-only inspection confirmed the active bridge exits during
-app startup because it cannot create `/data/ib-bridge/logs`. At 02:58 UTC the
-container had restarted 6,002 times, exiting with code 1 and without an OOM
-kill; its latest logs show `PermissionError` for that log directory. The
-service runs as UID:GID `10001:10001`, while the active bind mount is mode
-`0700` and owned by UID:GID `1000:100`. A network-isolated, read-only probe
-using the pinned candidate image confirmed that this UID cannot traverse the
-active mount; the probe started no application process and wrote no host data.
-This explains the current startup failure, but does not clear the other runtime
-blockers above.
-Do not change the active mount's ownership or permissions before protected
-backup and restore rehearsal and an approved maintenance window. See the
-sanitized, dated evidence in [issue #12](https://github.com/excho0/ETrader/issues/12).
+The TWS container remains on the base Compose file, in Paper mode with
+`READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
+below the `10.51+` minimum for the `ib_async` 3.1 candidate. PRs #721 and #725
+remain Draft and behind `dev`; the coordinated TWS/client migration has not been
+validated. Do not restart TWS until the Paper upgrade and interactive login are
+scheduled and verified.
 
-A secret-filtered Docker inspection on 2026-12-14 found the active TWS container
-configured with `TRADING_MODE=paper` but `READ_ONLY_API=no`. The image OCI
-version label is `10.37`; its startup logs report TWS `10.37.1q`. Its loopback
-host ports 7496 (TWS socket) and 7497 (Paper socket) were listening. No broker
-connection was attempted because the broker API is not configured read-only.
-The production overlay sets this value to `yes`, but that proposed Compose
-configuration does not change an already-running TWS container. Keep broker
-identity, account permissions, and Paper verification unconfirmed until the
-protected migration is approved, TWS is recreated with the read-only setting,
-and the read-only API state is independently checked in TWS.
+The Production overlay is not active. A protected Production Compose preflight
+has not been rerun against the new candidate: the root-only configuration cannot
+be read from this Codex execution container, and `sudo` is disabled here by
+`no new privileges`. I did not try to bypass that boundary. The new candidate
+has not been started, and no Production deployment or account change was made.
+The operator waived an off-host database backup as a blocker for this small
+MCP deployment; the rollout checklist must not hold the work on that item.
 
-Docker Compose labels on the active bridge and TWS containers show that they
-were created from the base `docker-compose.yml` only; the production overlay
-is not applied to the running services. A syntax-only
-`docker compose config --quiet` check of the base plus production overlay with
-`.env.production.example` passed. That uses placeholder tokens and does not
-validate the protected runtime secrets, change active containers, or establish
-that the overlay is safe to apply.
+Production is still **not ready**. The immediate blockers are the Paper
+account-value/FX risk gate (#311, #314), the unverified TWS 10.51+ migration
+(#208, #721, #725), and a fresh preflight against the protected Production
+configuration and selected data path. Details and dated runtime evidence are
+tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
+
+Docker Compose labels confirm the active bridge and TWS were created from the
+base `docker-compose.yml` only. The Production overlay's checked-in defaults are
+read-only; Paper execution requires the explicit settings documented below.
+A syntax-only Compose parse using the public example does not validate the
+protected settings or authorize applying the overlay.
 
 ### Repeat the read-only preflight
 
@@ -87,8 +68,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 5e8e69b2c5ab17a5e781ea61e09b836146c77ea7 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:66f0f2c06b8f06737dee1d81c7a2e5ae22146508a4e394a4d215803c467b1a6c \
+  --expected-revision 5541660b923903dfbb72a2ae23736af7cd40dcb0 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:49e1702a2e124dbe1472401039e729c8dfe6f55394560ef7be1fa8adfae02d56 \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
@@ -99,10 +80,10 @@ account value. The report separates current runtime, proposed deployment, and
 candidate image/data findings. It does not start the candidate; the candidate
 data permission check uses a temporary no-network container. The example pins
 `IB_BRIDGE_DATA_DIR=/var/lib/etrader-ib-bridge`, matching the candidate path
-checked here. Provision that target with the candidate service UID/GID only
-after a protected backup and restore rehearsal. Do not add
-`--migration-source-dir` while the active bridge is running. Stop it only in
-an approved maintenance window after a protected backup and restore rehearsal.
+checked here. Provision that target with the candidate service UID/GID after reviewing the
+recovery risk and migration plan. Do not add `--migration-source-dir` while
+the active bridge is running. Stop it only in an approved maintenance window
+after confirming the rollback plan.
 
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
@@ -154,12 +135,17 @@ digest is a registry snapshot and has not been runtime-validated on this host.
 The TWS digest matches the image currently used by the running container. The
 overlay removes the local build path, replaces
 host port bindings with loopback-only bindings, sets `ENV=prod`, forces auth on
-and both bypasses off, configures the broker API as read-only, and disables
-Paper and LIVE order submission. It overrides the TWS `READ_ONLY_API` or Gateway
-`TWS_READ_ONLY_API` setting to `yes`, and the deployment preflight rejects a
-missing, disabled or ambiguous broker setting. After startup, independently
-confirm the read-only API checkbox in the broker UI; the preflight cannot verify
-the broker's actual runtime behavior. Supply interpolation values from a separate owner-only
+and both bypasses off, defaults the broker API to read-only, and disables Paper
+and LIVE order submission. Safe defaults are `IB_READ_ONLY=true`,
+`ALLOW_PAPER_ORDERS=false`, `TWS_API_READ_ONLY=yes`, and
+`GATEWAY_API_READ_ONLY=yes`. Production Paper execution is an explicit opt-in:
+set `ALLOW_PAPER_ORDERS=true`, `IB_READ_ONLY=false`, and set only the selected
+broker's API variable to `no` (`TWS_API_READ_ONLY` or
+`GATEWAY_API_READ_ONLY`). Preflight requires those settings to agree, requires
+the explicit Paper target and account binding, and always rejects LIVE order
+submission. After startup, independently confirm the selected broker API
+setting in the broker UI; preflight cannot verify actual runtime behavior.
+Supply interpolation values from a separate owner-only
 file based on [`.env.production.example`](../.env.production.example). That
 example pins the latest verified CI candidate by digest and pairs it with the
 source revision; it is not deployment approval. Its bearer values remain
@@ -202,8 +188,8 @@ it does not inspect journal contents. Review the effective `SystemMaxUse=`,
 approved retention policy. `MaxRetentionSec=0` disables age-based deletion by
 default; size limits depend on the host's available disk space. See the
 [systemd journald configuration reference](https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html).
-Do not vacuum, delete or change permissions on existing records until a
-protected off-host backup is verified and a maintenance window is scheduled;
+Do not vacuum, delete or change permissions on existing records without an
+approved retention and maintenance plan;
 the current deployment's journal may contain sensitive broker data.
 
 The NixOS Compose module sets explicit defaults of `SystemMaxUse=4G`,
@@ -218,11 +204,12 @@ On NixOS 26.11 these values are generated from
 `services.journald.settings.Journal`; verify the effective merged file with
 `systemd-analyze cat-config systemd/journald.conf` after a separately approved
 host configuration switch. Applying a smaller limit may remove older journal
-archives, so keep this change unapplied until the protected backup and
-maintenance gates above are met.
+archives, so apply this only after reviewing the retention impact and scheduling
+maintenance.
 
-The application rejects `ENV=prod` startup unless `IB_READ_ONLY=true` and
-Paper/LIVE order submissions and Paper margin what-if are disabled.
+Production startup permits either read-only mode or an explicitly enabled
+Paper-only execution mode. LIVE submissions and Paper margin what-if remain
+disabled.
 The overlay uses Compose's `!override` and `!reset` tags, which require Docker
 Compose v2.24.4 or newer ([Compose merge reference](https://docs.docker.com/reference/compose-file/merge/)).
 
@@ -244,8 +231,8 @@ the production Compose model; do not use the post-recreate check below as the
 first test of UID/GID access. A failed mount check can leave the bridge in a
 restart loop before it can serve requests.
 
-Only after client-token migration, file and image checks, verified backups,
-preflight review and the scheduled maintenance window should you recreate the
+Only after client-token migration, file and image checks, preflight review and
+the scheduled maintenance window should you recreate the
 bridge and broker service together so the loopback mappings take effect:
 
 ```sh
@@ -297,10 +284,10 @@ observed the bridge restarting with UID:GID `10001:10001`, while
 800 bridge log lines contained 21 `PermissionError` entries for the `logs` path;
 raw log lines were not displayed. These observations are historical and do not
 prove the current host or current candidate state. Do not change ownership or
-permissions in place. Provision and verify a service-owned mount only after a
-protected off-host backup and maintenance window are ready.
+permissions in place. Provision and verify a service-owned mount only after an
+approved maintenance window and reviewed migration plan are ready.
 
-Current runtime diagnosis — 2026-12-13
+Historical runtime diagnosis — 2026-12-13
 
 Read-only inspection confirms the active bridge uses the local
 `etrader-ib-bridge:local` image and runs as UID:GID `10001:10001`. The host
@@ -316,10 +303,10 @@ once the parent is accessible. The active bridge reports `ENV=dev`.
 
 The preflight for the prior image candidate on 2026-12-13 returned 21 blockers, including
 the absent `/var/lib/etrader-ib-bridge` candidate directory and inaccessible
-active mount. It made no changes to permissions, containers, data, or broker
-settings. Create and populate the dedicated data mount only after a protected
-off-host backup, restore rehearsal, and approved maintenance window are
-available.
+active mount. This is historical evidence; it made no changes to permissions,
+containers, data, or broker settings. The operator has since waived an
+off-host backup as a rollout blocker. Review the data migration and rollback
+plan and use an approved maintenance window before changing the active mount.
 
 A conservative Paper deployment also does not resolve account-value freshness or
 FX exposure and cannot authorize LIVE orders.
@@ -477,9 +464,9 @@ broker reconciliation before execution can resume. Apply the organization's
 retention and access-control policy to the remote copy. Do not delete the local
 staging copy until the remote copy and restore rehearsal both pass.
 
-A copy on another local disk is a second local copy, not an off-host backup. If
-no approved destination or independently recoverable key exists, record the
-backup gate as incomplete and do not migrate the running services.
+A copy on another local disk is a second local copy, not an off-host backup.
+This optional backup procedure is a recovery recommendation, not a deployment
+gate for this installation; document the accepted recovery risk if skipped.
 
 ## Cross-process execution guard
 

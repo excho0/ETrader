@@ -148,9 +148,11 @@ uses this as a per-step timeout, subject to cooperative async cancellation.
 ## Live Safety
 
 Real-money order submission is **not ready**. Keep `ALLOW_LIVE_ORDERS=false`
-and `IB_READ_ONLY=true` until the outstanding risk, reconciliation and
-operational blockers have been resolved and independently reviewed. A live
-connection or successful preview does not establish that execution is safe.
+at all times. Production defaults to `IB_READ_ONLY=true` and
+`ALLOW_PAPER_ORDERS=false`. Paper execution can be enabled only with an explicit
+Paper target, `ALLOW_PAPER_ORDERS=true`, `IB_READ_ONLY=false`, and a matching
+writable Paper TWS or Gateway API setting. This does not enable LIVE orders.
+A live connection or successful preview does not establish that execution is safe.
 
 Configured trade, position, gross exposure and approval-notional limits are in
 the verified account's base currency. Guardrail responses retain the original
@@ -306,14 +308,16 @@ before recreating the service. Use the gateway container name if applicable.
 An external broker cannot be inspected by this command and must be verified
 separately. Missing explicit security settings are reported as blockers,
 because image defaults can differ.
-This conservative check requires explicit `IB_READ_ONLY=true` and
-`ALLOW_PAPER_ORDERS=false`; enabling Paper submissions or omitting either setting
-is a blocker. `IB_READ_ONLY` is a bridge setting, not verification that TWS or
-Gateway enforces read-only access for this or other clients. Verify the broker
-setting separately. This check is for a read-only migration, not order authorization.
-The application applies matching production startup checks: `ENV=prod` requires
-`IB_READ_ONLY=true` and rejects enabled Paper/LIVE order submissions and Paper
-margin what-if.
+The check accepts either an explicit read-only configuration or the separately
+opted-in Paper execution configuration. For Paper execution, all three settings
+must agree: `ALLOW_PAPER_ORDERS=true`, `IB_READ_ONLY=false`, and the selected
+TWS/Gateway API must be writable; the non-selected broker profile remains
+read-only. Paper execution also requires the exact expected Paper account and
+the normal authenticated, quote and risk gates. Missing or inconsistent settings
+are blockers. `IB_READ_ONLY` is a bridge setting, not verification of broker UI
+behavior; confirm the selected broker's API setting separately. LIVE order
+submission remains prohibited in Production. The application enforces the same
+Paper-only opt-in and rejects LIVE orders and Paper margin what-if.
 Security-relevant environment names must appear once, in canonical uppercase:
 case variants or duplicate entries are blocked because application settings are
 case-insensitive and could resolve to a different value. Malformed environment
