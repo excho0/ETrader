@@ -150,13 +150,18 @@ Keep `/etc/etrader/production.env` root-owned and mode `0600`; reference it as
 a runtime string path so its contents are not copied into the Nix store. It
 supplies Compose interpolation values, including the approved image and source
 revision, the distinct agent and execute tokens, the expected Paper account ID,
-and paths to separate TWS and bridge runtime environment files. For Paper order
-submission, explicitly set `IB_READ_ONLY=false`, `ALLOW_PAPER_ORDERS=true`, and
-the selected TWS API setting to `no`; keep LIVE submission disabled. The
-Production overlay must be resolved by the privileged preflight before the
-systemd unit is switched. For an existing installation, retain its active data
-paths until a data-copy check and preflight prove the migration; do not replace
-them with the fresh-install paths in this example.
+and paths to separate bridge and broker runtime environment files. Keep
+`/etc/etrader/ib-bridge.env` and the selected
+`/etc/etrader/ib-tws.env` (or `ib-gateway.env`) root-owned, regular files with
+mode `0600`. The production overlay requires those broker credential files and
+does not fall back to untracked files in the checkout. The privileged preflight
+blocks missing paths, symlinks, incorrect ownership, and broader permissions.
+For Paper order submission, explicitly set `IB_READ_ONLY=false`,
+`ALLOW_PAPER_ORDERS=true`, and the selected TWS API setting to `no`; keep LIVE
+submission disabled. Resolve the Production overlay with the privileged
+preflight before switching the systemd unit. For an existing installation,
+retain its active data paths until a data-copy check and preflight prove the
+migration; do not replace them with the fresh-install paths in this example.
 
 ### Standard Linux systemd service
 
@@ -185,10 +190,12 @@ sudo systemctl enable --now etrader-compose.service
 ```
 
 For Gateway instead of TWS, change both `--profile tws` arguments to
-`--profile gw` in the unit before installation, and confirm
-`IB_GATEWAY_ENV_FILE`, the selected broker endpoint and read-only API setting in
-the protected Compose configuration. The unit's `ExecStop` runs `docker compose
-down`, so stopping or disabling it takes the selected ETrader containers down.
+`--profile gw` in the unit before installation. The production overlay reads
+`/etc/etrader/ib-gateway.env` by default; if `IB_GATEWAY_ENV_FILE` is overridden,
+keep the selected credentials file root-owned and mode `0600`. Confirm the
+selected broker endpoint and read-only API setting in the protected Compose
+configuration. The unit's `ExecStop` runs `docker compose down`, so stopping or
+disabling it takes the selected ETrader containers down.
 
 ## Secure the deployment
 

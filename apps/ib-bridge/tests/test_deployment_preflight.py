@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -772,13 +773,35 @@ def _production_compose_model():
     }}
 
 
+@pytest.mark.parametrize(
+    ("file_mode", "file_owner", "is_regular", "expected"),
+    [
+        (0o600, 0, True, True),
+        (0o640, 0, True, False),
+        (0o600, 1000, True, False),
+        (0o600, 0, False, False),
+    ],
+)
+def test_protected_runtime_env_file_requires_root_owned_private_regular_file(
+        monkeypatch, file_mode, file_owner, is_regular, expected):
+    mode = (stat.S_IFREG if is_regular else stat.S_IFLNK) | file_mode
+    metadata = SimpleNamespace(st_mode=mode, st_uid=file_owner)
+    monkeypatch.setattr(deployment_preflight.Path, 'lstat', lambda _path: metadata)
+
+    assert deployment_preflight._protected_runtime_env_file('/etc/etrader/ib-tws.env') is expected
+    assert not deployment_preflight._protected_runtime_env_file('/srv/etrader/ib-tws.env')
+
+
 def test_deployment_compose_model_checks_proposed_settings_without_leaking_credentials(monkeypatch, tmp_path):
     env_file = tmp_path / 'production.env'
     candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
     env_file.write_text(
-        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n'
+        'IB_BRIDGE_ENV_FILE=/etc/etrader/ib-bridge.env\n'
+        'IB_TWS_ENV_FILE=/etc/etrader/ib-tws.env\n',
         encoding='utf-8',
     )
+    monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file', lambda _path: True)
     config = _production_compose_model()
     monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
                         SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
@@ -791,13 +814,55 @@ def test_deployment_compose_model_checks_proposed_settings_without_leaking_crede
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
 
 
-def test_deployment_compose_model_allows_explicit_paper_execution_only(monkeypatch, tmp_path):
+def test_deployment_compose_model_requires_protected_runtime_env_paths(monkeypatch, tmp_path):
     env_file = tmp_path / 'production.env'
     candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
     env_file.write_text(
         f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
         encoding='utf-8',
     )
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(_production_compose_model()), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
+
+    assert {'deployment_bridge_env_file_unsafe', 'deployment_broker_env_file_unsafe'} <= {
+        item['code'] for item in findings
+    }
+
+
+def test_deployment_compose_model_uses_protected_tws_path_default(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n'
+        'IB_BRIDGE_ENV_FILE=/etc/etrader/ib-bridge.env\n',
+        encoding='utf-8',
+    )
+    inspected = []
+    monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file',
+                        lambda path: inspected.append(path) or True)
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(_production_compose_model()), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
+
+    assert findings == []
+    assert '/etc/etrader/ib-tws.env' in inspected
+
+
+def test_deployment_compose_model_allows_explicit_paper_execution_only(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n'
+        'IB_BRIDGE_ENV_FILE=/etc/etrader/ib-bridge.env\n'
+        'IB_TWS_ENV_FILE=/etc/etrader/ib-tws.env\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file', lambda _path: True)
     config = _production_compose_model()
     config['services']['ib-bridge']['environment'].update({
         'IB_READ_ONLY': 'false', 'ALLOW_PAPER_ORDERS': 'true',
@@ -814,9 +879,12 @@ def test_deployment_compose_model_checks_gateway_read_only_setting(monkeypatch, 
     env_file = tmp_path / 'production.env'
     candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
     env_file.write_text(
-        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n'
+        'IB_BRIDGE_ENV_FILE=/etc/etrader/ib-bridge.env\n'
+        'IB_GATEWAY_ENV_FILE=/etc/etrader/ib-gateway.env\n',
         encoding='utf-8',
     )
+    monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file', lambda _path: True)
     config = _production_compose_model()
     monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
                         SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
@@ -831,9 +899,12 @@ def test_deployment_compose_model_fails_closed_and_never_echoes_secrets(monkeypa
     env_file = tmp_path / 'production.env'
     candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
     env_file.write_text(
-        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n'
+        'IB_BRIDGE_ENV_FILE=/etc/etrader/ib-bridge.env\n'
+        'IB_TWS_ENV_FILE=/etc/etrader/ib-tws.env\n',
         encoding='utf-8',
     )
+    monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file', lambda _path: True)
     config = _production_compose_model()
     config['services']['ib-bridge']['environment']['ALLOW_LIVE_ORDERS'] = 'true'
     config['services']['ib-bridge']['environment']['AUTH_EXECUTE_TOKEN'] = AGENT_SECRET
@@ -855,9 +926,12 @@ def test_deployment_compose_model_rejects_example_token_placeholders(monkeypatch
     env_file = tmp_path / 'production.env'
     candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
     env_file.write_text(
-        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n',
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n'
+        'IB_BRIDGE_ENV_FILE=/etc/etrader/ib-bridge.env\n'
+        'IB_TWS_ENV_FILE=/etc/etrader/ib-tws.env\n',
         encoding='utf-8',
     )
+    monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file', lambda _path: True)
     config = _production_compose_model()
     config['services']['ib-bridge']['environment']['AUTH_AGENT_TOKEN'] = (
         'replace-with-a-unique-random-read-token')
