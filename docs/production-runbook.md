@@ -24,16 +24,25 @@ and an SPDX SBOM [#80872700](https://github.com/excho0/ETrader/attestations/8087
 for this digest. This is a published candidate, not a deployed image.
 
 The active bridge is running from the base `docker-compose.yml` as
-`etrader-ib-bridge:local`, `ENV=dev`, Paper target, and UID/GID `10001:10001`;
-LIVE submission is disabled. Its public health endpoint reports ready. A
-read-only Paper risk snapshot against the rebuilt candidate source resolved the
-request-scoped account summary. The snapshot still reports
-`broker_value_freshness_verified=false`. A separate account-update comparison
-received both completion markers but no `accountReady` marker, and the two
-observations shared one broker session. FX coverage and independent freshness
-remain unverified, so Paper order submission remains blocked. Codex MCP calls
-currently stop with an authentication-required error, so MCP access is not
-verified. No account IDs or monetary values were printed; no order was sent.
+`etrader-ib-bridge:local`, with no source revision label. It is bound only to
+host loopback. A sanitized container inspection found `AUTH_ENABLED=false`,
+`MCP_HTTP_LOCALHOST_AUTH_BYPASS=true`, no configured bridge auth tokens,
+`IB_TARGET_MODE=paper`, `IB_READ_ONLY=false`, and
+`ALLOW_PAPER_ORDERS=true`; LIVE submission is disabled. Unauthenticated GETs to
+health-details and contract-capabilities return HTTP 200. The Paper order
+setting therefore exposes the local REST control surface without authentication
+to other processes on this host. Do not treat this configuration as
+Production-ready or send orders through it.
+
+The public health endpoint reports ready, but MCP calls do not work: initialize
+and tool listing are reachable, while tool calls fail with
+`Authenticated MCP access is required` because this container has no MCP token
+verifier configured. This is a runtime configuration failure, not proof that
+the header helper authenticated. A separate read-only Paper risk snapshot
+resolved a request-scoped account summary but still reported
+`broker_value_freshness_verified=false`. Account-update comparisons did not
+establish independent freshness or complete FX coverage. No account IDs or
+monetary values were printed; no order was sent.
 
 The TWS container remains on the base Compose file, in Paper mode with
 `READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
@@ -115,7 +124,41 @@ risk prerequisites below are complete, use the additional
 to observe a live account. It keeps the bridge read-only and both order
 submission switches off; it does not make ETrader ready for live trading.
 
-## Broker version gate for the ib_async 3 migration
+### NixOS systemd service
+
+The `services.etrader.compose` module defaults to the base Compose file and a
+local image build. Those defaults are for development; they do not enable the
+Production overlay. For a new NixOS Production host, configure the service
+explicitly:
+
+```nix
+services.etrader.compose = {
+  enable = true;
+  runtime = "docker";
+  repoPath = "/srv/etrader";
+  composeFiles = [ "docker-compose.yml" "docker-compose.production.yml" ];
+  profiles = [ "tws" "mcp" ];
+  dataRoot = "/var/lib/etrader";
+  bridgeDataDir = "/var/lib/etrader-ib-bridge";
+  pullOnStart = true;
+  buildOnStart = false;
+  environmentFiles = [ "/etc/etrader/production.env" ];
+};
+```
+
+Keep `/etc/etrader/production.env` root-owned and mode `0600`; reference it as
+a runtime string path so its contents are not copied into the Nix store. It
+supplies Compose interpolation values, including the approved image and source
+revision, the distinct agent and execute tokens, the expected Paper account ID,
+and paths to separate TWS and bridge runtime environment files. For Paper order
+submission, explicitly set `IB_READ_ONLY=false`, `ALLOW_PAPER_ORDERS=true`, and
+the selected TWS API setting to `no`; keep LIVE submission disabled. The
+Production overlay must be resolved by the privileged preflight before the
+systemd unit is switched. For an existing installation, retain its active data
+paths until a data-copy check and preflight prove the migration; do not replace
+them with the fresh-install paths in this example.
+
+### Broker version gate for the ib_async 3 migration
 
 The `ib_async` 3.x client uses IBKR's protobuf protocol and requires TWS or
 IB Gateway 10.51 or later (server version 226). The last recorded Paper
@@ -128,8 +171,9 @@ prove broker compatibility.
 
 Upgrade and verify Paper first, during an approved maintenance window:
 
-1. Confirm a protected off-host backup and restore procedure for the Paper
-   bridge data, plus a rollback plan for the broker image/version.
+1. Record the current Paper TWS image/version and bridge image/revision so the
+   broker and client can be rolled back together. The operator waived an
+   off-host backup as a rollout blocker; it remains optional.
 2. Verify the Paper TWS/Gateway version supports server version 226 or later.
    Upgrade the Paper gateway only, then confirm its API is listening on the
    intended loopback port.
