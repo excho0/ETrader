@@ -14,9 +14,9 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:df2c6ecd7044b1e6489b20bd8183ddf95363297e37ac3e74cde86182efbc9114`,
-built from merged source revision `360a94b5e87ea81fb6c5712a0dc67c272cca9371` by
-Bridge CI [#49184733002](https://github.com/excho0/ETrader/actions/runs/49184733002).
+`ghcr.io/excho0/etrader/ib-bridge@sha256:c4cb01cc03fcf4cc0f02744f6bdb6594103bdcbf3ef7045820ed3aec7a66c1b1`,
+built from merged source revision `1b06f2466f19486f62f46a2afe5394bf93d7246c` by
+Bridge CI [#49189772474](https://github.com/excho0/ETrader/actions/runs/49189772474).
 Its SLSA provenance and SPDX SBOM attestations were verified against this exact
 digest, source revision, `dev` ref, and `Bridge CI` workflow. Pull-by-digest
 inspection confirmed the matching OCI revision and user `10001:10001`. A fresh
@@ -67,8 +67,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 360a94b5e87ea81fb6c5712a0dc67c272cca9371 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:df2c6ecd7044b1e6489b20bd8183ddf95363297e37ac3e74cde86182efbc9114 \
+  --expected-revision 1b06f2466f19486f62f46a2afe5394bf93d7246c \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:c4cb01cc03fcf4cc0f02744f6bdb6594103bdcbf3ef7045820ed3aec7a66c1b1 \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
