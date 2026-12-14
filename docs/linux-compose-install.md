@@ -68,9 +68,13 @@ enough; `/etc/etrader` is not required. A hardened single-host Production
 deployment uses a root-owned environment file, a pinned and verified image,
 system service management, and additional preflight and recovery checks. Those
 steps are deliberately separate because they change the host's service and
-data layout. Follow the [Production runbook](production-runbook.md) and its
-[Paper migration procedure](paper-security-migration.md) before migrating an
-existing installation.
+data layout. A ready-to-install systemd unit for a standard Linux host is at
+[`infra/systemd/etrader-compose.service`](../infra/systemd/etrader-compose.service).
+It expects the checkout at `/srv/etrader`, the protected Compose interpolation
+file at `/etc/etrader/production.env`, and the TWS profile. Install and enable it
+only after completing the [Production runbook](production-runbook.md) and its
+[Paper migration procedure](paper-security-migration.md); installing the unit
+does not perform the migration preflight or make the active deployment safe.
 
 ETrader is still under active development and is not ready for LIVE order
 submission. A successful install or healthy connection does not establish
