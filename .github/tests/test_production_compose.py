@@ -117,7 +117,7 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     assert bridge["image"] == interpolation["IB_BRIDGE_IMAGE"]
     assert re.fullmatch(r"ghcr\.io/excho0/etrader/ib-bridge@sha256:[0-9a-f]{64}", bridge["image"])
     assert re.fullmatch(r"[0-9a-f]{40}", interpolation["APPROVED_BRIDGE_REVISION"])
-    assert interpolation["IB_BRIDGE_ENV_FILE"] == "/etc/etrader/ib-bridge.env"
+    assert interpolation["IB_BRIDGE_ENV_FILE"] == "/etc/etrader/production.env"
     assert interpolation["IB_TWS_ENV_FILE"] == "/etc/etrader/ib-tws.env"
     data_mount = next(
         volume for volume in bridge["volumes"] if volume["target"] == "/data/ib-bridge"
