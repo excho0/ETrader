@@ -57,19 +57,21 @@ interactive login are scheduled and verified.
 The active bridge data bind source is `/home/void/.local/share/etrader/ib-bridge`.
 The directory is mode `0700` and owned by service UID/GID `10001:10001`, so the
 host login cannot directly read its SQLite databases or bridge log files; the
-files inside the container are mode `0600`. Do not change ownership or switch
-the bind path without a reviewed migration plan. The intended Production
-candidate path `/var/lib/etrader-ib-bridge` does not yet exist.
+files inside the container are mode `0600`. The protected Production Compose
+configuration now reuses this same path for the candidate, so the database
+does not need to be copied or moved for the planned migration. Do not change
+ownership or switch the bind path without a reviewed migration plan.
 
 The active bridge uses Docker's `local` log driver with `max-size=10m`,
 `max-file=5`, and compression. TWS uses `journald` with no per-container
 retention bound. A metadata-only host check reports 4 GiB of persistent journal
 data; effective journald configuration has no explicit size or age cap, so
 systemd defaults apply. No journal, SQLite, or application-log contents were
-read. The unprivileged deployment preflight returned 16 blockers: the current
-bridge is a development image/configuration, the candidate data path is absent,
-and Compose could not resolve the protected `/etc/etrader/production.env`.
-The protected file was not read or printed. No service or data was changed.
+read. A fresh privileged deployment preflight resolved the protected Compose
+configuration and verified candidate image/data access: both had zero
+findings. The active runtime still has 14 blockers, including its development
+image/configuration and the TWS journald logging driver. No service or data was
+changed.
 
 The host is running NixOS `26.11.20260626.e73de5b`; its generated
 `etrader-compose.service` is active. `systemd-analyze cat-config` shows
@@ -84,22 +86,24 @@ reviewed and applied. The NixOS config worktree has existing uncommitted
 changes, so no lock refresh, rebuild, or system switch was performed. After
 reviewing those changes, refresh only the ETrader input, dry-build the host
 configuration, and verify the generated journal config before applying it in
-an approved maintenance window. A privileged Production preflight is still
-required separately.
+an approved maintenance window. The deployment preflight is complete; it does
+not apply the host journal limits or the NixOS generation.
 
-The Production overlay is not active. A protected Production Compose preflight
-has not been successfully resolved against the new candidate. The candidate
-image was pulled locally by its exact digest for preflight only; it has not
-been started. A privileged preflight is still required before migration. No
-Production deployment or account change was made.
+The Production overlay is not active. The candidate image was pulled locally
+by its exact digest for preflight only; it has not been started. The protected
+Production Compose model resolves with zero findings, but the active runtime
+still fails 14 checks. No Production deployment or account change was made.
 The operator waived an off-host database backup as a blocker for this small
 MCP deployment; the rollout checklist must not hold the work on that item.
 
-Production is still **not ready**. The immediate blockers are the Paper
-account-value/FX risk gate (#311, #314), the unverified TWS 10.51+ migration
-(#208, #721, #725), and a fresh preflight against the protected Production
-configuration and selected data path. Details and dated runtime evidence are
-tracked in [issue #12](https://github.com/excho0/ETrader/issues/12).
+Production is still **not ready**. The immediate blockers are the 14 active
+runtime preflight findings, the unverified TWS 10.51+ / `ib_async` 3.1 Paper
+migration (#208, #721, #725), the supervised authenticated MCP/account checks,
+the Paper account-value/FX risk gates (#311, #314), and bounded host journal
+retention. The matching candidate and protected Compose configuration pass
+preflight; that does not validate broker identity, account values, permissions,
+or execution controls. Details and dated runtime evidence are tracked in
+[issue #12](https://github.com/excho0/ETrader/issues/12).
 
 Docker Compose labels confirm the active bridge and TWS were created from the
 base `docker-compose.yml` only. The Production overlay's checked-in defaults are
@@ -118,7 +122,7 @@ sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --broker etrader-ib-tws \
   --expected-revision 8a99c8e9d49b638948c6b54515de398b385bdec6 \
   --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:525129ded8727f631c06256217dd6626c8375c44abc1658d305ae0405c4fadec \
-  --candidate-data-dir /var/lib/etrader-ib-bridge \
+  --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
 
@@ -126,12 +130,15 @@ Run as root so Docker can read the protected interpolation file. The resolved
 Compose model is inspected in memory; the report never prints its tokens or
 account value. The report separates current runtime, proposed deployment, and
 candidate image/data findings. It does not start the candidate; the candidate
-data permission check uses a temporary no-network container. The example pins
-`IB_BRIDGE_DATA_DIR=/var/lib/etrader-ib-bridge`, matching the candidate path
-checked here. Provision that target with the candidate service UID/GID after reviewing the
-recovery risk and migration plan. Do not add `--migration-source-dir` while
-the active bridge is running. Stop it only in an approved maintenance window
-after confirming the rollback plan.
+data permission check uses a temporary no-network container. For the current
+host, the protected configuration pins
+`IB_BRIDGE_DATA_DIR=/home/void/.local/share/etrader/ib-bridge`, matching the
+existing active mount. The preflight verifies access without starting the
+candidate or copying data. New installations may choose a separate
+`/var/lib/etrader-ib-bridge` path, provisioned for the candidate service
+UID/GID. Do not add `--migration-source-dir` while the active bridge is
+running. Stop it only in an approved maintenance window after confirming the
+rollback plan.
 
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
