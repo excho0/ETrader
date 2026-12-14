@@ -14,24 +14,26 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:49e1702a2e124dbe1472401039e729c8dfe6f55394560ef7be1fa8adfae02d56`,
-built from merged revision [`5541660b923903dfbb72a2ae23736af7cd40dcb0`](https://github.com/excho0/ETrader/commit/5541660b923903dfbb72a2ae23736af7cd40dcb0)
-by Bridge CI [#49238878099](https://github.com/excho0/ETrader/actions/runs/49238878099)
-after PR #801 merged. Bridge CI, lint, the full test job, vulnerability scan,
-non-root container checks, and smoke checks passed. GitHub CLI verified SLSA
-provenance for this exact digest, source commit, `dev` ref, and Bridge CI
-workflow; the workflow also attached an SPDX SBOM attestation. This is a
-published candidate, not a deployed image.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:d3dc6eaf6e8bd956a5612a3f2eb7fd1bda9e7db6d6386c947206e41665b55d4f`,
+built from merged revision [`7d1d3ba19583d9d1be45c19cc3ab8d2ad842c058`](https://github.com/excho0/ETrader/commit/7d1d3ba19583d9d1be45c19cc3ab8d2ad842c058)
+by Bridge CI [#49249121442](https://github.com/excho0/ETrader/actions/runs/49249121442)
+after PR #804 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
+non-root container checks, and smoke checks passed. The workflow attached SLSA
+provenance [#80872611](https://github.com/excho0/ETrader/attestations/80872611)
+and an SPDX SBOM [#80872700](https://github.com/excho0/ETrader/attestations/80872700)
+for this digest. This is a published candidate, not a deployed image.
 
 The active bridge is running from the base `docker-compose.yml` as
-`etrader-ib-bridge:local`, `ENV=dev`, Paper target, authenticated, and configured
-for Paper submissions; the TWS API is writable for this Paper setup and LIVE
-submission is disabled. Fresh MCP readiness reports connected/ready in Paper
-with one managed account. However, both the request-scoped account summary and
-risk snapshot fail closed with `Broker account summary contains an unknown
-account`. No account IDs or values were printed. Account-value freshness and
-FX coverage remain unverified; Paper submission remains blocked. LIVE is
-disabled. No order was sent.
+`etrader-ib-bridge:local`, `ENV=dev`, Paper target, and UID/GID `10001:10001`;
+LIVE submission is disabled. Its public health endpoint reports ready. A
+read-only Paper risk snapshot against the rebuilt candidate source resolved the
+request-scoped account summary. The snapshot still reports
+`broker_value_freshness_verified=false`. A separate account-update comparison
+received both completion markers but no `accountReady` marker, and the two
+observations shared one broker session. FX coverage and independent freshness
+remain unverified, so Paper order submission remains blocked. Codex MCP calls
+currently stop with an authentication-required error, so MCP access is not
+verified. No account IDs or monetary values were printed; no order was sent.
 
 The TWS container remains on the base Compose file, in Paper mode with
 `READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
@@ -71,8 +73,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 5541660b923903dfbb72a2ae23736af7cd40dcb0 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:49e1702a2e124dbe1472401039e729c8dfe6f55394560ef7be1fa8adfae02d56 \
+  --expected-revision 7d1d3ba19583d9d1be45c19cc3ab8d2ad842c058 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:d3dc6eaf6e8bd956a5612a3f2eb7fd1bda9e7db6d6386c947206e41665b55d4f \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
