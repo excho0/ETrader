@@ -39,6 +39,17 @@ Do not migrate, restart, alter active data permissions, or enable LIVE until
 those prerequisites, the data migration, and a clean deployment preflight
 with the protected production configuration are complete.
 
+On 2026-12-14, read-only inspection confirmed the active bridge exits during
+app startup because it cannot create `/data/ib-bridge/logs`. The service runs as
+UID:GID `10001:10001`, while the active bind mount is mode `0700` and owned by
+UID:GID `1000:100`. A network-isolated, read-only probe using the pinned
+candidate image confirmed that this UID cannot traverse the active mount; the
+probe started no application process and wrote no host data. This explains the
+current startup failure, but does not clear the other runtime blockers above.
+Do not change the active mount's ownership or permissions before protected
+backup and restore rehearsal and an approved maintenance window. See the
+sanitized, dated evidence in [issue #12](https://github.com/excho0/ETrader/issues/12).
+
 Docker Compose labels on the active bridge and TWS containers show that they
 were created from the base `docker-compose.yml` only; the production overlay
 is not applied to the running services. A syntax-only
