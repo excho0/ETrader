@@ -1,27 +1,26 @@
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_checked_in_broker_examples_default_to_read_only():
-    gateway = dict(
-        (key, value.split("#", 1)[0].strip())
+    gateway = {
+        key: value.split("#", 1)[0].strip()
         for line in (ROOT / "ib-gateway.env.example").read_text().splitlines()
         if line and not line.startswith("#") and "=" in line
         for key, value in [line.split("=", 1)]
-    )
-    tws = dict(
-        (key, value.split("#", 1)[0].strip())
+    }
+    tws = {
+        key: value.split("#", 1)[0].strip()
         for line in (ROOT / "ib-tws.env.example").read_text().splitlines()
         if line and not line.startswith("#") and "=" in line
         for key, value in [line.split("=", 1)]
-    )
+    }
 
     assert gateway["TRADING_MODE"] == "paper"
     assert gateway["TWS_READ_ONLY_API"] == "yes"
@@ -31,9 +30,19 @@ def test_checked_in_broker_examples_default_to_read_only():
 def _resolved_config(broker_profile: str) -> dict:
     with tempfile.TemporaryDirectory() as temp_dir:
         runtime_env = Path(temp_dir) / "bridge.env"
+        tws_env = Path(temp_dir) / "ib-tws.env"
+        gateway_env = Path(temp_dir) / "ib-gateway.env"
         runtime_env.write_text("ENV=prod\n", encoding="utf-8")
         environment = os.environ.copy()
         environment["IB_BRIDGE_ENV_FILE"] = str(runtime_env)
+        if broker_profile == "tws":
+            tws_env.write_text("TRADING_MODE=paper\nTWS_ENV_FILE_SENTINEL=tws-only\n", encoding="utf-8")
+            environment["IB_TWS_ENV_FILE"] = str(tws_env)
+            environment.pop("IB_GATEWAY_ENV_FILE", None)
+        else:
+            gateway_env.write_text("TRADING_MODE=paper\nGATEWAY_ENV_FILE_SENTINEL=gateway-only\n", encoding="utf-8")
+            environment["IB_GATEWAY_ENV_FILE"] = str(gateway_env)
+            environment.pop("IB_TWS_ENV_FILE", None)
         result = subprocess.run(
             [
                 "docker", "compose", "--project-directory", str(ROOT),
@@ -55,6 +64,45 @@ def _resolved_config(broker_profile: str) -> dict:
     return json.loads(result.stdout)
 
 
+def test_production_broker_credentials_must_be_provided_outside_the_checkout(tmp_path):
+    bridge_env = tmp_path / "bridge.env"
+    tws_env = tmp_path / "ib-tws.env"
+    gateway_env = tmp_path / "ib-gateway.env"
+    bridge_env.write_text("ENV=prod\n", encoding="utf-8")
+    tws_env.write_text("TRADING_MODE=paper\n", encoding="utf-8")
+    gateway_env.write_text("TRADING_MODE=paper\n", encoding="utf-8")
+
+    for profile, missing_env, missing_variable in (
+        ("tws", tws_env, "IB_TWS_ENV_FILE"),
+        ("gw", gateway_env, "IB_GATEWAY_ENV_FILE"),
+    ):
+        original = missing_env.read_text(encoding="utf-8")
+        missing_env.unlink()
+        environment = os.environ.copy()
+        environment.update({
+            "IB_BRIDGE_ENV_FILE": str(bridge_env),
+            "IB_TWS_ENV_FILE": str(tws_env),
+            "IB_GATEWAY_ENV_FILE": str(gateway_env),
+        })
+        result = subprocess.run(
+            [
+                "docker", "compose", "--project-directory", str(ROOT),
+                "--env-file", str(ROOT / ".env.production.example"),
+                "-f", str(ROOT / "docker-compose.yml"),
+                "-f", str(ROOT / "docker-compose.production.yml"),
+                "--profile", "mcp", "--profile", profile, "config", "--format", "json",
+            ],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+        assert result.returncode != 0, f"Compose accepted missing {missing_variable} credentials"
+        missing_env.write_text(original, encoding="utf-8")
+
+
 def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     config = _resolved_config("tws")
     bridge = config["services"]["ib-bridge"]
@@ -70,6 +118,7 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     assert re.fullmatch(r"ghcr\.io/excho0/etrader/ib-bridge@sha256:[0-9a-f]{64}", bridge["image"])
     assert re.fullmatch(r"[0-9a-f]{40}", interpolation["APPROVED_BRIDGE_REVISION"])
     assert interpolation["IB_BRIDGE_ENV_FILE"] == "/etc/etrader/ib-bridge.env"
+    assert interpolation["IB_TWS_ENV_FILE"] == "/etc/etrader/ib-tws.env"
     data_mount = next(
         volume for volume in bridge["volumes"] if volume["target"] == "/data/ib-bridge"
     )
@@ -84,6 +133,8 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     ]
     assert all(port["host_ip"] == "127.0.0.1" for port in tws["ports"])
     assert tws["environment"]["READ_ONLY_API"] == "yes"
+    assert tws["environment"]["TWS_ENV_FILE_SENTINEL"] == "tws-only"
+    assert "TWS_ENV_FILE_SENTINEL" not in bridge["environment"]
     assert tws["logging"] == {
         "driver": "local",
         "options": {"max-size": "10m", "max-file": "5", "compress": "true"},
@@ -123,6 +174,8 @@ def test_gateway_production_ports_are_also_loopback_only():
     gateway = config["services"]["ib-gateway"]
     assert all(port["host_ip"] == "127.0.0.1" for port in gateway["ports"])
     assert gateway["environment"]["TWS_READ_ONLY_API"] == "yes"
+    assert gateway["environment"]["GATEWAY_ENV_FILE_SENTINEL"] == "gateway-only"
+    assert gateway["environment"]["GATEWAY_ENV_FILE_SENTINEL"] == "gateway-only"
     assert gateway["logging"] == {
         "driver": "local",
         "options": {"max-size": "10m", "max-file": "5", "compress": "true"},
