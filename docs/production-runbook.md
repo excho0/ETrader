@@ -26,24 +26,27 @@ published candidate, not a deployed image.
 The active bridge is running from the base `docker-compose.yml` as
 `etrader-ib-bridge:local`, `ENV=dev`, Paper target, authenticated, and configured
 for Paper submissions; the TWS API is writable for this Paper setup and LIVE
-submission is disabled. At the 07:55 UTC inspection it was running with zero
-restarts. The authenticated MCP readiness tool reported connected/ready in
-Paper with one managed account. The separate risk snapshot reports Paper
-submission **configured but not enabled** because account-value and FX
-verification remain incomplete; LIVE is disabled. No order was sent.
+submission is disabled. Fresh MCP readiness reports connected/ready in Paper
+with one managed account. However, both the request-scoped account summary and
+risk snapshot fail closed with `Broker account summary contains an unknown
+account`. No account IDs or values were printed. Account-value freshness and
+FX coverage remain unverified; Paper submission remains blocked. LIVE is
+disabled. No order was sent.
 
 The TWS container remains on the base Compose file, in Paper mode with
 `READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
-below the `10.51+` minimum for the `ib_async` 3.1 candidate. PRs #721 and #725
-remain Draft and behind `dev`; the coordinated TWS/client migration has not been
-validated. Do not restart TWS until the Paper upgrade and interactive login are
-scheduled and verified.
+below the `10.51+` minimum for the `ib_async` 3.1 candidate. PR #721
+(`ib_async` 3.1) and PR #725 (signed TWS 10.53.1c candidate) are synchronized
+with `dev`; tests, Analyze Python, CodeQL and triage pass on both. Both remain
+Draft pending coordinated read-only Paper verification; the TWS/client migration
+has not been validated. Do not restart TWS until the Paper upgrade and
+interactive login are scheduled and verified.
 
 The Production overlay is not active. A protected Production Compose preflight
-has not been rerun against the new candidate: the root-only configuration cannot
-be read from this Codex execution container, and `sudo` is disabled here by
-`no new privileges`. I did not try to bypass that boundary. The new candidate
-has not been started, and no Production deployment or account change was made.
+has not been rerun against the new candidate. The protected configuration was
+not read or printed; a fresh preflight is still required before migration. The
+new candidate has not been started, and no Production deployment or account
+change was made.
 The operator waived an off-host database backup as a blocker for this small
 MCP deployment; the rollout checklist must not hold the work on that item.
 
