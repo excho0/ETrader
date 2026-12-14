@@ -36,6 +36,10 @@ Contract discovery does **not** mean every discovered product can be quoted or t
 
 ## Try it with Paper
 
+For standard Linux installations, see the concise [Linux + Docker Compose
+guide](docs/linux-compose-install.md). It explains how the local Paper setup
+differs from the separately hardened Production deployment.
+
 ### 1. Prepare the local configuration
 
 ```sh
