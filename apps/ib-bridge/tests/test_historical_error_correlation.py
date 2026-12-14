@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -135,3 +136,38 @@ async def test_replaced_broker_never_leaks_listener_or_retries_on_new_client():
     with pytest.raises(TradingValidationError, match='session changed'):
         await request(client)
     assert calls == [True] and modes == [1] and not event.handlers
+
+
+@pytest.mark.asyncio
+async def test_concurrent_historical_errors_are_correlated_to_each_request():
+    arrivals = 0
+    both_attached = asyncio.Event()
+
+    async def handler(event, call):
+        nonlocal arrivals
+        if call in (1, 2):
+            arrivals += 1
+            if arrivals == 2:
+                # Both request listeners are attached before the broker sends
+                # either error; each listener will observe both callbacks.
+                event.emit(1, 200, 'private details for first request', None)
+                event.emit(2, 162, 'private details for second request', None)
+                both_attached.set()
+            await both_attached.wait()
+            return Bars(call)
+        raise RuntimeError('private fallback failure')
+
+    client, modes, event = await setup_client(handler)
+    first, second = await asyncio.gather(
+        request(client),
+        request(client),
+        return_exceptions=True,
+    )
+
+    assert isinstance(first, ValueError)
+    assert isinstance(second, ValueError)
+    assert 'code 200' in str(first) and 'code 162' not in str(first)
+    assert 'code 162' in str(second) and 'code 200' not in str(second)
+    assert 'private' not in str(first) + str(second)
+    assert modes == [1, 1, 3, 3]
+    assert not event.handlers
