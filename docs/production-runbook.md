@@ -136,9 +136,11 @@ host, the protected configuration pins
 existing active mount. The preflight verifies access without starting the
 candidate or copying data. New installations may choose a separate
 `/var/lib/etrader-ib-bridge` path, provisioned for the candidate service
-UID/GID. Do not add `--migration-source-dir` while the active bridge is
-running. Stop it only in an approved maintenance window after confirming the
-rollback plan.
+UID/GID. When validating the checked-in fresh-install example, pass
+`--candidate-data-dir /var/lib/etrader-ib-bridge`; for this existing host, use
+the active path shown in the command above. Do not add `--migration-source-dir`
+while the active bridge is running. Stop it only in an approved maintenance
+window after confirming the rollback plan.
 
 The production overlay deliberately forces Paper mode. Once the operational and
 risk prerequisites below are complete, use the additional
