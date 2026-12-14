@@ -44,11 +44,30 @@ Draft pending coordinated read-only Paper verification; the TWS/client migration
 has not been validated. Do not restart TWS until the Paper upgrade and
 interactive login are scheduled and verified.
 
+### Host metadata check — 2026-12-14
+
+The active bridge data bind source is `/home/void/.local/share/etrader/ib-bridge`.
+The directory is mode `0700` and owned by service UID/GID `10001:10001`, so the
+host login cannot directly read its SQLite databases or bridge log files; the
+files inside the container are mode `0600`. Do not change ownership or switch
+the bind path without a reviewed migration plan. The intended Production
+candidate path `/var/lib/etrader-ib-bridge` does not yet exist.
+
+The active bridge uses Docker's `local` log driver with `max-size=10m`,
+`max-file=5`, and compression. TWS uses `journald` with no per-container
+retention bound. A metadata-only host check reports 4 GiB of persistent journal
+data; effective journald configuration has no explicit size or age cap, so
+systemd defaults apply. No journal, SQLite, or application-log contents were
+read. The unprivileged deployment preflight returned 16 blockers: the current
+bridge is a development image/configuration, the candidate data path is absent,
+and Compose could not resolve the protected `/etc/etrader/production.env`.
+The protected file was not read or printed. No service or data was changed.
+
 The Production overlay is not active. A protected Production Compose preflight
-has not been rerun against the new candidate. The protected configuration was
-not read or printed; a fresh preflight is still required before migration. The
-new candidate has not been started, and no Production deployment or account
-change was made.
+has not been successfully resolved against the new candidate. The candidate
+image was pulled locally by its exact digest for preflight only; it has not
+been started. A privileged preflight is still required before migration. No
+Production deployment or account change was made.
 The operator waived an off-host database backup as a blocker for this small
 MCP deployment; the rollout checklist must not hold the work on that item.
 
