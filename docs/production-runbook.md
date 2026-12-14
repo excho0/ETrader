@@ -34,8 +34,10 @@ prove complete broker history.
 The preflight again found the bridge restarting, unsafe bridge and broker log
 drivers, broker API read-only mode disabled, insecure auth/bypass settings, and
 an absent/inaccessible candidate data directory. The example-only blockers are
-placeholder credentials and an unset Paper account. This preflight did not
-establish the active TWS version. Findings and sanitized codes are in
+placeholder credentials and an unset Paper account. Read-only inspection of
+the active broker image label and TWS logs report TWS `10.37.1q` (image
+version `10.37`), below the `10.51+` requirement for `ib_async` 3.1. Findings
+and sanitized codes are in
 [issue #12](https://github.com/excho0/ETrader/issues/12). No service, data,
 permissions, broker settings or orders were changed. A protected off-host
 backup/restore target and an approved maintenance window are still unavailable.
@@ -58,8 +60,9 @@ backup and restore rehearsal and an approved maintenance window. See the
 sanitized, dated evidence in [issue #12](https://github.com/excho0/ETrader/issues/12).
 
 A secret-filtered Docker inspection on 2026-12-14 found the active TWS container
-configured with `TRADING_MODE=paper` but `READ_ONLY_API=no`. Its loopback host
-ports 7496 (TWS socket) and 7497 (Paper socket) were listening. No broker
+configured with `TRADING_MODE=paper` but `READ_ONLY_API=no`. The image OCI
+version label is `10.37`; its startup logs report TWS `10.37.1q`. Its loopback
+host ports 7496 (TWS socket) and 7497 (Paper socket) were listening. No broker
 connection was attempted because the broker API is not configured read-only.
 The production overlay sets this value to `yes`, but that proposed Compose
 configuration does not change an already-running TWS container. Keep broker
