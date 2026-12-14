@@ -16,10 +16,10 @@ Do not use this procedure to enable real-money orders.
 2. Stop automated order generation. In the Paper broker UI independently inspect
    the account, open orders and positions; decide how outstanding orders will be
    managed during the window. Disconnecting the bridge does not cancel orders.
-3. Create a consistent, encrypted, access-controlled backup using SQLite's
-   backup API or a stopped writer. Restore a copy in isolation and verify the
-   restore without enabling execution. Record the recovery key and off-host
-   destination separately; do not put account data or secrets in GitHub.
+3. A consistent, encrypted, access-controlled backup is recommended for
+   recovery, but the operator has waived it as a deployment blocker. If skipped,
+   record that the current Paper database may not be recoverable after a failed
+   migration. Never put account data or secrets in GitHub.
 4. Generate distinct high-entropy agent and execution tokens with a trusted
    secret manager. Store them in a protected runtime file and stage the agent
    token in authorized readers. Give the execution token only to the designated
@@ -129,8 +129,8 @@ The proposed bridge image runs as numeric UID/GID `10001:10001`, rather than roo
 Its image-local data directories are prepared for that identity, but a host bind
 mount hides those directories and retains host ownership. Before recreating the
 bridge, provision a **new** empty data directory for that identity or explicitly
-plan a migration of the existing directory after the verified backup and stop of
-all writers. Check the actual host's user-namespace mapping, ownership and mode;
+plan a migration of the existing directory after stopping all writers and
+reviewing the accepted recovery risk. Check the actual host's user-namespace mapping, ownership and mode;
 container UID 10001 does not necessarily map to host UID 10001 in rootless or
 user-namespace-remapped Docker. Do not recursively change ownership of an
 unverified path. The broker's own data directories are separate and must not be
@@ -145,8 +145,8 @@ to the running deployment.
 ## Copying the existing bridge data to a new UID-owned directory
 
 The current host directory is owned by a different UID/GID from the candidate
-image. Do not change the original directory's ownership. Once an off-host backup
-has been restored in a drill and a maintenance window is approved, copy the
+image. Do not change the original directory's ownership. Once a maintenance window
+is approved and the recovery risk has been reviewed, copy the
 stopped bridge data into a separate directory and validate the copy before
 changing the protected Compose environment file:
 
@@ -188,6 +188,6 @@ changing the protected Compose environment file:
    stop the bridge and follow the prepared rollback; do not enable submissions.
 
 The read-only comparison proves that the two directories matched at the time
-of inspection. It does not prove that the off-host backup is restorable, that
-the source remained unchanged during the copy, or that the candidate can safely
-start. The backup drill and post-start checks remain separate requirements.
+of inspection. It does not prove that the source remained unchanged during the
+copy or that the candidate can safely start. Post-start checks remain required;
+backup and restore drills are optional recovery measures for this deployment.
