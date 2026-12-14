@@ -411,14 +411,22 @@ FX exposure and cannot authorize LIVE orders.
   install -m 0600 .env.production.example "$HOME/.etrader-private/production-template.env"
   # Edit the private copy: set IB_PAPER_ACCOUNT to the exact expected DU account ID.
   sudo install -d -o root -g root -m 0700 /etc/etrader
+  sudo install -o root -g root -m 0600 \
+    "$HOME/.etrader-private/production-template.env" \
+    /etc/etrader/production-template.env
   sudo python3 apps/ib-bridge/scripts/bootstrap_production_env.py \
-    --template "$HOME/.etrader-private/production-template.env" \
+    --template /etc/etrader/production-template.env \
     --output /etc/etrader/production.env
+  sudo rm /etc/etrader/production-template.env
+  sudo stat -c '%U:%G %a %n' /etc/etrader/production.env
   ```
-  The bootstrap requires a private template owned by the invoking user and
-  refuses unresolved Paper-account placeholders. It generates both credentials
-  independently, creates a new root-owned file with mode `0600`, refuses to
-  overwrite an existing file, and never prints the generated values. Retrieve
+  The bootstrap requires a private template owned by the invoking user. Because
+  it runs under `sudo`, first stage the template as `root:root` mode `0600` so
+  the ownership check succeeds; it refuses unresolved Paper-account
+  placeholders. It generates both credentials independently, creates a new
+  root-owned file with mode `0600`, refuses to overwrite an existing production
+  file, and never prints the generated values. Remove the staged template after
+  successful generation. Retrieve
   the credentials only through the host's
   approved secret-handling method when coordinating clients. Production rejects
   invalid bearer syntax, short credentials and obvious repetition; this sanity
