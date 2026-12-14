@@ -3,6 +3,9 @@ services:
     # Registry digest observed for the current `latest` tag on 2026-12-10.
     # Gateway is an optional backend and has not been runtime-validated here.
     image: ghcr.io/gnzsnz/ib-gateway:latest@sha256:d87c79dc1232803d409c65cb74da5c5696928d18bd95bad80598fbe6b86aa323
+    env_file: !override
+      - path: ${IB_GATEWAY_ENV_FILE:-/etc/etrader/ib-gateway.env}
+        required: true
     environment:
       TWS_READ_ONLY_API: ${GATEWAY_API_READ_ONLY:-yes}
     logging:
@@ -20,6 +23,9 @@ services:
     # This source pin does not recreate the running TWS container. Upgrade only
     # with the matching bridge candidate during the approved Paper migration.
     image: ghcr.io/gnzsnz/tws-rdesktop:10.53.1c@sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80
+    env_file: !override
+      - path: ${IB_TWS_ENV_FILE:-/etc/etrader/ib-tws.env}
+        required: true
     environment:
       READ_ONLY_API: ${TWS_API_READ_ONLY:-yes}
     logging:

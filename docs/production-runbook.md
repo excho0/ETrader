@@ -14,14 +14,13 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:d3dc6eaf6e8bd956a5612a3f2eb7fd1bda9e7db6d6386c947206e41665b55d4f`,
-built from merged revision [`7d1d3ba19583d9d1be45c19cc3ab8d2ad842c058`](https://github.com/excho0/ETrader/commit/7d1d3ba19583d9d1be45c19cc3ab8d2ad842c058)
-by Bridge CI [#49249121442](https://github.com/excho0/ETrader/actions/runs/49249121442)
-after PR #804 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
+`ghcr.io/excho0/etrader/ib-bridge@sha256:be7b68f9399273f3b0ec656be97bb58d2b17ceb503df057864abfa2257b95f31`,
+built from merged revision [`e85277f5ff93a4a1ee75950a9b67d8c2b193946a`](https://github.com/excho0/ETrader/commit/e85277f5ff93a4a1ee75950a9b67d8c2b193946a)
+by Bridge CI [#49295762346](https://github.com/excho0/ETrader/actions/runs/49295762346)
+after PR #826 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
 non-root container checks, and smoke checks passed. The workflow attached SLSA
-provenance [#80872611](https://github.com/excho0/ETrader/attestations/80872611)
-and an SPDX SBOM [#80872700](https://github.com/excho0/ETrader/attestations/80872700)
-for this digest. This is a published candidate, not a deployed image.
+provenance and an SPDX SBOM to this digest. This is a published candidate, not
+a deployed image.
 
 The active bridge is running from the base `docker-compose.yml` as
 `etrader-ib-bridge:local`, with no source revision label. It is bound only to
@@ -101,8 +100,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 7d1d3ba19583d9d1be45c19cc3ab8d2ad842c058 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:d3dc6eaf6e8bd956a5612a3f2eb7fd1bda9e7db6d6386c947206e41665b55d4f \
+  --expected-revision e85277f5ff93a4a1ee75950a9b67d8c2b193946a \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:be7b68f9399273f3b0ec656be97bb58d2b17ceb503df057864abfa2257b95f31 \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
@@ -150,13 +149,18 @@ Keep `/etc/etrader/production.env` root-owned and mode `0600`; reference it as
 a runtime string path so its contents are not copied into the Nix store. It
 supplies Compose interpolation values, including the approved image and source
 revision, the distinct agent and execute tokens, the expected Paper account ID,
-and paths to separate TWS and bridge runtime environment files. For Paper order
-submission, explicitly set `IB_READ_ONLY=false`, `ALLOW_PAPER_ORDERS=true`, and
-the selected TWS API setting to `no`; keep LIVE submission disabled. The
-Production overlay must be resolved by the privileged preflight before the
-systemd unit is switched. For an existing installation, retain its active data
-paths until a data-copy check and preflight prove the migration; do not replace
-them with the fresh-install paths in this example.
+and paths to separate bridge and broker runtime environment files. Keep
+`/etc/etrader/ib-bridge.env` and the selected
+`/etc/etrader/ib-tws.env` (or `ib-gateway.env`) root-owned, regular files with
+mode `0600`. The production overlay requires those broker credential files and
+does not fall back to untracked files in the checkout. The privileged preflight
+blocks missing paths, symlinks, incorrect ownership, and broader permissions.
+For Paper order submission, explicitly set `IB_READ_ONLY=false`,
+`ALLOW_PAPER_ORDERS=true`, and the selected TWS API setting to `no`; keep LIVE
+submission disabled. Resolve the Production overlay with the privileged
+preflight before switching the systemd unit. For an existing installation,
+retain its active data paths until a data-copy check and preflight prove the
+migration; do not replace them with the fresh-install paths in this example.
 
 ### Standard Linux systemd service
 
@@ -185,10 +189,12 @@ sudo systemctl enable --now etrader-compose.service
 ```
 
 For Gateway instead of TWS, change both `--profile tws` arguments to
-`--profile gw` in the unit before installation, and confirm
-`IB_GATEWAY_ENV_FILE`, the selected broker endpoint and read-only API setting in
-the protected Compose configuration. The unit's `ExecStop` runs `docker compose
-down`, so stopping or disabling it takes the selected ETrader containers down.
+`--profile gw` in the unit before installation. The production overlay reads
+`/etc/etrader/ib-gateway.env` by default; if `IB_GATEWAY_ENV_FILE` is overridden,
+keep the selected credentials file root-owned and mode `0600`. Confirm the
+selected broker endpoint and read-only API setting in the protected Compose
+configuration. The unit's `ExecStop` runs `docker compose down`, so stopping or
+disabling it takes the selected ETrader containers down.
 
 ## Secure the deployment
 
