@@ -34,6 +34,24 @@ Do not use this procedure to enable real-money orders.
 
 ## Staged Paper rollout
 
+### Why there are two data paths
+
+`dataRoot` is the parent for the vendor-managed Gateway and TWS settings
+directories; the NixOS module derives `IB_GATEWAY_DATA_DIR` and
+`IB_TWS_DATA_DIR` from it. `bridgeDataDir` is separate and becomes
+`IB_BRIDGE_DATA_DIR`, the bridge's SQLite state and application-log directory.
+The bridge runs as UID/GID `10001:10001` by default, so this directory is
+private to that service account and is not directly readable by the host login
+unless an operator deliberately configures access.
+
+The two paths may share a parent directory, but they have separate contents,
+permission needs and migration lifecycles. For a regular Linux Compose deployment,
+configure the equivalent `IB_GATEWAY_DATA_DIR`, `IB_TWS_DATA_DIR`, and
+`IB_BRIDGE_DATA_DIR` values in the Compose environment. Keep the bridge path
+service-owned (commonly under `/var/lib/etrader-ib-bridge`) and do not switch an
+active database to a new path without stopping the writer, copying the SQLite
+state consistently, and checking ownership before restart.
+
 For NixOS deployments, the ETrader Compose module sets
 `services.etrader.compose.bridgeDataDir` to `/var/lib/etrader-ib-bridge` by
 default. `systemd-tmpfiles` creates that dedicated directory as mode `0700`
