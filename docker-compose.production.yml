@@ -18,7 +18,7 @@ services:
   ib-tws:
     # Pinned stable-channel candidate for a supervised upgrade; the running
     # TWS container remains on its existing digest until explicitly recreated.
-    image: ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9
+    image: ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:5be2b3da52ffd2bc0cccea5451e983436f0b3b136a668d9cb7038c2dcf7ee357
     environment:
       READ_ONLY_API: "yes"
     logging:
