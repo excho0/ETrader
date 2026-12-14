@@ -85,6 +85,11 @@ services:
       - path: ${IB_BRIDGE_ENV_FILE:-./apps/ib-bridge/.env}
         required: false
     environment:
+      # Require MCP authentication even when an older env file disables it.
+      # Token values remain in the selected private bridge env file.
+      AUTH_ENABLED: "true"
+      MCP_HTTP_LOCALHOST_AUTH_BYPASS: "false"
+      MCP_STDIO_AUTH_BYPASS: "false"
       API_HOST: 0.0.0.0
       IB_GATEWAY_HOST: ${IB_GATEWAY_HOST:-ib-gateway}
       IB_GATEWAY_PAPER_PORT: ${IB_GATEWAY_PAPER_PORT:-4002}
