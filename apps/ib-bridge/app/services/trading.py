@@ -889,8 +889,16 @@ class TradingService:
             order, contract, status = trade.order, trade.contract, trade.orderStatus
             order_account = getattr(order, "account", "")
             if not isinstance(order_account, str) or not order_account.strip():
-                raise TradingValidationError("Cannot attribute a broker open order without an account identity")
-            if order_account and order_account != account:
+                # Keep the broker observation visible without assigning it to
+                # the selected account. Some sessions return open orders with
+                # an empty account even when a managed account is configured.
+                warnings.append(
+                    "An open order has no broker-reported account and is not attributed to the selected account."
+                )
+                order_account = None
+            else:
+                order_account = order_account.strip()
+            if order_account is not None and order_account != account:
                 continue
             quantity = self._normalize_optional_float(order.totalQuantity)
             if quantity is None or quantity < 0:
