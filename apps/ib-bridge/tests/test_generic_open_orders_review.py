@@ -31,10 +31,9 @@ async def test_open_orders_preserve_product_and_visibility_notice():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('order', 'message'), [(trade(' '), 'account identity'), (trade(quantity=float('nan')), 'invalid quantity')])
-async def test_open_orders_reject_invalid_identity_and_quantity(order, message):
-    with pytest.raises(TradingValidationError, match=message):
-        await make_service([order]).get_generic_open_orders()
+async def test_open_orders_reject_invalid_quantity():
+    with pytest.raises(TradingValidationError, match='invalid quantity'):
+        await make_service([trade(quantity=float('nan'))]).get_generic_open_orders()
 
 
 @pytest.mark.asyncio
@@ -59,6 +58,16 @@ async def test_orders_are_filtered_by_managed_account_without_guessing():
     assert result.orders[0].account == 'DU2'
     with pytest.raises(TradingValidationError, match='not available'):
         await service.get_generic_open_orders('DU3')
+
+
+async def test_unattributed_orders_remain_visible_without_account_assignment():
+    unassigned = trade(' ')
+    unassigned.order.orderId = 5
+    result = await make_service([trade('DU1'), unassigned]).get_generic_open_orders('DU1')
+
+    assert [order.order_id for order in result.orders] == [4, 5]
+    assert [order.account for order in result.orders] == ['DU1', None]
+    assert any('no broker-reported account' in warning for warning in result.warnings)
 
 
 async def test_combo_legs_are_preserved_with_reconciliation_warning():
