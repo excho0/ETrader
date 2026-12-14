@@ -78,6 +78,35 @@ async def test_delayed_bars_succeed_after_a_broker_rejection():
     assert await request(client) == ['bar'] and modes == [1, 3]
 
 
+@pytest.mark.parametrize('error_code', [162, 200])
+@pytest.mark.asyncio
+async def test_matching_invalidating_error_discards_partial_bars_and_retries_delayed(error_code):
+    async def handler(event, call):
+        if call == 1:
+            event.emit(call, error_code, 'private partial-history details', None)
+            return Bars(call, ['incomplete-live-bar'])
+        return Bars(call, ['delayed-bar'])
+
+    client, modes, event = await setup_client(handler)
+    assert await request(client) == ['delayed-bar']
+    assert modes == [1, 3] and not event.handlers
+
+
+@pytest.mark.parametrize('error_code', [162, 200])
+@pytest.mark.asyncio
+async def test_matching_invalidating_error_never_returns_partial_bars(error_code):
+    async def handler(event, call):
+        event.emit(call, error_code, 'private partial-history details', None)
+        return Bars(call, ['incomplete-bar'])
+
+    client, modes, event = await setup_client(handler)
+    with pytest.raises(ValueError, match=f'code {error_code}') as error:
+        await request(client)
+    assert 'incomplete-bar' not in str(error.value)
+    assert 'private' not in str(error.value)
+    assert modes == [1, 3] and not event.handlers
+
+
 @pytest.mark.asyncio
 async def test_historical_ip_conflict_remains_actionable_without_logging_payload(caplog):
     import logging
