@@ -68,10 +68,11 @@ retention bound. A metadata-only host check reports 4 GiB of persistent journal
 data; effective journald configuration has no explicit size or age cap, so
 systemd defaults apply. No journal, SQLite, or application-log contents were
 read. A fresh privileged deployment preflight resolved the protected Compose
-configuration and verified candidate image/data access: both had zero
-findings. The active runtime still has 14 blockers, including its development
-image/configuration and the TWS journald logging driver. No service or data was
-changed.
+configuration and checked the candidate image/data against the configured
+active path `/home/void/.local/share/etrader/ib-bridge`: candidate image/data
+and deployment configuration each had zero findings. The active runtime still
+has 14 blockers, including its development image/configuration and the TWS
+journald logging driver.
 
 The host is running NixOS `26.11.20260626.e73de5b`; its generated
 `etrader-compose.service` is active. `systemd-analyze cat-config` shows
@@ -89,16 +90,21 @@ configuration, and verify the generated journal config before applying it in
 an approved maintenance window. The deployment preflight is complete; it does
 not apply the host journal limits or the NixOS generation.
 
-The Production overlay is not active. The candidate image was pulled locally
-by its exact digest for preflight only; it has not been started. The protected
-Production Compose model resolves with zero findings, but the active runtime
-still fails 14 checks. No Production deployment or account change was made.
-The operator waived an off-host database backup as a blocker for this small
-MCP deployment; the rollout checklist must not hold the work on that item.
+The Production overlay is not active. The exact-digest candidate was started
+once as an isolated, read-only Paper canary with a separate temporary data
+directory and client ID 231. Authenticated MCP health reported Paper target
+and connection, one managed DU account, and two supported instrument types;
+zero orders were sent. The canary was stopped and its temporary data removed.
+The independently confirmed expected-account comparison remains outstanding.
+This did not deploy the Production overlay or change/restart the active bridge
+or TWS. The active runtime still fails 14 checks. The operator waived an
+off-host database backup as a blocker for this small MCP deployment; the
+rollout checklist must not hold the work on that item.
 
 Production is still **not ready**. The immediate blockers are the 14 active
 runtime preflight findings, the unverified TWS 10.51+ / `ib_async` 3.1 Paper
-migration (#208, #721, #725), the supervised authenticated MCP/account checks,
+migration (#208, #721, #725), the independently confirmed Paper-account
+identity check, the supervised authenticated production MCP/account checks,
 the Paper account-value/FX risk gates (#311, #314), and bounded host journal
 retention. The matching candidate and protected Compose configuration pass
 preflight; that does not validate broker identity, account values, permissions,
@@ -402,9 +408,11 @@ once the parent is accessible. The active bridge reports `ENV=dev`.
 The preflight for the prior image candidate on 2026-12-13 returned 21 blockers, including
 the absent `/var/lib/etrader-ib-bridge` candidate directory and inaccessible
 active mount. This is historical evidence; it made no changes to permissions,
-containers, data, or broker settings. The operator has since waived an
-off-host backup as a rollout blocker. Review the data migration and rollback
-plan and use an approved maintenance window before changing the active mount.
+containers, data, or broker settings. The active mount is now confirmed
+accessible for the pinned candidate at its existing home-directory path; keep
+using that path for this host. The operator has waived an off-host backup as a
+rollout blocker. Review the rollback plan and use an approved maintenance
+window before changing the active mount.
 
 A conservative Paper deployment also does not resolve account-value freshness or
 FX exposure and cannot authorize LIVE orders.
