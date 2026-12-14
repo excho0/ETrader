@@ -71,6 +71,22 @@ bridge is a development image/configuration, the candidate data path is absent,
 and Compose could not resolve the protected `/etc/etrader/production.env`.
 The protected file was not read or printed. No service or data was changed.
 
+The host is running NixOS `26.11.20260626.e73de5b`; its generated
+`etrader-compose.service` is active. `systemd-analyze cat-config` shows
+`Storage=persistent` and the rate-limit defaults, but no explicit journal size,
+file-count, or age caps. The host NixOS flake still pins ETrader to an older
+local-path snapshot; evaluating it without an override fails with a NAR hash
+mismatch. A read-only evaluation using the current ETrader checkout as an
+input override generated `SystemMaxUse=4G`, `SystemKeepFree=10G`,
+`SystemMaxFiles=100`, and `MaxRetentionSec=90day`. Those values are not active
+until the host flake input is refreshed and a new system generation is
+reviewed and applied. The NixOS config worktree has existing uncommitted
+changes, so no lock refresh, rebuild, or system switch was performed. After
+reviewing those changes, refresh only the ETrader input, dry-build the host
+configuration, and verify the generated journal config before applying it in
+an approved maintenance window. A privileged Production preflight is still
+required separately.
+
 The Production overlay is not active. A protected Production Compose preflight
 has not been successfully resolved against the new candidate. The candidate
 image was pulled locally by its exact digest for preflight only; it has not
