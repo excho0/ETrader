@@ -14,14 +14,13 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:d3dc6eaf6e8bd956a5612a3f2eb7fd1bda9e7db6d6386c947206e41665b55d4f`,
-built from merged revision [`7d1d3ba19583d9d1be45c19cc3ab8d2ad842c058`](https://github.com/excho0/ETrader/commit/7d1d3ba19583d9d1be45c19cc3ab8d2ad842c058)
-by Bridge CI [#49249121442](https://github.com/excho0/ETrader/actions/runs/49249121442)
-after PR #804 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
+`ghcr.io/excho0/etrader/ib-bridge@sha256:be7b68f9399273f3b0ec656be97bb58d2b17ceb503df057864abfa2257b95f31`,
+built from merged revision [`e85277f5ff93a4a1ee75950a9b67d8c2b193946a`](https://github.com/excho0/ETrader/commit/e85277f5ff93a4a1ee75950a9b67d8c2b193946a)
+by Bridge CI [#49295762346](https://github.com/excho0/ETrader/actions/runs/49295762346)
+after PR #826 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
 non-root container checks, and smoke checks passed. The workflow attached SLSA
-provenance [#80872611](https://github.com/excho0/ETrader/attestations/80872611)
-and an SPDX SBOM [#80872700](https://github.com/excho0/ETrader/attestations/80872700)
-for this digest. This is a published candidate, not a deployed image.
+provenance and an SPDX SBOM to this digest. This is a published candidate, not
+a deployed image.
 
 The active bridge is running from the base `docker-compose.yml` as
 `etrader-ib-bridge:local`, with no source revision label. It is bound only to
@@ -101,8 +100,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 7d1d3ba19583d9d1be45c19cc3ab8d2ad842c058 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:d3dc6eaf6e8bd956a5612a3f2eb7fd1bda9e7db6d6386c947206e41665b55d4f \
+  --expected-revision e85277f5ff93a4a1ee75950a9b67d8c2b193946a \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:be7b68f9399273f3b0ec656be97bb58d2b17ceb503df057864abfa2257b95f31 \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
