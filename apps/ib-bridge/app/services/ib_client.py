@@ -317,6 +317,7 @@ class HistoricalBarsBrokerError(ValueError):
 class IBGatewayClient:
     # 10167 announces a delayed-data fallback; ticks can still arrive afterward.
     _NONFATAL_MARKET_DATA_ERROR_CODES = frozenset({200, 300, 354, 10089})
+    _INVALIDATING_HISTORICAL_ERROR_CODES = frozenset({162, 200})
     _HISTORICAL_IP_CONFLICT_FRAGMENT = "Trading TWS session is connected from a different IP address"
 
     def __init__(self, settings: Settings) -> None:
@@ -1995,13 +1996,17 @@ class IBGatewayClient:
                 market_data_type,
                 len(normalized),
             )
-            if not normalized:
-                request_id = getattr(bars, 'reqId', None)
-                matching = [(code, ip_conflict) for event_id, code, ip_conflict in captured_errors
-                            if request_id is not None and event_id == request_id]
-                if matching:
-                    code, ip_conflict = matching[-1]
-                    raise HistoricalBarsBrokerError(code, ip_conflict=ip_conflict)
+            request_id = getattr(bars, 'reqId', None)
+            matching = [(code, ip_conflict) for event_id, code, ip_conflict in captured_errors
+                        if request_id is not None and event_id == request_id]
+            # These request errors terminate or invalidate the historical query.
+            # ib_async can resolve its request future with bars already collected,
+            # so never expose those rows as a complete successful result.
+            invalidating = [(code, ip_conflict) for code, ip_conflict in matching
+                            if code in self._INVALIDATING_HISTORICAL_ERROR_CODES]
+            if invalidating or (not normalized and matching):
+                code, ip_conflict = (invalidating or matching)[-1]
+                raise HistoricalBarsBrokerError(code, ip_conflict=ip_conflict)
             return normalized
 
         failures: list[str] = []
