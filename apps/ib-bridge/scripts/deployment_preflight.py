@@ -662,9 +662,21 @@ def main() -> int:
                                                  active_data_dir,
                                                  migration_source_dir=args.migration_source_dir,
                                                  bridge_stopped=(bridge.get("State") or {}).get("Status") == "exited")
-        deployment_findings = _deployment_config_findings(
-            args.deployment_env_file, args.broker_profile,
-            args.expected_revision, args.candidate_image)
+        try:
+            deployment_findings = _deployment_config_findings(
+                args.deployment_env_file, args.broker_profile,
+                args.expected_revision, args.candidate_image)
+            deployment_config_resolved = True
+        except RuntimeError:
+            # Keep the runtime and candidate findings useful when the protected
+            # interpolation file is absent or Compose cannot resolve it. Never
+            # surface Compose stderr here because it may contain interpolated data.
+            deployment_findings = [{
+                "severity": "blocker",
+                "code": "deployment_compose_unresolved",
+                "message": "Production Compose configuration could not be resolved; verify the protected interpolation file.",
+            }]
+            deployment_config_resolved = False
         if active_data_dir is None:
             candidate_findings.append({"severity": "blocker", "code": "active_data_mount_unknown",
                                        "message": "The active bridge data bind mount could not be identified for access verification."})
@@ -686,7 +698,7 @@ def main() -> int:
             "broker_profile": args.broker_profile,
             "findings": deployment_findings,
             "blocker_count": sum(item["severity"] == "blocker" for item in deployment_findings),
-            "compose_model_resolved": True,
+            "compose_model_resolved": deployment_config_resolved,
         }
         report["findings"] = runtime_findings + candidate_findings + deployment_findings
         report["blocker_count"] = sum(
