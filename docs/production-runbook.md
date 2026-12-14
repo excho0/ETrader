@@ -14,18 +14,21 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-14
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:c4cb01cc03fcf4cc0f02744f6bdb6594103bdcbf3ef7045820ed3aec7a66c1b1`,
-built from merged source revision `1b06f2466f19486f62f46a2afe5394bf93d7246c` by
-Bridge CI [#49189772474](https://github.com/excho0/ETrader/actions/runs/49189772474).
-Its SLSA provenance and SPDX SBOM attestations were verified against this exact
-digest, source revision, `dev` ref, and `Bridge CI` workflow. Pull-by-digest
-inspection confirmed the matching OCI revision and user `10001:10001`. A fresh
-read-only preflight against this exact candidate reported **23 blockers**:
+`ghcr.io/excho0/etrader/ib-bridge@sha256:38be7a7ee02e214856a8bcdb3a622be92a299eb73a38f178744d0d1284ad93d8`,
+built from merged source revision `0794cc357f631f22be14cd3c8db54598432b50a5` by
+Bridge CI [#49194213294](https://github.com/excho0/ETrader/actions/runs/49194213294)
+after PR #780 merged. Its SLSA provenance and SPDX 2.3 attestations were
+verified against this exact digest, source revision, `dev` ref, and `Bridge CI`
+workflow. Pull-by-digest inspection confirmed the matching OCI revision and
+user `10001:10001`. A fresh read-only preflight against this exact candidate
+reported **23 blockers**:
 19 current-runtime blockers, 2 candidate data-access blockers, and 2 example
 template blockers. It used the public `.env.production.example` updated to the
 exact digest and revision, plus an empty temporary bridge env file. Protected
 production configuration was not read or validated, and the candidate was not
-started.
+started. PR #780 rejects historical rows collected before request-correlated
+IBKR errors 162 and 200; this source fix does not resolve deployment blockers
+or prove complete broker history.
 
 The preflight again found the bridge restarting, unsafe bridge and broker log
 drivers, broker API read-only mode disabled, insecure auth/bypass settings, and
@@ -67,8 +70,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 1b06f2466f19486f62f46a2afe5394bf93d7246c \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:c4cb01cc03fcf4cc0f02744f6bdb6594103bdcbf3ef7045820ed3aec7a66c1b1 \
+  --expected-revision 0794cc357f631f22be14cd3c8db54598432b50a5 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:38be7a7ee02e214856a8bcdb3a622be92a299eb73a38f178744d0d1284ad93d8 \
   --candidate-data-dir /var/lib/etrader-ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws
 ```
