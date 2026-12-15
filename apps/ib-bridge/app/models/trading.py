@@ -1710,6 +1710,28 @@ class BrokerExecutionSnapshot(BaseModel):
                    "Contract metadata, combination legs and delta-neutral terms may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
+class BrokerLedgerComparisonResponse(BaseModel):
+    """Counts only; execution/account identifiers are deliberately not returned."""
+    broker_mode: Literal["paper", "live"]
+    broker_observed_at: datetime
+    compared_at: datetime
+    observed_count: int = Field(ge=0, le=2000)
+    local_total_count: int = Field(ge=0)
+    exact_evidence_count: int = Field(ge=0)
+    observed_not_recorded_count: int = Field(ge=0)
+    conflicting_count: int = Field(ge=0)
+    local_not_observed_count: int = Field(ge=0)
+    samples_truncated: bool
+    history_complete: Literal[False] = False
+    reconciled: Literal[False] = False
+    authorizes_trading: Literal[False] = False
+    authorizes_live_execution: Literal[False] = False
+    notice: str = (
+        "Broker execution visibility may be incomplete. Local records outside the broker observation window "
+        "are not proven missing, and a zero difference is not reconciliation or trading authorization."
+    )
+
+
 class OrderPreviewRequest(InstrumentTypeAwareModel):
     instrument_type: InstrumentType = Field(default=InstrumentType.STOCK)
     symbol: str
