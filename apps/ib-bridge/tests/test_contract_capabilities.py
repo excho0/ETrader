@@ -23,8 +23,12 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['EVENT'].risk_preview == rows['EC'].risk_preview == 'unsupported'
     assert all(row.paper_execution == row.live_execution == 'blocked' for row in (rows['EVENT'], rows['EC']))
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'conditional'
-    assert any('When broker details identify event metadata, the contract payoff is left unmodeled' in note
+    assert any('up to 32 unique OPT positions' in note
+               and 'missing, ambiguous, or over-limit classification suppresses' in note
                for note in rows['OPT'].notes)
+    assert any('up to 32 unique FOP positions' in note
+               and 'missing, ambiguous, or over-limit classification suppresses' in note
+               for note in rows['FOP'].notes)
     assert rows['FUT'].risk_preview == rows['FOP'].risk_preview == 'conditional'
     assert rows['WAR'].risk_preview == 'conditional'
     assert rows['CFD'].risk_preview == 'conditional'
