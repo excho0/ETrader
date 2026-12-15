@@ -645,6 +645,7 @@ class TradingService:
             ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
             last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
             quote_available=any(value is not None for value in (bid, ask, last, close)),
+            has_two_sided_market=bid is not None and ask is not None,
         )
 
     async def get_combo_quote(self, query: ComboQuoteRequest) -> ComboQuoteResponse:
