@@ -89,6 +89,7 @@ from app.models.trading import (
     DiscoveredContract,
     GenericContractQuoteRequest,
     GenericContractQuoteResponse,
+    EventContractQuoteContext,
     MarketDepthVenue,
     MarketDepthVenuesResponse,
     GenericContractPnLRequest,
@@ -2956,6 +2957,7 @@ class TradingService:
                     and str(getattr(position.contract, 'secType', '') or '').upper() in {'OPT', 'FOP'}):
                 option_positions.append(position)
         option_contract_metadata: dict[int, str | None] = {}
+        option_event_contexts: dict[int, EventContractQuoteContext | None] = {}
         option_details_deadline = asyncio.get_running_loop().time() + self._settings.ib_request_timeout_seconds
         seen_option_contract_ids: set[int] = set()
         for position in option_positions:
@@ -2999,14 +3001,16 @@ class TradingService:
                 )
                 valid_metadata = all(isinstance(value, str) and len(value) <= 2048 for value in metadata_values)
                 if identity_matches and valid_metadata:
-                    option_contract_metadata[contract_id] = (
-                        'event' if any(value.strip() for value in metadata_values) else 'standard'
-                    )
+                    event_context = event_contract_quote_context(details_contract, details)
+                    option_contract_metadata[contract_id] = 'event' if event_context is not None else 'standard'
+                    option_event_contexts[contract_id] = event_context
                 else:
                     option_contract_metadata[contract_id] = None
+                    option_event_contexts[contract_id] = None
                     warnings.append("Broker option metadata did not confirm exact contract identity and event classification.")
             except TimeoutError:
                 option_contract_metadata[contract_id] = None
+                option_event_contexts[contract_id] = None
                 warnings.append("Option metadata observation timed out; affected payoff scenarios are unavailable.")
                 break
             except (TradingConnectionError, TradingValidationError):
@@ -3014,12 +3018,14 @@ class TradingService:
                     generation, accounts, "Broker session changed during option metadata observation",
                 )
                 option_contract_metadata[contract_id] = None
+                option_event_contexts[contract_id] = None
                 warnings.append("Broker option metadata is unavailable; affected payoff scenarios are unavailable.")
             except Exception:
                 await self._verify_risk_session(
                     generation, accounts, "Broker session changed during option metadata observation",
                 )
                 option_contract_metadata[contract_id] = None
+                option_event_contexts[contract_id] = None
                 warnings.append("Broker option metadata is unavailable; affected payoff scenarios are unavailable.")
         if len(seen_option_contract_ids) > 32:
             warnings.append("Option metadata observation limit exceeded; some payoff scenarios are unavailable.")
@@ -3129,7 +3135,34 @@ class TradingService:
                 option_multiplier = contract_number(getattr(position.contract, 'multiplier', None))
                 metadata_state = option_contract_metadata.get(contract_id) if sec_type in {'OPT', 'FOP'} else None
                 if sec_type in {'OPT', 'FOP'} and metadata_state == 'event':
-                    option_downside_scenario = 'event_contract_payoff_unmodeled'
+                    event_context = option_event_contexts.get(contract_id)
+                    payout = contract_number(event_context.payout_at_expiry_if_in_the_money) if event_context else None
+                    expected_mark_value = (
+                        abs(quantity) * estimated_mark_price * option_multiplier
+                        if estimated_mark_price is not None and option_multiplier is not None
+                        and option_multiplier > 0 else None
+                    )
+                    event_mark_is_bounded = (
+                        quantity > 0 and quantity.is_integer()
+                        and event_context is not None
+                        and event_context.issuer in {'FORECASTX', 'CME'}
+                        and event_context.payout_currency == 'USD'
+                        and getattr(position.contract, 'currency', None) == 'USD'
+                        and payout is not None and payout > 0
+                        and estimated_mark_price is not None and 0 <= estimated_mark_price <= payout
+                        and expected_mark_value is not None and math.isfinite(expected_mark_value)
+                        and market_value is not None
+                        and math.isclose(market_value, expected_mark_value, rel_tol=1e-6, abs_tol=1e-6)
+                        and 0 <= market_value <= payout * quantity
+                    )
+                    if event_mark_is_bounded:
+                        # A binary long event contract can lose its current marked
+                        # premium value, but its payoff/settlement and total portfolio
+                        # risk remain unmodeled. This is never execution authorization.
+                        option_downside_scenario = 'current_long_event_mark_value'
+                        option_downside_estimate = market_value
+                    else:
+                        option_downside_scenario = 'event_contract_payoff_unmodeled'
                 elif (sec_type == 'OPT' and quantity < 0 and option_right == 'P'
                       and metadata_state is None):
                     option_downside_scenario = 'short_put_payoff_unverified'
