@@ -21,35 +21,51 @@ after PR #828 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
 non-root container checks, and smoke checks passed. The workflow attached SLSA
 provenance and an SPDX SBOM to this digest. This is a published candidate, not
 a deployed image. The repository `dev` branch has since advanced to
-`91a810bbdcf594e04ce1989e8e0d14769d801636`; this docs and automation work did
-not rebuild or deploy the candidate.
+`09ae9344968d51aa7fa385acf63d53a858de11b0` (PR #840 adds an MCP smoke-test
+regression only); this docs and automation work did not rebuild or deploy the
+candidate.
 
-The latest unprivileged runtime recheck on 2026-12-15 confirms the active bridge
-is running from the base `docker-compose.yml` as
-`etrader-ib-bridge:local`, with no source revision label. It is bound only to
-host loopback. A sanitized container inspection found `AUTH_ENABLED=false`,
-`MCP_HTTP_LOCALHOST_AUTH_BYPASS=true`,
-`IB_TARGET_MODE=paper`, `IB_READ_ONLY=false`, and
-`ALLOW_PAPER_ORDERS=true`; LIVE submission is disabled. Unauthenticated GETs to
-health-details and contract-capabilities return HTTP 200. The Paper order
-setting therefore exposes the local REST control surface without authentication
-to other processes on this host. Do not treat this configuration as
-Production-ready or send orders through it.
+The latest sanitized host inspection on 2026-12-15 found the active bridge still
+running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, bound
+to host loopback, with `ENV=dev` and no verifiable source revision. Authentication
+is enabled, both localhost bypasses are disabled, and both distinct tokens are
+configured (their values were not read). It remains in Paper mode with
+`IB_READ_ONLY=false`, `ALLOW_PAPER_ORDERS=true`, and `ALLOW_LIVE_ORDERS=false`.
+The effective policy nevertheless reports Paper submission disabled because
+account-value freshness, account-wide FX coverage, and broker reconciliation
+are not verified. Do not send orders through this runtime.
 
-The privileged preflight has not been rerun today. Its last successful result,
-from 2026-12-14, reported 14 active-runtime blockers and zero candidate-image,
-data-access, or proposed-deployment blockers. The 2026-12-15 preflight command
-is waiting for host authentication; no service was changed while waiting.
+The most recent sanitized privileged preflight on 2026-12-15 reported two
+active-runtime blockers: unknown bridge source revision and `ENV=dev`. The
+digest-pinned candidate/data check and resolved Production Compose model each
+had zero blockers. This preflight did not start a candidate or change a service;
+the earlier isolated read-only candidate canary is recorded in the historical
+section below. Repeat the privileged preflight immediately before any rollout.
 
-The public health endpoint reports ready, but MCP calls do not work: initialize
-and tool listing are reachable, while tool calls fail with
-`Authenticated MCP access is required` because this container has no MCP token
-verifier configured. This is a runtime configuration failure, not proof that
-the header helper authenticated. A separate read-only Paper risk snapshot
-resolved a request-scoped account summary but still reported
-`broker_value_freshness_verified=false`. Account-update comparisons did not
-establish independent freshness or complete FX coverage. No account IDs or
-monetary values were printed; no order was sent.
+The active system is NixOS generation
+`das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
+The effective persistent journal policy is capped at 4 GiB, 100 files, and 90
+days; the last sanitized disk-usage check reported about 3.9 GiB. The bridge and
+TWS containers use Docker's rotating `local` log driver at 10 MiB × 5 files.
+No journal or application-log contents were read or deleted.
+
+Current anonymous probes of `/api/v1/health/details`,
+`/api/v1/trading/contracts/capabilities`, and MCP `initialize` each returned
+HTTP 401. Through the authenticated MCP connection, the bridge reports connected
+Paper mode and one managed account; the active policy reports Paper submission
+disabled, LIVE disabled, and daily exposure accounting unavailable. The contract
+capability tool reports 18 security-type rows: discovery is conditional for 16
+and unsupported for the `EVENT` and `EC` aliases. Quote and risk paths vary by
+product; Paper and LIVE execution are blocked for every row, and the generic
+supported instrument adapters are stock and forex. This does not establish
+broker entitlements, complete product risk, or execution support. No account
+identifier or balance was copied here, and no order was sent.
+
+The remaining risk evidence is insufficient: account-value freshness,
+account-wide FX coverage, and broker reconciliation are unverified. An
+independently confirmed Paper account comparison and the full read-only smoke
+test remain outstanding. These checks are separate from authentication and a
+connected health result.
 
 The TWS container remains on the base Compose file, in Paper mode with
 `READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
@@ -57,13 +73,12 @@ below the `10.51+` minimum for the `ib_async` 3.1 candidate. PR #721
 (`ib_async` 3.1) is at head `83031e4b907b5d404e8035608a33fe98d22d34f9` and PR
 #725 (signed TWS 10.53.1c candidate) is at head
 `363f73d5fe106c9e855bdd0a176d5b50e53023ae`; both target `dev` at
-`91a810bbdcf594e04ce1989e8e0d14769d801636`. Bridge CI, CodeQL and PR triage
-pass on both. Both remain Draft pending coordinated connected read-only Paper
-verification and independent account comparison; the TWS/client migration has
-not been validated. Do not restart TWS until the Paper upgrade and interactive
-login are scheduled and verified.
+`91a810bbdcf594e04ce1989e8e0d14769d801636`. Both are Draft. Their recorded
+base commit predates PR #840; refresh both branches before comparing CI or
+considering review. The TWS/client migration is not verified. Do not restart
+TWS until its Paper upgrade and interactive login are scheduled and verified.
 
-### Host metadata check — 2026-12-14
+### Historical host metadata — 2026-12-14 (superseded by the snapshot above)
 
 The active bridge data bind source is `/home/void/.local/share/etrader/ib-bridge`.
 The directory is mode `0700` and owned by service UID/GID `10001:10001`, so the
@@ -81,9 +96,9 @@ systemd defaults apply. No journal, SQLite, or application-log contents were
 read. A fresh privileged deployment preflight resolved the protected Compose
 configuration and checked the candidate image/data against the configured
 active path `/home/void/.local/share/etrader/ib-bridge`: candidate image/data
-and deployment configuration each had zero findings. The active runtime still
-has 14 blockers, including its development image/configuration and the TWS
-journald logging driver.
+and deployment configuration each had zero findings. The active runtime was
+then reported with 14 findings; the newer 2026-12-15 privileged preflight above
+reports two. Use the newest preflight before rollout.
 
 The host is running NixOS `26.11.20260626.e73de5b`; its generated
 `etrader-compose.service` is active. `systemd-analyze cat-config` shows
@@ -108,18 +123,21 @@ and connection, one managed DU account, and two supported instrument types;
 zero orders were sent. The canary was stopped and its temporary data removed.
 The independently confirmed expected-account comparison remains outstanding.
 This did not deploy the Production overlay or change/restart the active bridge
-or TWS. The active runtime still fails 14 checks. The operator waived an
+or TWS. At the time of this 2026-12-14 snapshot, the active runtime still failed
+14 checks; the current result is recorded above. The operator waived an
 off-host database backup as a blocker for this small MCP deployment; the
 rollout checklist must not hold the work on that item.
 
-Production is still **not ready**. The immediate blockers are the 14 active
-runtime preflight findings, the unverified TWS 10.51+ / `ib_async` 3.1 Paper
-migration (#208, #721, #725), the independently confirmed Paper-account
-identity check, the supervised authenticated production MCP/account checks,
-the Paper account-value/FX risk gates (#311, #314), and bounded host journal
-retention. The matching candidate and protected Compose configuration pass
-preflight; that does not validate broker identity, account values, permissions,
-or execution controls. Details and dated runtime evidence are tracked in
+Production is still **not ready**. The active runtime has two remaining
+preflight blockers: its image revision is unknown and it is running with
+`ENV=dev`. Other rollout gates include the unverified TWS 10.51+ / `ib_async`
+3.1 Paper migration (#208, #721, #725), independent Paper-account identity
+comparison, supervised production migration and post-migration checks, and the
+Paper account-value, FX-coverage and reconciliation gates (#8, #103, #311,
+#314). The journal is bounded but was nearing its 4 GiB cap at the last check.
+The matching candidate and protected Compose configuration pass preflight;
+that does not validate broker identity, account values, permissions, or
+execution controls. Details and dated runtime evidence are tracked in
 [issue #12](https://github.com/excho0/ETrader/issues/12).
 
 Docker Compose labels confirm the active bridge and TWS were created from the
