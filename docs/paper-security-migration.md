@@ -107,7 +107,8 @@ directory's owner and mode, and does not recursively change its contents.
      --candidate-image "$IB_BRIDGE_IMAGE" \
      --candidate-data-dir "$candidate_data_dir" \
      --bridge etrader-ib-bridge --broker etrader-ib-tws \
-     --deployment-env-file /etc/etrader/production.env --broker-profile tws
+     --deployment-env-file /etc/etrader/production.env --broker-profile tws \
+     --systemd-unit etrader-compose.service
    ```
 
    The preflight resolves the protected production Compose model in memory and
