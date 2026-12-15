@@ -1725,17 +1725,18 @@ class IBGatewayClient:
             finally:
                 broker.errorEvent.disconnect(on_error)
 
-    async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, Ticker, str]:
+    async def generic_contract_quote(self, *, con_id: int, exchange: str) -> tuple[Contract, ContractDetails, Ticker, str]:
         await self.ensure_connected()
         generation = self._session_generation
         broker = self._ib
         details = await self.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
         if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during contract quote")
-        contracts = [item.contract for item in details if item.contract is not None and item.contract.conId == con_id]
-        if len(contracts) != 1:
+        matches = [item for item in details if item.contract is not None and item.contract.conId == con_id]
+        if len(matches) != 1:
             raise ValueError("Contract ID did not resolve to exactly one broker contract")
-        contract = contracts[0]
+        contract_details = matches[0]
+        contract = contract_details.contract
         if contract.secType in {"BAG", "CONTFUT", *DISCOVERY_ONLY_SEC_TYPES}:
             raise ValueError("Generic quotes do not support BAG, continuous futures, or discovery-only selectors")
         contract.exchange = exchange.upper()
@@ -1751,7 +1752,7 @@ class IBGatewayClient:
             ticker = await self.request_market_data(contract, market_data_type=3, signed_quotes=True)
         if not self.is_connected() or self._session_generation != generation or self._ib is not broker:
             raise TradingValidationError("Broker session changed during contract quote")
-        return contract, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
+        return contract, contract_details, ticker, self.ticker_data_mode(ticker) if has_quote(ticker) else "unavailable"
 
     async def combo_contract_quote(
         self, query: ComboQuoteRequest

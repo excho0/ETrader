@@ -755,6 +755,16 @@ assignment risk or execution approval. Greek timestamps are not established by
 the generic quote time; live data may require subscriptions for both option and
 underlying. Derivative execution remains disabled.
 
+Generic quotes attach `event_contract` context only when the qualified contract
+matches a documented event-contract pattern: ForecastEx `OPT` on `FORECASTX`,
+or CME event `FOP` on a CME venue. The context reports the documented $1
+ForecastEx or $100 CME payout and the `C`/`P` YES/NO mapping. ForecastEx quote
+fields need special care: IBKR documents bid as “Highest Bid” and ask as “Buy
+YES Now,” so they are not generic buy/sell sides. Event quotes remain
+read-only: this metadata does not add event-specific risk or settlement
+modeling and does not enable order submission. Unknown event metadata gets no
+payout estimate. See [IBKR's TWS API event trading guide](https://www.interactivebrokers.com/campus/ibkr-api-page/event-trading/).
+
 For combination market data, `POST /api/v1/trading/contracts/combo-quote` and
 `trading_combo_contract_quote` accept a symbol, currency, exchange and ordered
 list of explicit legs (contract ID, ratio, action and leg exchange). The bridge
