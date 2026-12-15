@@ -180,8 +180,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 1de51afb7f1d130a12770c703fad3ae5f2980f47 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898 \
+  --expected-revision 8e7f1de17e2681fdd22bf288d8630e9a5ee23e06 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:8cb61dfb33792caec2eac9974f64217d10cf80b48b4afa01cb0a27f32652181e \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
