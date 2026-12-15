@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import scripts.mcp_smoke as mcp_smoke
 from scripts.mcp_smoke import REQUIRED_TOOLS, SmokeError, check_session, parse_args, resolve_config, validate_url
 
 
@@ -79,3 +80,42 @@ def test_cli_requires_expected_account_even_when_env_file_has_one(monkeypatch):
     with pytest.raises(SystemExit) as error:
         parse_args()
     assert error.value.code == 2
+
+
+@pytest.mark.asyncio
+async def test_run_stops_before_authenticated_session_when_anonymous_initialize_is_accepted(monkeypatch):
+    created_clients = []
+    requests = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def post(self, url, *, headers, json):
+            requests.append((url, headers, json))
+            return SimpleNamespace(status_code=200)
+
+    def make_client(**kwargs):
+        created_clients.append(kwargs)
+        return Client()
+
+    monkeypatch.setattr(mcp_smoke.httpx, 'AsyncClient', make_client)
+
+    with pytest.raises(SmokeError, match='did not reject an unauthenticated initialize'):
+        await mcp_smoke.run('http://127.0.0.1:8040/mcp/', 'agent-token', 'DU123')
+
+    assert len(created_clients) == 1
+    assert requests == [(
+        'http://127.0.0.1:8040/mcp/',
+        {'Accept': 'application/json, text/event-stream'},
+        {
+            'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+            'params': {
+                'protocolVersion': '2025-03-26', 'capabilities': {},
+                'clientInfo': {'name': 'etrader-readonly-smoke', 'version': '1'},
+            },
+        },
+    )]
