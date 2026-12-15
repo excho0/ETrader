@@ -26,6 +26,7 @@ from app.core.contract_types import DISCOVERY_ONLY_SEC_TYPES
 from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
 from app.services.products.quote_values import generic_quote_values
+from app.services.products.event_contracts import quote_context as event_contract_quote_context
 from app.services.bounded_execution_collector import BoundedExecutions
 from app.services.risk.fx_quote_observation import FxQuoteObservation, observe_fx_quote
 from app.db import (
@@ -599,7 +600,7 @@ class TradingService:
     async def get_generic_contract_quote(self, query: GenericContractQuoteRequest) -> GenericContractQuoteResponse:
         try:
             async with self._request_lock:
-                contract, ticker, data_mode = await self._client.generic_contract_quote(
+                contract, contract_details, ticker, data_mode = await self._client.generic_contract_quote(
                     con_id=query.con_id, exchange=query.exchange)
         except ValueError as exc:
             raise TradingValidationError(str(exc)) from exc
@@ -641,6 +642,7 @@ class TradingService:
             last=last, last_size=last_size, close=close,
             quote_time=quote_time.isoformat() if isinstance(quote_time, datetime) else None,
             model_greeks=model_greeks, model_sensitivity=sensitivity,
+            event_contract=event_contract_quote_context(contract, contract_details),
             bid_greeks=greeks(getattr(ticker, "bidGreeks", None)),
             ask_greeks=greeks(getattr(ticker, "askGreeks", None)),
             last_greeks=greeks(getattr(ticker, "lastGreeks", None)),
