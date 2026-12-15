@@ -414,6 +414,10 @@ class GenericContractQuoteResponse(BaseModel):
     last_greeks: OptionGreeks | None = None
     model_sensitivity: OptionModelSensitivity | None = None
     quote_available: bool
+    has_two_sided_market: bool = Field(
+        description=("True only when both bid and ask prices are present. This does not establish size, "
+                    "freshness, entitlement, risk support, or execution permission.")
+    )
     notice: str = ("May include delayed data or a prior close. Quote freshness, execution permission "
                    "and product-specific risk support are not established.")
 
