@@ -20,9 +20,9 @@ by Bridge CI [#49561732162](https://github.com/excho0/ETrader/actions/runs/49561
 after PR #843 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
 non-root container checks, and smoke checks passed. The workflow attached SLSA
 provenance and an SPDX SBOM to this digest. This is a published candidate, not
-a deployed image. The repository `dev` branch has since advanced to
-`c2a6f7c646dad6afb927a1bc343b489de1345fa2`; PR #846 adds systemd launch
-verification and does not rebuild or deploy the candidate.
+a deployed image. The repository `dev` branch includes PR #846's systemd launch
+verification and PR #847's readiness-doc refresh; those checks and documentation
+updates did not rebuild or deploy the candidate.
 
 The latest sanitized host inspection on 2026-12-15 found the active bridge still
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, bound
