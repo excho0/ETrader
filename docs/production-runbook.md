@@ -13,17 +13,16 @@ verified. Configuration flags in isolation are not a live-readiness test.
 
 ## Current candidate and rollout status — 2026-12-15
 
-The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:525129ded8727f631c06256217dd6626c8375c44abc1658d305ae0405c4fadec`,
-built from merged revision [`8a99c8e9d49b638948c6b54515de398b385bdec6`](https://github.com/excho0/ETrader/commit/8a99c8e9d49b638948c6b54515de398b385bdec6)
-by Bridge CI [#49300503303](https://github.com/excho0/ETrader/actions/runs/49300503303)
-after PR #828 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
+The currently approved CI-published candidate is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:51c32c5b8bec4ab5056ad94c05614e3086de856cd0c683c81402b2d92d32ae47`,
+built from merged application revision [`2cab8e31627d80635cba66cfa62321731813bf5a`](https://github.com/excho0/ETrader/commit/2cab8e31627d80635cba66cfa62321731813bf5a)
+by Bridge CI [#49561732162](https://github.com/excho0/ETrader/actions/runs/49561732162)
+after PR #843 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
 non-root container checks, and smoke checks passed. The workflow attached SLSA
 provenance and an SPDX SBOM to this digest. This is a published candidate, not
 a deployed image. The repository `dev` branch has since advanced to
-`09ae9344968d51aa7fa385acf63d53a858de11b0` (PR #840 adds an MCP smoke-test
-regression only); this docs and automation work did not rebuild or deploy the
-candidate.
+`c2a6f7c646dad6afb927a1bc343b489de1345fa2`; PR #846 adds systemd launch
+verification and does not rebuild or deploy the candidate.
 
 The latest sanitized host inspection on 2026-12-15 found the active bridge still
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, bound
@@ -38,9 +37,14 @@ are not verified. Do not send orders through this runtime.
 The most recent sanitized privileged preflight on 2026-12-15 reported two
 active-runtime blockers: unknown bridge source revision and `ENV=dev`. The
 digest-pinned candidate/data check and resolved Production Compose model each
-had zero blockers. This preflight did not start a candidate or change a service;
-the earlier isolated read-only candidate canary is recorded in the historical
-section below. Repeat the privileged preflight immediately before any rollout.
+had zero blockers. Checking the loaded `etrader-compose.service` added four
+blockers: the active unit omits the Production overlay and protected env file,
+does not pull the digest-pinned image on each start, and enables local builds.
+This preflight did not start a candidate or change a service; the earlier
+isolated read-only candidate canary is recorded in the historical section
+below. The NixOS source configuration has been prepared to use the production
+files, but has not been rebuilt or activated. Repeat the privileged preflight
+immediately before any rollout.
 
 The active system is NixOS generation
 `das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
@@ -155,8 +159,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 8a99c8e9d49b638948c6b54515de398b385bdec6 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:525129ded8727f631c06256217dd6626c8375c44abc1658d305ae0405c4fadec \
+  --expected-revision 2cab8e31627d80635cba66cfa62321731813bf5a \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:51c32c5b8bec4ab5056ad94c05614e3086de856cd0c683c81402b2d92d32ae47 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
