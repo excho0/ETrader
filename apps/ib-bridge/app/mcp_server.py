@@ -71,6 +71,7 @@ from app.models.trading import (
     OptionChainsResponse,
     ExecutionReportResponse,
     BrokerExecutionSnapshot,
+    BrokerLedgerComparisonResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
     HistoricalBarsResponse,
@@ -858,6 +859,20 @@ async def broker_execution_snapshot(account: str | None = None) -> BrokerExecuti
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_broker_execution_snapshot(requested_account=account)
+
+
+@mcp.tool(
+    name="trading_broker_ledger_comparison",
+    title="Broker Ledger Comparison",
+    description="Compare a bounded account-scoped broker execution observation with local ledger evidence; IDs are omitted and this never reconciles or authorizes trading.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
+)
+async def broker_ledger_comparison(account: str | None = None) -> BrokerLedgerComparisonResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_broker_ledger_comparison(requested_account=account)
 
 
 @mcp.tool(

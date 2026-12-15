@@ -110,6 +110,23 @@ timestamps but remains `history_complete=false`, `reconciled=false` and
 `authorizes_live_execution=false` even if every count matches. This internal
 comparison neither updates the ledger nor resolves reservations or intents.
 
+Issue #297 exposes that comparison as read-only `GET
+/api/v1/trading/orders/executions/ledger-comparison` and MCP tool
+`trading_broker_ledger_comparison` (both require the bridge read scope). The
+service requests a fresh broker execution snapshot, then opens only the
+pre-existing mode-specific ledger in SQLite read-only mode. Configure
+`DAILY_EXPOSURE_LEDGER_PATH_PAPER` or
+`DAILY_EXPOSURE_LEDGER_PATH_LIVE` to override the default
+`<DATA_DIR>/daily-exposure-{paper|live}.sqlite3` path. The database must
+already satisfy the ledger's ownership, mode and schema checks; comparison
+never creates a ledger or provisions its directory. The response contains
+counts and timestamps only, omits account and execution identifiers, and
+always reports history as incomplete, reconciliation as false, and trading
+authorization as false. It does not mutate fills, reservations, intents or
+broker state. Counts describe the received snapshot and local ledger only;
+they do not establish broker history completeness or prove that unmatched
+records are errors. This endpoint is diagnostic evidence, not a risk gate.
+
 Each ledger now requires explicit `broker_mode="paper"` or `"live"` at
 construction and persists an IBKR/mode/schema identity in the database. A
 mismatched, missing or changed identity fails closed on every transaction.
