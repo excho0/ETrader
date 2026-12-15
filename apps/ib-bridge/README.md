@@ -289,7 +289,8 @@ sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --candidate-image "$IB_BRIDGE_IMAGE" \
   --candidate-data-dir "$candidate_data_dir" \
   --bridge etrader-ib-bridge --broker etrader-ib-tws \
-  --deployment-env-file /etc/etrader/production.env --broker-profile tws
+  --deployment-env-file /etc/etrader/production.env --broker-profile tws \
+  --systemd-unit etrader-compose.service
 ```
 
 Use the full source commit SHA approved for deployment as
@@ -301,6 +302,10 @@ preflight resolves the protected production Compose model in memory and checks
 its risk settings without printing tokens or account values. It also checks that
 the digest-pinned candidate is non-root and can read/write the configured data
 directory using an isolated, no-network probe that makes no host-file changes.
+For a systemd-managed stack, pass `--systemd-unit etrader-compose.service` to
+verify the loaded service uses the Production overlay, protected env file, and
+published image without a local build. If the option is omitted, systemd
+launch configuration is reported as unchecked.
 Resolve `candidate_data_dir_access_unsafe`
 before recreating the service. Use the gateway container name if applicable.
 An external broker cannot be inspected by this command and must be verified
