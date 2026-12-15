@@ -22,7 +22,17 @@ scan, non-root container check, image SBOM generation, and isolated smoke checks
 passed. The workflow attached [provenance](https://github.com/excho0/ETrader/attestations/81853643)
 and an [SPDX SBOM](https://github.com/excho0/ETrader/attestations/81853694)
 to this digest. This is a published candidate, not a deployed image or a
-Paper-verified TWS migration.
+Paper-verified TWS/client migration.
+
+A disposable canary of this exact digest was run on 2026-12-15 with an explicit
+Paper target, `IB_READ_ONLY=true`, Paper and LIVE submission disabled, a unique
+client ID, read-only root filesystem, tmpfs-only data, and a loopback-only HTTP
+bind. Authenticated readiness returned `ready`, connected Paper mode, and one
+managed account. One read-only SPY daily-history request returned a single bar.
+The canary was stopped and removed; the active bridge and TWS were not changed
+or restarted. This verifies startup and one generic stock-history request only;
+it does not independently verify account identity, account-value freshness,
+reconciliation, other product types, execution, or the TWS/`ib_async` migration.
 
 The latest sanitized host inspection on 2026-12-15 found the active bridge still
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, bound
