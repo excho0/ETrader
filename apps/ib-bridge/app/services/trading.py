@@ -28,6 +28,8 @@ from app.core.instrument_types import InstrumentType
 from app.services.products.quote_values import generic_quote_values
 from app.services.products.event_contracts import quote_context as event_contract_quote_context
 from app.services.bounded_execution_collector import BoundedExecutions
+from app.services.risk.broker_intake import compare_stock_observations
+from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
 from app.services.risk.fx_quote_observation import FxQuoteObservation, observe_fx_quote
 from app.db import (
     ApprovalMandateStore,
@@ -108,6 +110,7 @@ from app.models.trading import (
     BrokerExecutionDeltaNeutralObservation,
     BrokerExecutionLegObservation,
     BrokerExecutionSnapshot,
+    BrokerLedgerComparisonResponse,
     PaperMarginPreviewRequest,
     PaperMarginPreviewResponse,
     ExecutionQualityResponse,
@@ -1646,6 +1649,32 @@ class TradingService:
                                        observed_count_is_lower_bound=truncated and isinstance(observed, BoundedExecutions),
                                        truncated=truncated, executions=rows,
                                        possible_correction_groups=possible_correction_groups)
+
+    async def get_broker_ledger_comparison(
+        self, requested_account: str | None = None,
+    ) -> BrokerLedgerComparisonResponse:
+        snapshot = await self.get_broker_execution_snapshot(requested_account=requested_account)
+        if snapshot.broker_mode not in {"paper", "live"}:
+            raise TradingValidationError("Broker mode is unavailable for ledger comparison")
+        path = self._settings.resolved_daily_exposure_ledger_path(snapshot.broker_mode)
+        try:
+            ledger = DailyExposureLedger(path, broker_mode=snapshot.broker_mode, read_only=True)
+            result = compare_stock_observations(ledger, snapshot, account=snapshot.account)
+        except LedgerError as exc:
+            self._logger.warning("Broker ledger comparison unavailable: %s", type(exc).__name__)
+            raise TradingValidationError("Local execution evidence is unavailable or ambiguous") from exc
+        return BrokerLedgerComparisonResponse(
+            broker_mode=snapshot.broker_mode,
+            broker_observed_at=snapshot.observed_at,
+            compared_at=result["compared_at"],
+            observed_count=result["observed_count"],
+            local_total_count=result["local_total_count"],
+            exact_evidence_count=result["exact_evidence_count"],
+            observed_not_recorded_count=result["observed_not_recorded_count"],
+            conflicting_count=result["conflicting_count"],
+            local_not_observed_count=result["local_not_observed_count"],
+            samples_truncated=result["samples_truncated"],
+        )
 
     async def get_recent_executions(self, requested_account: str | None = None) -> list[ExecutionReportResponse]:
         async with self._request_lock:
