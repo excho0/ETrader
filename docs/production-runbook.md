@@ -302,6 +302,48 @@ production overlay requires it, and the Paper order binding accepts only the
 sole managed account that matches it. `IB_CLIENT_ID` defaults to `11`; keep it
 unique from any other client connected to the same TWS/Gateway.
 
+### Recreate only the bridge for authenticated Paper reads
+
+Use this sequence to apply the Production image and close the unauthenticated
+bridge surface while leaving the existing TWS container running. This causes a
+short bridge outage; existing broker orders are not cancelled. Complete the
+token/client migration first, review the protected Compose configuration with
+the preflight above, and check open orders in TWS before the restart. Keep this
+cutover read-only until the Paper account identity and risk gates are verified.
+
+The command-line overrides below force the bridge to read-only mode even if the
+protected file enables Paper execution. The Production overlay always disables
+LIVE orders and both local auth bypasses. Do not remove these overrides to
+enable Paper execution as part of this cutover.
+
+```sh
+compose=(sudo env IB_READ_ONLY=true ALLOW_PAPER_ORDERS=false docker compose \
+  --project-directory . \
+  --env-file /etc/etrader/production.env \
+  -f docker-compose.yml -f docker-compose.production.yml \
+  --profile mcp)
+"${compose[@]}" config --quiet
+"${compose[@]}" pull ib-bridge
+"${compose[@]}" up -d --no-deps --no-build --force-recreate ib-bridge
+```
+
+`--no-deps` prevents Compose from starting or recreating TWS. Do not add the
+`tws` or `gw` profile to this command. After the bridge is healthy, rerun the
+deployment preflight against the live container. Confirm unauthenticated
+requests to protected REST and MCP tools are rejected, then verify the agent
+token can perform intended reads and cannot execute. Use the approved MCP
+client or secret-handling method for token checks; do not place bearer values
+in shell history, process arguments, logs, or terminal output. Compare the
+observed Paper account with the independently confirmed expected account before
+restoring authenticated clients. If startup or these checks fail, stop only
+`ib-bridge`, keep TWS available for operator review, and manage open orders in
+the broker UI. Do not restart the previous unauthenticated image as a rollback.
+
+This narrow hardening step does not validate the ib_async/TWS upgrade, broker
+API read-only mode, Paper account value freshness, FX coverage, product risk, or
+LIVE readiness. TWS API write access is a separate broker-side control and is
+not changed by this bridge-only command.
+
 The base Compose file and production overlay configure Docker's `local` logging
 driver for the bridge and broker containers, with compressed rotation capped
 at five 10 MB files per container. This applies only when containers are
