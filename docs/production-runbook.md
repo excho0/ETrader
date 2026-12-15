@@ -14,10 +14,10 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-15
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:6f71b1ff7da8964459a11bd254e5e3cc053c8b057ac9c4d95e5bacecaada17e1`,
-built from merged application revision [`6a2d5123c91bc9cb9d76b97408f2d0571344cf3a`](https://github.com/excho0/ETrader/commit/6a2d5123c91bc9cb9d76b97408f2d0571344cf3a)
-by post-merge Bridge CI [#49620248532](https://github.com/excho0/ETrader/actions/runs/49620248532)
-after PR #856 merged. The full test and lint job, dependency audit, vulnerability
+`ghcr.io/excho0/etrader/ib-bridge@sha256:ccb5edadb6d4a9722ab5c528a477182ec530a626f0feedb954437aea9fba32d6`,
+built from merged application revision [`14f54afd18e54797890a659a3f366d764770ca82`](https://github.com/excho0/ETrader/commit/14f54afd18e54797890a659a3f366d764770ca82)
+by post-merge Bridge CI [#49627874666](https://github.com/excho0/ETrader/actions/runs/49627874666)
+after PR #858 merged. The full test and lint job, dependency audit, vulnerability
 scan, non-root container check, image SBOM generation, and isolated smoke checks
 passed. The workflow attached [provenance](https://github.com/excho0/ETrader/attestations/81799901)
 and an [SPDX SBOM](https://github.com/excho0/ETrader/attestations/81800091)
@@ -161,8 +161,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 6a2d5123c91bc9cb9d76b97408f2d0571344cf3a \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:6f71b1ff7da8964459a11bd254e5e3cc053c8b057ac9c4d95e5bacecaada17e1 \
+  --expected-revision 14f54afd18e54797890a659a3f366d764770ca82 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:ccb5edadb6d4a9722ab5c528a477182ec530a626f0feedb954437aea9fba32d6 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
