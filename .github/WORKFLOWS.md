@@ -9,11 +9,13 @@
 - Pull request triage applies path labels and assigns eligible authors for
   same-repository PRs. Fork PRs are deliberately skipped because their workflow
   tokens are read-only. Maintainers can label them manually.
-- Issue triage adds conservative keyword-based labels, attempts to assign an
-  eligible author, and posts a checklist once. It is deterministic, not an AI
-  analysis of the report. The title guides the primary milestone, while the
-  body can add area labels; an existing milestone is preserved. Financial
-  security types do not by themselves imply application security. Review the
+- Issue triage runs when an issue is opened or reopened. It adds conservative
+  keyword-based labels, attempts to assign an eligible author, and posts a
+  checklist once. It is deterministic, not an AI analysis of the report. The
+  title guides the primary milestone, while the body can add area labels; an
+  existing milestone is preserved. Reopening can restore missing labels,
+  milestone, or assignee without duplicating the checklist. Financial security
+  types do not by themselves imply application security. Review the
   classification manually when it is ambiguous. Never put secrets or account
   details in issues.
 - Dependabot proposes grouped weekly updates for GitHub Actions and Python.
