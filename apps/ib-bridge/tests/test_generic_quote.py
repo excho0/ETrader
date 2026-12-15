@@ -40,6 +40,74 @@ async def test_generic_quote_falls_back_to_delayed_and_preserves_product():
     assert result.bid == 4.5 and result.ask == 4.7
     assert result.model_greeks.delta == 0.4 and result.model_greeks.implied_volatility == 0.25
     assert result.model_greeks.vega is None
+    assert result.event_contract is None
+
+
+@pytest.mark.parametrize(("sec_type", "exchange", "trading_class", "right", "issuer", "outcome", "payout"), [
+    ("OPT", "FORECASTX", "FF", "C", "FORECASTX", "YES", 1.0),
+    ("FOP", "CME", "ECNQ", "P", "CME", "NO", 100.0),
+])
+async def test_event_contract_quote_discloses_documented_terms_but_keeps_execution_blocked(
+    sec_type, exchange, trading_class, right, issuer, outcome, payout,
+):
+    from types import SimpleNamespace
+
+    contract = Contract(secType=sec_type, conId=123, symbol="FF", currency="USD",
+                        exchange=exchange, tradingClass=trading_class, right=right, multiplier="1")
+    details = SimpleNamespace(
+        contract=contract,
+        eventContract1="event metadata",
+        eventContractDescription1="question details",
+        eventContractDescription2="settlement details",
+    )
+    ticker = Ticker()
+    ticker.bid, ticker.bidSize = 0.4, 1
+    ticker.ask, ticker.askSize = 0.45, 1
+
+    async def quote(**kwargs):
+        return contract, details, ticker, "live"
+
+    service = TradingService(Settings(env="test"))
+    service._client = SimpleNamespace(generic_contract_quote=quote)
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange=exchange))
+
+    context = result.event_contract
+    assert context is not None
+    assert (context.issuer, context.outcome) == (issuer, outcome)
+    assert context.payout_at_expiry_if_in_the_money == payout
+    assert context.payout_currency == "USD"
+    assert context.bid_ask_semantics == (
+        "highest_bid_and_buy_yes_ask" if issuer == "FORECASTX" else "cme_option_style"
+    )
+    assert context.order_type == "LMT"
+    assert context.time_in_force == ["DAY", "GTC", "IOC"]
+    assert context.short_selling_permitted is False and context.execution_enabled is False
+    assert result.bid == 0.4 and result.ask == 0.45
+    assert "question details" not in result.model_dump_json()
+
+
+async def test_unclassified_event_metadata_has_no_payout_or_execution_support():
+    from types import SimpleNamespace
+
+    contract = Contract(secType="FOP", conId=123, symbol="XYZ", currency="USD",
+                        exchange="OTHER", tradingClass="UNKNOWN", right="C")
+    details = SimpleNamespace(contract=contract, eventContract1="opaque event metadata")
+    ticker = Ticker()
+    ticker.bid, ticker.bidSize = 1, 1
+    ticker.ask, ticker.askSize = 2, 1
+
+    async def quote(**kwargs):
+        return contract, details, ticker, "live"
+
+    service = TradingService(Settings(env="test"))
+    service._client = SimpleNamespace(generic_contract_quote=quote)
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange="OTHER"))
+
+    assert result.event_contract is not None
+    assert result.event_contract.issuer == "UNKNOWN"
+    assert result.event_contract.payout_at_expiry_if_in_the_money is None
+    assert result.event_contract.bid_ask_semantics == "raw_broker_fields"
+    assert result.event_contract.execution_enabled is False
 
 
 @pytest.mark.asyncio
@@ -95,7 +163,7 @@ async def test_generic_quote_routes_each_advertised_security_type(sec_type):
     client.is_connected = lambda: True
     client.discover_contracts = discover
     client.request_market_data = market_data
-    resolved, _, mode = await client.generic_contract_quote(con_id=123, exchange="SMART")
+    resolved, _, _, mode = await client.generic_contract_quote(con_id=123, exchange="SMART")
 
     assert resolved.secType == sec_type
     assert requested == [(sec_type, 1)]
@@ -144,7 +212,7 @@ async def test_generic_quote_exposes_sizes_for_signed_and_zero_prices():
     contract = Contract(secType='BOND', conId=123, symbol='BOND', currency='USD', exchange='SMART')
     service = TradingService(Settings(env='test'))
     async def quote(**kwargs):
-        return contract, ticker, 'delayed'
+        return contract, ContractDetails(contract=contract), ticker, 'delayed'
     service._client = SimpleNamespace(generic_contract_quote=quote)
 
     result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))
@@ -168,7 +236,7 @@ async def test_generic_quote_omits_size_when_price_or_size_is_ambiguous():
     contract = Contract(secType='STK', conId=123, symbol='XYZ', currency='USD', exchange='SMART')
     service = TradingService(Settings(env='test'))
     async def quote(**kwargs):
-        return contract, ticker, 'live'
+        return contract, ContractDetails(contract=contract), ticker, 'live'
     service._client = SimpleNamespace(generic_contract_quote=quote)
 
     result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))
@@ -188,7 +256,7 @@ async def test_generic_quote_close_only_is_available_without_two_sided_market():
     ticker.close = 7000
 
     async def quote(**kwargs):
-        return contract, ticker, 'delayed'
+        return contract, ContractDetails(contract=contract), ticker, 'delayed'
 
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(generic_contract_quote=quote)
@@ -217,7 +285,7 @@ async def test_option_model_sensitivity_uses_broker_multiplier_and_valid_delta(s
     from types import SimpleNamespace
     contract = Contract(secType=sec_type, conId=123, symbol='XYZ', currency='USD', exchange='SMART', multiplier=multiplier)
     ticker = Ticker(bid=1, ask=2, modelGreeks=OptionComputation(tickAttrib=0, delta=delta))
-    async def quote(**kwargs): return contract, ticker, mode
+    async def quote(**kwargs): return contract, ContractDetails(contract=contract), ticker, mode
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(generic_contract_quote=quote)
     result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))
@@ -233,7 +301,7 @@ async def test_option_model_sensitivity_uses_broker_multiplier_and_valid_delta(s
 async def test_option_model_sensitivity_requires_currency_and_model_greeks():
     from types import SimpleNamespace
     contract = Contract(secType='OPT', conId=123, multiplier='100', currency='')
-    async def quote(**kwargs): return contract, Ticker(), 'live'
+    async def quote(**kwargs): return contract, ContractDetails(contract=contract), Ticker(), 'live'
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(generic_contract_quote=quote)
     assert (await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='SMART'))).model_sensitivity is None
@@ -250,7 +318,7 @@ def test_quote_api_requires_read_access():
     contract = Contract(secType='STK', conId=123, symbol='XYZ', currency='USD', exchange='SMART')
     ticker = Ticker()
     ticker.bid, ticker.ask = 1, 2
-    async def quote(**kwargs): return contract, ticker, 'delayed'
+    async def quote(**kwargs): return contract, ContractDetails(contract=contract), ticker, 'delayed'
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(generic_contract_quote=quote)
     settings = Settings(_env_file=None, env='test', auth_enabled=True, auth_agent_token='read-only-test-token')
