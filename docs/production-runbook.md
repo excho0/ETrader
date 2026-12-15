@@ -53,10 +53,12 @@ Current anonymous probes of `/api/v1/health/details`,
 HTTP 401. Through the authenticated MCP connection, the bridge reports connected
 Paper mode and one managed account; the active policy reports Paper submission
 disabled, LIVE disabled, and daily exposure accounting unavailable. The contract
-capability tool reports 18 security types, of which 16 are conditional read or
-discovery paths and two are unsupported; this does not establish broker
-entitlements, complete product risk, or execution support. No account identifier
-or balance was copied here, and no order was sent.
+capability tool reports 18 security-type rows: discovery is conditional for 16
+and unsupported for the `EVENT` and `EC` aliases. Quote and risk paths vary by
+product; Paper and LIVE execution are blocked for every row, and the generic
+supported instrument adapters are stock and forex. This does not establish
+broker entitlements, complete product risk, or execution support. No account
+identifier or balance was copied here, and no order was sent.
 
 The remaining risk evidence is insufficient: account-value freshness,
 account-wide FX coverage, and broker reconciliation are unverified. An
