@@ -12,7 +12,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.services.products.capabilities import contract_capabilities
 from app.core.config import get_settings
-from app.core.errors import TradingAPIError
+from app.core.errors import TradingAPIError, TradingValidationError
 from app.core.instrument_types import InstrumentType
 from app.core.logging import configure_logging
 from app.core.security import (
@@ -1690,22 +1690,10 @@ async def submit_position_exit_oca(
     client_request_id: str | None = None,
 ) -> OrderSubmissionResponse:
     require_mcp_scopes(EXECUTE_SCOPE)
-    async with current_trading_service() as service:
-        return await service.submit_position_exit_oca(
-            PositionExitOcaRequest(
-                instrument_type=instrument_type,
-                symbol=symbol,
-                quantity=quantity,
-                take_profit_price=take_profit_price,
-                stop_loss_price=stop_loss_price,
-                exchange=exchange,
-                currency=currency,
-                primary_exchange=primary_exchange,
-                time_in_force=time_in_force,
-                requester=requester,
-                client_request_id=client_request_id,
-            )
-        )
+    raise TradingValidationError(
+        "OCA submission through MCP is disabled pending connected Paper verification of both-leg "
+        "broker acknowledgements and recovery behavior; manage existing orders through TWS or Gateway"
+    )
 
 
 @mcp.tool(
