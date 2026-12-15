@@ -1688,7 +1688,6 @@ async def submit_position_exit_oca(
     time_in_force: str = "DAY",
     requester: str | None = None,
     client_request_id: str | None = None,
-    approval_mandate_id: str | None = None,
 ) -> OrderSubmissionResponse:
     require_mcp_scopes(EXECUTE_SCOPE)
     raise TradingValidationError(

@@ -3,7 +3,7 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_mcp_oca_submission_remains_blocked_with_approved_pair_mandate(monkeypatch):
+async def test_mcp_oca_submission_is_hard_blocked_pending_paper_verification(monkeypatch):
     from app import mcp_server
     from app.core.security import EXECUTE_SCOPE
     from app.core.errors import TradingValidationError
@@ -31,7 +31,6 @@ async def test_mcp_oca_submission_remains_blocked_with_approved_pair_mandate(mon
             take_profit_price=120,
             stop_loss_price=90,
             client_request_id="oca-request",
-            approval_mandate_id="pair-mandate-secret",
         )
     assert scopes == [EXECUTE_SCOPE]
     assert not service_requested
