@@ -42,9 +42,10 @@ blockers: the active unit omits the Production overlay and protected env file,
 does not pull the digest-pinned image on each start, and enables local builds.
 This preflight did not start a candidate or change a service; the earlier
 isolated read-only candidate canary is recorded in the historical section
-below. The NixOS source configuration has been prepared to use the production
-files, but has not been rebuilt or activated. Repeat the privileged preflight
-immediately before any rollout.
+below. The NixOS source configuration has since been built successfully as
+`/nix/store/3xlzjm6bmjwfnqrcw5r3ap507wv5gbfs-nixos-system-CyberNode-26.11.20260626.e73de5b`,
+and the generated systemd unit passed `systemd-analyze verify`. The active
+generation remains `/nix/store/das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`; it has not been switched. A fresh read-only inspection still shows the loaded service using the project-local environment file and base Compose configuration. Repeat the privileged preflight immediately before any rollout.
 
 The active system is NixOS generation
 `das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
@@ -73,14 +74,15 @@ connected health result.
 
 The TWS container remains on the base Compose file, in Paper mode with
 `READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
-below the `10.51+` minimum for the `ib_async` 3.1 candidate. Draft PR #721
-(`ib_async` 3.1) is synchronized through PR #852 at head
-`a3377d83acbe8986d258ce92c5c83d1a116ab1ea`; PR #725 (signed TWS 10.53.1c
-candidate) is at head `97da641e5f9b224b88eb7c2e4738685f417dbec6`. Both passed
-Bridge CI, Analyze Python, CodeQL, and triage on those heads; image publication
-was skipped because they remain Draft. The TWS/client migration is not
-verified. Do not restart TWS until its Paper upgrade and interactive login
-are scheduled and verified.
+below the `10.51+` minimum for the `ib_async` 3.1 candidate. Draft PR
+[#721](https://github.com/excho0/ETrader/pull/721) (ib_async 3.1) and
+[#725](https://github.com/excho0/ETrader/pull/725) (signed TWS 10.53.1c
+candidate) are synchronized with current `dev`; the linked PR pages show the
+live head SHAs and check runs.
+Both passed required source CI on their latest sync; image publication was
+skipped because they remain Draft. The TWS/client migration is not verified.
+Do not restart TWS until its Paper upgrade and interactive login are
+scheduled and verified.
 
 ### Historical host metadata — 2026-12-14 (superseded by the snapshot above)
 
