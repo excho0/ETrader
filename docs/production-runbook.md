@@ -13,16 +13,16 @@ verified. Configuration flags in isolation are not a live-readiness test.
 
 ## Current candidate and rollout status — 2026-12-15
 
-The currently approved CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:51c32c5b8bec4ab5056ad94c05614e3086de856cd0c683c81402b2d92d32ae47`,
-built from merged application revision [`2cab8e31627d80635cba66cfa62321731813bf5a`](https://github.com/excho0/ETrader/commit/2cab8e31627d80635cba66cfa62321731813bf5a)
-by Bridge CI [#49561732162](https://github.com/excho0/ETrader/actions/runs/49561732162)
-after PR #843 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
-non-root container checks, and smoke checks passed. The workflow attached SLSA
-provenance and an SPDX SBOM to this digest. This is a published candidate, not
-a deployed image. The repository `dev` branch includes PR #846's systemd launch
-verification and PR #847's readiness-doc refresh; those checks and documentation
-updates did not rebuild or deploy the candidate.
+The latest CI-published candidate is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:b35113c72c27e28dab6d976af7e9bb4bf3ff62d93afb8b21f674009915452838`,
+built from merged application revision [`960c6543e21d61b02c69dad1c2c388c79f1da3d2`](https://github.com/excho0/ETrader/commit/960c6543e21d61b02c69dad1c2c388c79f1da3d2)
+by post-merge Bridge CI [#49583723492](https://github.com/excho0/ETrader/actions/runs/49583723492)
+after PR #850 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
+non-root container checks, and smoke checks passed. The workflow attached
+[provenance](https://github.com/excho0/ETrader/attestations/81709977) and an
+[SPDX SBOM](https://github.com/excho0/ETrader/attestations/81710022) to this
+digest. This is a published candidate, not a deployed image or a Paper-verified
+TWS migration.
 
 The latest sanitized host inspection on 2026-12-15 found the active bridge still
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, bound
@@ -74,13 +74,13 @@ connected health result.
 The TWS container remains on the base Compose file, in Paper mode with
 `READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
 below the `10.51+` minimum for the `ib_async` 3.1 candidate. PR #721
-(`ib_async` 3.1) is at head `83031e4b907b5d404e8035608a33fe98d22d34f9` and PR
+(`ib_async` 3.1) is at head `0abaa93b03507ee28eadb77e336e94b519661408` and PR
 #725 (signed TWS 10.53.1c candidate) is at head
-`363f73d5fe106c9e855bdd0a176d5b50e53023ae`; both target `dev` at
-`91a810bbdcf594e04ce1989e8e0d14769d801636`. Both are Draft. Their recorded
-base commit predates PR #840; refresh both branches before comparing CI or
-considering review. The TWS/client migration is not verified. Do not restart
-TWS until its Paper upgrade and interactive login are scheduled and verified.
+`26c8b7807a54790760952ef4a84afbdde7b0640e`; both target `dev` at
+`960c6543e21d61b02c69dad1c2c388c79f1da3d2`. Both are Draft and pass Bridge CI,
+Analyze Python, CodeQL, and triage on these heads. The TWS/client migration is
+not verified. Do not restart TWS until its Paper upgrade and interactive login
+are scheduled and verified.
 
 ### Historical host metadata — 2026-12-14 (superseded by the snapshot above)
 
