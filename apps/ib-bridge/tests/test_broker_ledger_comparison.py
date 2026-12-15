@@ -1,10 +1,14 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.core.config import Settings
 from app.models.trading import BrokerExecutionObservation, BrokerExecutionSnapshot
 from app.services.risk.broker_intake import compare_stock_observations, ingest_stock_observations
 from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
+from app.services.trading import TradingService
 
 NOW = datetime(2026, 12, 8, 12, tzinfo=UTC)
 
@@ -94,3 +98,80 @@ def test_comparison_rejects_future_execution_without_modifying_ledger(ledger):
     with pytest.raises(LedgerError, match='later than its observation'):
         compare_stock_observations(ledger, snapshot(execution('stored.01'), future), account='DU1')
     assert ledger.snapshot('DU1', NOW) == before
+
+
+def test_read_only_ledger_comparison_does_not_change_database_or_return_ids(tmp_path):
+    path = tmp_path / 'ledger.sqlite'
+    writable = DailyExposureLedger(str(path), broker_mode='paper')
+    writable.configure('DU1', 'USD', 'America/New_York')
+    ingest_stock_observations(writable, snapshot(execution('private-id.01')), account='DU1')
+    before_bytes = path.read_bytes()
+    before_stat = path.stat()
+
+    readonly = DailyExposureLedger(str(path), broker_mode='paper', read_only=True)
+    result = compare_stock_observations(readonly, snapshot(execution('private-id.01')), account='DU1')
+
+    assert result['exact_evidence_count'] == 1
+    assert path.read_bytes() == before_bytes
+    assert path.stat().st_size == before_stat.st_size
+    assert path.stat().st_mtime_ns == before_stat.st_mtime_ns
+    with pytest.raises(LedgerError, match='read-only'):
+        readonly.configure('DU1', 'USD', 'America/New_York')
+
+
+def test_read_only_open_does_not_create_missing_ledger(tmp_path):
+    path = tmp_path / 'missing.sqlite'
+    with pytest.raises(LedgerError):
+        DailyExposureLedger(str(path), broker_mode='paper', read_only=True)
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_service_comparison_is_counts_only_and_never_authorizes(tmp_path):
+    path = tmp_path / 'daily-exposure-paper.sqlite3'
+    ledger = DailyExposureLedger(str(path), broker_mode='paper')
+    ledger.configure('DU1', 'USD', 'America/New_York')
+    ingest_stock_observations(ledger, snapshot(execution('private-id.01')), account='DU1')
+    service = TradingService(Settings(env='test', data_dir=str(tmp_path)))
+    service.get_broker_execution_snapshot = AsyncMock(return_value=snapshot(execution('private-id.01')))
+
+    response = await service.get_broker_ledger_comparison(requested_account='DU1')
+    public = response.model_dump()
+
+    assert response.exact_evidence_count == 1
+    assert response.history_complete is False
+    assert response.reconciled is False
+    assert response.authorizes_trading is False
+    assert response.authorizes_live_execution is False
+    assert 'private-id.01' not in str(public)
+    assert 'account' not in public
+
+
+def test_http_broker_ledger_comparison_requires_read_access():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api.routes.trading import router
+    from app.core.config import get_settings
+    from app.models.trading import BrokerLedgerComparisonResponse
+
+    app = FastAPI()
+    app.state.trading_service = SimpleNamespace(
+        get_broker_ledger_comparison=AsyncMock(return_value=BrokerLedgerComparisonResponse(
+            broker_mode='paper', broker_observed_at=NOW, compared_at=NOW,
+            observed_count=0, local_total_count=0, exact_evidence_count=0,
+            observed_not_recorded_count=0, conflicting_count=0, local_not_observed_count=0,
+            samples_truncated=False,
+        )),
+    )
+    app.include_router(router)
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None, env='test', auth_enabled=True, auth_agent_token='read-only-test-token',
+    )
+
+    with TestClient(app) as http:
+        assert http.get('/trading/orders/executions/ledger-comparison').status_code == 401
+        response = http.get('/trading/orders/executions/ledger-comparison',
+                            headers={'Authorization': 'Bearer read-only-test-token'})
+    assert response.status_code == 200
+    assert response.json()['authorizes_live_execution'] is False

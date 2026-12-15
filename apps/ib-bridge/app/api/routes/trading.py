@@ -62,6 +62,7 @@ from app.models.trading import (
     OptionChainsResponse,
     ExecutionReportResponse,
     BrokerExecutionSnapshot,
+    BrokerLedgerComparisonResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
     HistoricalBarsResponse,
@@ -374,6 +375,16 @@ async def broker_execution_snapshot(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> BrokerExecutionSnapshot:
     return await trading_service.get_broker_execution_snapshot(requested_account=account)
+
+
+@router.get("/orders/executions/ledger-comparison", response_model=BrokerLedgerComparisonResponse,
+            description="Compare one bounded broker observation with local stock execution evidence; never reconciles or authorizes trading.")
+async def broker_ledger_comparison(
+    account: str | None = Query(default=None, min_length=1, max_length=64),
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> BrokerLedgerComparisonResponse:
+    return await trading_service.get_broker_ledger_comparison(requested_account=account)
 
 
 @router.get("/orders/history", response_model=list[OrderLifecycleEventResponse])
