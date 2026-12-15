@@ -243,7 +243,9 @@ async def market_depth_venues(limit: int = 100) -> MarketDepthVenuesResponse:
 @mcp.tool(
     name="trading_generic_contract_quote",
     title="Quote a broker contract",
-    description="Request market data for one qualified broker contract ID; excludes combo and continuous-future IDs. Does not enable order execution.",
+    description=("Request market data for one qualified broker contract ID; excludes combo and continuous-future IDs. "
+                 "`quote_available` may reflect a close only; inspect `has_two_sided_market` for both bid and ask. "
+                 "No freshness or execution permission is implied."),
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
     structured_output=True,
 )

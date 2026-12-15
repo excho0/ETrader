@@ -406,8 +406,10 @@ and never validates a price or authorizes execution.
 `POST /api/v1/trading/contracts/quote` and MCP `trading_generic_contract_quote`
 request a read-only quote by uniquely resolved contract ID and exchange, with a
 delayed-data fallback. Combo and continuous-future IDs are excluded from this
-generic path. Quote availability and freshness depend on IBKR permissions and
-reported data mode; a quote does not imply risk or order-execution support.
+generic path. `quote_available` can be true for a close-only observation. The
+separate `has_two_sided_market` flag is true only when both bid and ask prices
+are present. Neither flag establishes size, freshness, entitlement, risk or
+order-execution support; check the values and data mode directly.
 Nonpositive bid, ask and last prices require a positive broker size to be
 reported. The displayed values do not establish execution-time freshness.
 Option model, bid, ask and last Greeks are returned separately when IBKR has
