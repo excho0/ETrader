@@ -301,6 +301,29 @@ class GenericContractQuoteRequest(BaseModel):
     exchange: str = Field(min_length=1, max_length=64)
 
 
+class EventContractQuoteContext(BaseModel):
+    """Documented event-contract terms; never an execution authorization."""
+    issuer: Literal["FORECASTX", "CME", "UNKNOWN"]
+    outcome: Literal["YES", "NO"] | None = None
+    payout_at_expiry_if_in_the_money: float | None = None
+    payout_currency: str | None = None
+    bid_ask_semantics: Literal[
+        "highest_bid_and_buy_yes_ask",
+        "cme_option_style",
+        "raw_broker_fields",
+    ]
+    order_type: Literal["LMT"] = "LMT"
+    time_in_force: list[Literal["DAY", "GTC", "IOC"]] = Field(default_factory=lambda: ["DAY", "GTC", "IOC"])
+    short_selling_permitted: Literal[False] = False
+    sell_reduction_method: Literal["buy_opposite_contract", "reduce_existing_only", "unknown"]
+    execution_enabled: Literal[False] = False
+    notice: str = (
+        "IBKR event-contract terms are shown for context only. Product-specific risk, broker permissions, "
+        "settlement handling and execution remain unverified; this quote does not authorize an order. "
+        "For ForecastEx, bid is Highest Bid and ask is Buy YES Now; these are not generic buy/sell sides."
+    )
+
+
 class MarketDepthVenue(BaseModel):
     exchange: str
     sec_type: str
@@ -413,6 +436,7 @@ class GenericContractQuoteResponse(BaseModel):
     ask_greeks: OptionGreeks | None = None
     last_greeks: OptionGreeks | None = None
     model_sensitivity: OptionModelSensitivity | None = None
+    event_contract: EventContractQuoteContext | None = None
     quote_available: bool
     has_two_sided_market: bool = Field(
         description=("True only when both bid and ask prices are present. This does not establish size, "
