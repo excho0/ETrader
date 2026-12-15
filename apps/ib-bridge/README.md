@@ -371,9 +371,20 @@ Additional broker-supplied fields include security identifiers, underlying and
 expiration metadata, price magnifiers, optional delta-neutral components and
 bond details. Bond flags with the library's default false and a zero coupon are
 reported unknown because absence cannot be distinguished from an actual value.
-IBKR may omit fields or require entitlements; discovery does not validate order
-eligibility, pricing, contract risk or execution. See the [IBKR contract details
-reference](https://interactivebrokers.github.io/tws-api/classIBApi_1_1ContractDetails.html).
+For a bond, pass its CUSIP as the contract `symbol` with `sec_type: "BOND"`,
+`exchange: "SMART"`, and the trading currency. A discovery query looks like:
+
+```json
+{"sec_type": "BOND", "symbol": "<CUSIP>", "exchange": "SMART", "currency": "USD"}
+```
+
+IBKR documents this BOND-specific symbol convention; it is separate from the
+optional `sec_id` and `sec_id_type` fields. Bond detail fields are limited by
+IBKR's market-data licensing, so an omitted field is not proof that the value
+is absent. IBKR may also require entitlements; discovery does not validate order
+eligibility, pricing, contract risk or execution. See the [IBKR bond contract
+documentation](https://www.interactivebrokers.com/docs/tws-api/contracts/bonds) and
+[contract details reference](https://www.interactivebrokers.com/docs/tws-api/doc/contracts/details).
 The stock and FX qualification paths require one broker result with a valid
 contract ID and matching product type, symbol and currency. Comparison ignores
 case and surrounding whitespace, but does not infer symbol aliases; a broker
