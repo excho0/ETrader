@@ -154,6 +154,7 @@ async def test_generic_quote_exposes_sizes_for_signed_and_zero_prices():
     assert (result.last, result.last_size) == (-3, 4)
     assert result.close is None
     assert result.quote_available
+    assert result.has_two_sided_market
 
 
 @pytest.mark.asyncio
@@ -175,6 +176,27 @@ async def test_generic_quote_omits_size_when_price_or_size_is_ambiguous():
     assert result.bid is None and result.bid_size is None
     assert result.ask == 5 and result.ask_size is None
     assert result.last == 2 and result.last_size == 3
+    assert not result.has_two_sided_market
+
+
+@pytest.mark.asyncio
+async def test_generic_quote_close_only_is_available_without_two_sided_market():
+    from types import SimpleNamespace
+
+    contract = Contract(secType='IND', conId=123, symbol='SPX', currency='USD', exchange='CBOE')
+    ticker = Ticker()
+    ticker.close = 7000
+
+    async def quote(**kwargs):
+        return contract, ticker, 'delayed'
+
+    service = TradingService(Settings(env='test'))
+    service._client = SimpleNamespace(generic_contract_quote=quote)
+    result = await service.get_generic_contract_quote(GenericContractQuoteRequest(con_id=123, exchange='CBOE'))
+
+    assert result.quote_available
+    assert result.close == 7000
+    assert not result.has_two_sided_market
 
 
 @pytest.mark.parametrize(('sec_type', 'multiplier', 'delta', 'mode', 'expected'), [
@@ -226,7 +248,9 @@ def test_quote_api_requires_read_access():
     from app.core.config import get_settings
 
     contract = Contract(secType='STK', conId=123, symbol='XYZ', currency='USD', exchange='SMART')
-    async def quote(**kwargs): return contract, Ticker(bid=1, ask=2), 'delayed'
+    ticker = Ticker()
+    ticker.bid, ticker.ask = 1, 2
+    async def quote(**kwargs): return contract, ticker, 'delayed'
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(generic_contract_quote=quote)
     settings = Settings(_env_file=None, env='test', auth_enabled=True, auth_agent_token='read-only-test-token')
@@ -240,6 +264,7 @@ def test_quote_api_requires_read_access():
                              headers={'Authorization': 'Bearer read-only-test-token'})
     assert response.status_code == 200
     assert response.json()['data_mode'] == 'delayed'
+    assert response.json()['has_two_sided_market'] is True
     assert 'freshness' in response.json()['notice']
 
 
