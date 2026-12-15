@@ -447,6 +447,102 @@ async def test_event_contract_or_unverified_short_put_metadata_has_no_numeric_sc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('sec_type', 'quantity', 'right'), [
+    ('OPT', 1, 'C'), ('OPT', -1, 'C'), ('FOP', 1, 'P'), ('FOP', -1, 'C'),
+])
+async def test_event_metadata_suppresses_generic_option_scenarios_for_all_positions(sec_type, quantity, right):
+    contract = SimpleNamespace(conId=42, symbol='EVENT', currency='USD', secType=sec_type,
+                               multiplier='100', right=right, strike=50)
+    position = SimpleNamespace(account='DU1', contract=contract, position=quantity, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=quantity,
+                                marketPrice=2.5, marketValue=quantity * 250)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+        async def contract_details(self, requested):
+            assert requested is contract
+            return SimpleNamespace(
+                contract=SimpleNamespace(conId=42, secType=sec_type, currency='USD', right=right,
+                                         strike=50, multiplier='100'),
+                eventContract1='temperature', eventContractDescription1='Above threshold',
+                eventContractDescription2='Will the temperature exceed the threshold?',
+            )
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.option_downside_scenario == 'event_contract_payoff_unmodeled'
+    assert item.option_downside_estimate is None
+    assert item.estimated_notional is None and item.notional_base_currency is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sec_type', ['OPT', 'FOP'])
+async def test_option_metadata_failure_suppresses_generic_long_mark_scenario(sec_type):
+    contract = SimpleNamespace(conId=42, symbol='UNCLASSIFIED', currency='USD', secType=sec_type,
+                               multiplier='100', right='C', strike=50)
+    position = SimpleNamespace(account='DU1', contract=contract, position=1, avgCost=10)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=1,
+                                marketPrice=2.5, marketValue=250)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+        async def contract_details(self, _requested): return None
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.option_downside_scenario == 'option_contract_classification_unverified'
+    assert item.option_downside_estimate is None
+
+
+@pytest.mark.asyncio
+async def test_option_metadata_observation_is_bounded_and_unobserved_rows_get_no_scenario():
+    positions = []
+    portfolio = []
+    for contract_id in range(1, 35):
+        contract = SimpleNamespace(conId=contract_id, symbol=f'OPT{contract_id}', currency='USD',
+                                   secType='OPT', multiplier='100', right='C', strike=50)
+        positions.append(SimpleNamespace(account='DU1', contract=contract, position=1, avgCost=10))
+        portfolio.append(SimpleNamespace(account='DU1', contract=contract, position=1,
+                                         marketPrice=2.5, marketValue=250))
+
+    class Client(RiskSession):
+        details_calls = 0
+        async def positions(self): return positions
+        async def portfolio(self): return portfolio
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+        async def contract_details(self, contract):
+            self.details_calls += 1
+            return SimpleNamespace(
+                contract=contract, eventContract1='', eventContractDescription1='',
+                eventContractDescription2='',
+            )
+
+    service = TradingService(Settings(env='test'))
+    client = Client()
+    service._client = client
+    result = await service.get_portfolio_risk_snapshot()
+
+    assert client.details_calls == 32
+    assert [item.option_downside_scenario for item in result.items[:32]] == [
+        'current_long_option_mark_value'
+    ] * 32
+    assert [item.option_downside_scenario for item in result.items[32:]] == [
+        'option_contract_classification_unverified'
+    ] * 2
+    assert any('metadata observation limit exceeded' in warning for warning in result.warnings)
+
+
+@pytest.mark.asyncio
 async def test_short_put_metadata_timeout_fails_closed_within_observation_deadline():
     contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='OPT',
                                multiplier='100', right='P', strike=50)
@@ -498,7 +594,9 @@ async def test_option_downside_scenario_fails_closed_on_invalid_contract_metadat
     result = await service.get_portfolio_risk_snapshot()
 
     if sec_type == 'FOP' and attribute == 'strike':
-        assert result.items[0].option_downside_scenario == 'short_futures_option_unbounded'
+        assert result.items[0].option_downside_scenario == 'option_contract_classification_unverified'
+    elif sec_type == 'OPT' and attribute == 'strike':
+        assert result.items[0].option_downside_scenario == 'short_put_payoff_unverified'
     else:
         assert result.items[0].option_downside_scenario is None
     assert result.items[0].option_downside_estimate is None
@@ -507,7 +605,7 @@ async def test_option_downside_scenario_fails_closed_on_invalid_contract_metadat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('right', ['C', 'P'])
-async def test_short_futures_option_is_unbounded_without_known_strike(right):
+async def test_short_futures_option_without_verified_contract_metadata_has_no_scenario(right):
     contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='FOP',
                                multiplier='100', right=right, strike=float('nan'))
     position = SimpleNamespace(account='DU1', contract=contract, position=-1, avgCost=10)
@@ -525,7 +623,7 @@ async def test_short_futures_option_is_unbounded_without_known_strike(right):
     result = await service.get_portfolio_risk_snapshot()
 
     item = result.items[0]
-    assert item.option_downside_scenario == 'short_futures_option_unbounded'
+    assert item.option_downside_scenario == 'option_contract_classification_unverified'
     assert item.option_downside_estimate is None
     assert not result.valuation_complete and result.total_gross_notional is None
 
