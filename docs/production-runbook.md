@@ -14,13 +14,13 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-15
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:ccb5edadb6d4a9722ab5c528a477182ec530a626f0feedb954437aea9fba32d6`,
-built from merged application revision [`14f54afd18e54797890a659a3f366d764770ca82`](https://github.com/excho0/ETrader/commit/14f54afd18e54797890a659a3f366d764770ca82)
-by post-merge Bridge CI [#49627874666](https://github.com/excho0/ETrader/actions/runs/49627874666)
-after PR #858 merged. The full test and lint job, dependency audit, vulnerability
+`ghcr.io/excho0/etrader/ib-bridge@sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`,
+built from merged application revision [`1de51afb7f1d130a12770c703fad3ae5f2980f47`](https://github.com/excho0/ETrader/commit/1de51afb7f1d130a12770c703fad3ae5f2980f47)
+by post-merge Bridge CI [#49641550918](https://github.com/excho0/ETrader/actions/runs/49641550918)
+after PR #860 merged. The full test and lint job, dependency audit, vulnerability
 scan, non-root container check, image SBOM generation, and isolated smoke checks
-passed. The workflow attached [provenance](https://github.com/excho0/ETrader/attestations/81799901)
-and an [SPDX SBOM](https://github.com/excho0/ETrader/attestations/81800091)
+passed. The workflow attached [provenance](https://github.com/excho0/ETrader/attestations/81853643)
+and an [SPDX SBOM](https://github.com/excho0/ETrader/attestations/81853694)
 to this digest. This is a published candidate, not a deployed image or a
 Paper-verified TWS migration.
 
@@ -34,7 +34,8 @@ The effective policy nevertheless reports Paper submission disabled because
 account-value freshness, account-wide FX coverage, and broker reconciliation
 are not verified. Do not send orders through this runtime.
 
-The most recent sanitized privileged preflight on 2026-12-15 reported two
+The most recent sanitized privileged preflight on 2026-12-15, after updating
+the protected pin to this candidate, reported two
 active-runtime blockers: unknown bridge source revision and `ENV=dev`. The
 digest-pinned candidate/data check and resolved Production Compose model each
 had zero blockers. Checking the loaded `etrader-compose.service` added four
@@ -161,8 +162,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 14f54afd18e54797890a659a3f366d764770ca82 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:ccb5edadb6d4a9722ab5c528a477182ec530a626f0feedb954437aea9fba32d6 \
+  --expected-revision 1de51afb7f1d130a12770c703fad3ae5f2980f47 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
