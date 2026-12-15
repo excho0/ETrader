@@ -73,12 +73,12 @@ connected health result.
 
 The TWS container remains on the base Compose file, in Paper mode with
 `READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
-below the `10.51+` minimum for the `ib_async` 3.1 candidate. PR #721
-(`ib_async` 3.1) is at head `0abaa93b03507ee28eadb77e336e94b519661408` and PR
-#725 (signed TWS 10.53.1c candidate) is at head
-`26c8b7807a54790760952ef4a84afbdde7b0640e`. Both are Draft and passed Bridge
-CI, Analyze Python, CodeQL, and triage on those heads after PR #850 merged. PR
-#851 then changed readiness documentation only. The TWS/client migration is not
+below the `10.51+` minimum for the `ib_async` 3.1 candidate. Draft PR #721
+(`ib_async` 3.1) is synchronized through PR #852 at head
+`a3377d83acbe8986d258ce92c5c83d1a116ab1ea`; PR #725 (signed TWS 10.53.1c
+candidate) is at head `97da641e5f9b224b88eb7c2e4738685f417dbec6`. Both passed
+Bridge CI, Analyze Python, CodeQL, and triage on those heads; image publication
+was skipped because they remain Draft. The TWS/client migration is not
 verified. Do not restart TWS until its Paper upgrade and interactive login
 are scheduled and verified.
 
