@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -693,6 +695,184 @@ def _deployment_config_findings(env_file: str, broker_profile: str,
     return findings
 
 
+def _systemd_launch_findings(unit: str, env_file: str,
+                             broker_profile: str) -> list[dict[str, str]]:
+    """Verify a loaded systemd unit launches the protected production Compose model.
+
+    This inspects systemd properties and, for generated NixOS units, reads the
+    immutable wrapper script. It never executes the wrapper or reports raw unit
+    output, which can contain credentials when an operator uses inline values.
+    """
+    findings: list[dict[str, str]] = []
+
+    def add(code: str, message: str) -> None:
+        if not any(item["code"] == code for item in findings):
+            findings.append({"severity": "blocker", "code": code, "message": message})
+
+    properties: dict[str, str] = {}
+    for name in ("WorkingDirectory", "EnvironmentFiles", "ExecStart"):
+        try:
+            result = subprocess.run(
+                ["systemctl", "show", "--no-pager", f"--property={name}", "--value", unit],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            add("systemd_unit_unknown", "Could not inspect the selected systemd service safely.")
+            return findings
+        if result.returncode != 0:
+            add("systemd_unit_unknown", "Could not inspect the selected systemd service safely.")
+            return findings
+        properties[name] = (result.stdout or "").strip()
+
+    root = Path(__file__).resolve().parents[3]
+    working_directory = properties.get("WorkingDirectory", "")
+    if not working_directory or Path(working_directory).resolve() != root:
+        add("systemd_working_directory_mismatch",
+            "Systemd working directory does not match the preflight Compose checkout.")
+
+    environment_paths = set()
+    for line in properties.get("EnvironmentFiles", "").splitlines():
+        path = line.strip().split(" (", 1)[0].lstrip("-")
+        if path:
+            environment_paths.add(os.path.normpath(path))
+
+    exec_start = properties.get("ExecStart", "")
+    tokens: list[str] = []
+    try:
+        argv_match = re.search(r"\bargv\[\]=(.*?)(?:\s+;\s+[a-z_]+=|\s*\})", exec_start)
+        if argv_match:
+            tokens = shlex.split(argv_match.group(1))
+        elif exec_start:
+            tokens = shlex.split(exec_start)
+    except ValueError:
+        tokens = []
+    if not tokens:
+        add("systemd_execstart_unknown", "Systemd start command could not be parsed safely.")
+        return findings
+
+    # NixOS emits a small immutable shell wrapper as ExecStart. Read, but never
+    # execute, that wrapper and extract its single Docker Compose invocation.
+    if len(tokens) == 1 and Path(tokens[0]).name == "etrader-compose-up":
+        try:
+            wrapper = Path(tokens[0])
+            metadata = wrapper.stat()
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 131072:
+                raise OSError
+            lines = wrapper.read_text(encoding="utf-8").splitlines()
+            commands = [line.strip()[len("exec "):]
+                        for line in lines
+                        if line.strip().startswith("exec ") and "compose" in line]
+            if len(commands) != 1:
+                raise ValueError
+            tokens = shlex.split(commands[0])
+        except (OSError, UnicodeError, ValueError):
+            add("systemd_execstart_unknown", "Generated systemd Compose wrapper could not be inspected safely.")
+            return findings
+
+    compose_index = next((index for index, token in enumerate(tokens)
+                          if token == "compose" and index > 0
+                          and Path(tokens[index - 1]).name == "docker"), None)
+    if compose_index is None and tokens and Path(tokens[0]).name == "podman-compose":
+        compose_index = -1
+    if compose_index is None:
+        add("systemd_compose_command_unknown", "Systemd does not launch a recognized Compose command.")
+        return findings
+    compose_args = tokens[1:] if compose_index == -1 else tokens[compose_index + 1:]
+
+    project_directory = working_directory
+    compose_files: list[str] = []
+    command_env_files: list[str] = []
+    profiles: set[str] = set()
+    pull_policy: str | None = None
+    index = 0
+    action: str | None = None
+    action_args: list[str] = []
+    while index < len(compose_args):
+        token = compose_args[index]
+        if token in ("--project-directory", "--env-file", "-f", "--file", "--profile",
+                     "--project-name", "-p", "--pull"):
+            if index + 1 >= len(compose_args):
+                break
+            value = compose_args[index + 1]
+            if token == "--project-directory":
+                project_directory = value
+            elif token == "--env-file":
+                command_env_files.append(value)
+            elif token in ("-f", "--file"):
+                compose_files.append(value)
+            elif token == "--profile":
+                profiles.add(value)
+            elif token == "--pull":
+                pull_policy = value
+            index += 2
+            continue
+        for option, target in (("--project-directory=", "project"),
+                               ("--env-file=", "env"), ("--file=", "file"),
+                               ("--profile=", "profile"), ("--project-name=", "project-name"),
+                               ("-p=", "project-name"), ("--pull=", "pull")):
+            if token.startswith(option):
+                value = token[len(option):]
+                if target == "project":
+                    project_directory = value
+                elif target == "env":
+                    command_env_files.append(value)
+                elif target == "file":
+                    compose_files.append(value)
+                elif target == "profile":
+                    profiles.add(value)
+                elif target == "pull":
+                    pull_policy = value
+                break
+        else:
+            if token.startswith("-"):
+                add("systemd_compose_args_unknown",
+                    "Systemd Compose options could not be validated safely.")
+                return findings
+            action = token
+            action_args = compose_args[index + 1:]
+            break
+        index += 1
+
+    project_path = Path(project_directory).resolve()
+    if project_path != root:
+        add("systemd_project_directory_mismatch",
+            "Systemd Compose project directory does not match the preflight checkout.")
+
+    resolved_files = {str((project_path / value).resolve()) for value in compose_files}
+    expected_files = {str(root / "docker-compose.yml"),
+                      str(root / "docker-compose.production.yml")}
+    if expected_files != resolved_files:
+        add("systemd_production_overlay_missing",
+            "Systemd must launch exactly the base Compose file and the Production overlay.")
+
+    expected_env = os.path.normpath(env_file)
+    command_env_paths = {os.path.normpath(value) for value in command_env_files}
+    all_env_paths = environment_paths | command_env_paths
+    if (expected_env not in all_env_paths or len(all_env_paths) != 1
+            or (command_env_paths and command_env_paths != {expected_env})):
+        add("systemd_interpolation_file_mismatch",
+            "Systemd must load only the approved protected Compose interpolation file.")
+
+    expected_profile = "tws" if broker_profile == "tws" else "gw"
+    if profiles != {"mcp", expected_profile}:
+        add("systemd_profiles_mismatch",
+            "Systemd must enable only MCP and the selected Paper broker profile.")
+    if action != "up" or not ({"-d", "--detach"} & set(action_args)):
+        add("systemd_start_mode_unknown", "Systemd Compose command must start the stack in detached mode.")
+    for index, token in enumerate(action_args):
+        if token == "--pull" and index + 1 < len(action_args):
+            pull_policy = action_args[index + 1]
+        elif token.startswith("--pull="):
+            pull_policy = token.split("=", 1)[1]
+    if pull_policy != "always":
+        add("systemd_image_pull_policy_unsafe",
+            "Systemd must pull the digest-pinned production image on every start.")
+    if "--build" in action_args:
+        add("systemd_local_build_enabled", "Systemd must use the published candidate image without a local build.")
+
+    return findings
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge", default="etrader-ib-bridge")
@@ -709,6 +889,8 @@ def main() -> int:
                         help="protected Compose interpolation file; its resolved secrets are never printed")
     parser.add_argument("--broker-profile", choices=("tws", "gw"), required=True,
                         help="production Compose broker profile to validate")
+    parser.add_argument("--systemd-unit",
+                        help="also verify the loaded systemd launch configuration, e.g. etrader-compose.service")
     args = parser.parse_args()
     try:
         bridge = _inspect(args.bridge)
@@ -736,6 +918,9 @@ def main() -> int:
                 "message": "Production Compose configuration could not be resolved; verify the protected interpolation file.",
             }]
             deployment_config_resolved = False
+        systemd_findings = (_systemd_launch_findings(
+            args.systemd_unit, args.deployment_env_file, args.broker_profile)
+            if args.systemd_unit else [])
         if active_data_dir is None:
             candidate_findings.append({"severity": "blocker", "code": "active_data_mount_unknown",
                                        "message": "The active bridge data bind mount could not be identified for access verification."})
@@ -759,7 +944,13 @@ def main() -> int:
             "blocker_count": sum(item["severity"] == "blocker" for item in deployment_findings),
             "compose_model_resolved": deployment_config_resolved,
         }
-        report["findings"] = runtime_findings + candidate_findings + deployment_findings
+        report["systemd_launch"] = {
+            "unit": args.systemd_unit,
+            "checked": args.systemd_unit is not None,
+            "findings": systemd_findings,
+            "blocker_count": sum(item["severity"] == "blocker" for item in systemd_findings),
+        }
+        report["findings"] = runtime_findings + candidate_findings + deployment_findings + systemd_findings
         report["blocker_count"] = sum(
             item["severity"] == "blocker" for item in report["findings"])
         report["notice"] = (
@@ -768,7 +959,8 @@ def main() -> int:
             "validate the proposed production Compose configuration without printing its "
             "credentials. Candidate findings check the pinned image metadata and test "
             "data-directory access with a temporary no-network container; the candidate "
-            "is not started. This does not verify broker identity or behavior, entitlements, "
+            "is not started. The loaded systemd launch configuration is checked only when "
+            "--systemd-unit is supplied. This does not verify broker identity or behavior, entitlements, "
             "account values, order safety, firewall rules, host log retention, artifact "
             "signatures, or production readiness."
         )

@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import stat
 from types import SimpleNamespace
 
@@ -672,6 +673,13 @@ def test_cli_report_separates_current_runtime_from_candidate_findings(monkeypatc
                         lambda *_args, **_kwargs: [candidate_finding])
     monkeypatch.setattr(deployment_preflight, '_deployment_config_findings',
                         lambda *_args, **_kwargs: [])
+    systemd_finding = {
+        'severity': 'blocker',
+        'code': 'systemd_production_overlay_missing',
+        'message': 'Systemd must launch both the base Compose file and the Production overlay.',
+    }
+    monkeypatch.setattr(deployment_preflight, '_systemd_launch_findings',
+                        lambda *_args, **_kwargs: [systemd_finding])
     monkeypatch.setattr(sys, 'argv', [
         'deployment_preflight.py',
         '--bridge', 'active-bridge',
@@ -681,6 +689,7 @@ def test_cli_report_separates_current_runtime_from_candidate_findings(monkeypatc
         '--candidate-data-dir', '/candidate-data',
         '--deployment-env-file', '/private/production.env',
         '--broker-profile', 'tws',
+        '--systemd-unit', 'etrader-compose.service',
     ])
 
     assert deployment_preflight.main() == 1
@@ -694,9 +703,14 @@ def test_cli_report_separates_current_runtime_from_candidate_findings(monkeypatc
     assert report['candidate']['started'] is False
     assert report['deployment_candidate']['compose_model_resolved'] is True
     assert report['deployment_candidate']['broker_profile'] == 'tws'
+    assert report['systemd_launch']['checked'] is True
+    assert report['systemd_launch']['unit'] == 'etrader-compose.service'
+    assert {item['code'] for item in report['systemd_launch']['findings']} == {
+        'systemd_production_overlay_missing'}
     assert report['blocker_count'] == (
         report['current_runtime']['blocker_count'] + report['candidate']['blocker_count']
-        + report['deployment_candidate']['blocker_count'])
+        + report['deployment_candidate']['blocker_count']
+        + report['systemd_launch']['blocker_count'])
     assert 'proposed production Compose configuration' in report['notice']
 
 
@@ -851,6 +865,106 @@ def test_deployment_compose_model_uses_protected_tws_path_default(monkeypatch, t
 
     assert findings == []
     assert '/etc/etrader/ib-tws.env' in inspected
+
+
+def _systemd_properties(monkeypatch, properties):
+    def fake_run(command, **_kwargs):
+        name = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--property="))
+        return SimpleNamespace(returncode=0, stdout=properties.get(name, ""), stderr="")
+
+    monkeypatch.setattr(deployment_preflight.subprocess, "run", fake_run)
+
+
+def _systemd_exec_start(argv, path=None):
+    path = path or argv.split()[0]
+    return f"{{ path={path} ; argv[]={argv} ; ignore_errors=no }}"
+
+
+def test_systemd_preflight_accepts_generated_nixos_compose_wrapper(monkeypatch, tmp_path):
+    root = Path(deployment_preflight.__file__).resolve().parents[3]
+    wrapper = tmp_path / "etrader-compose-up"
+    wrapper.write_text(
+        "#!/bin/sh\ncd " + str(root) + "\nexec /usr/bin/docker compose "
+        f"-f {root}/docker-compose.yml -f {root}/docker-compose.production.yml "
+        "--project-name etrader --profile tws --profile mcp up -d --pull always\n",
+        encoding="utf-8",
+    )
+    _systemd_properties(monkeypatch, {
+        "WorkingDirectory": str(root),
+        "EnvironmentFiles": "/etc/etrader/production.env (ignore_errors=no)",
+        "ExecStart": _systemd_exec_start(str(wrapper)),
+    })
+
+    assert deployment_preflight._systemd_launch_findings(
+        "etrader-compose.service", "/etc/etrader/production.env", "tws") == []
+
+
+def test_systemd_preflight_accepts_checked_in_direct_compose_unit(monkeypatch):
+    root = Path(deployment_preflight.__file__).resolve().parents[3]
+    argv = (
+        f"/usr/bin/docker compose --project-directory {root} "
+        "--env-file /etc/etrader/production.env "
+        f"-f {root}/docker-compose.yml -f {root}/docker-compose.production.yml "
+        "--profile mcp --profile tws up -d --pull always --no-build"
+    )
+    _systemd_properties(monkeypatch, {
+        "WorkingDirectory": str(root),
+        "EnvironmentFiles": "",
+        "ExecStart": _systemd_exec_start(argv, "/usr/bin/docker"),
+    })
+
+    assert deployment_preflight._systemd_launch_findings(
+        "etrader-compose.service", "/etc/etrader/production.env", "tws") == []
+
+
+def test_systemd_preflight_blocks_base_compose_wrong_env_and_local_build(monkeypatch):
+    root = Path(deployment_preflight.__file__).resolve().parents[3]
+    argv = (
+        f"/usr/bin/docker compose --project-directory {root} "
+        "--env-file /home/user/etrader.env "
+        f"-f {root}/docker-compose.yml --profile mcp --profile tws up -d --build"
+    )
+    _systemd_properties(monkeypatch, {
+        "WorkingDirectory": str(root),
+        "EnvironmentFiles": "",
+        "ExecStart": _systemd_exec_start(argv, "/usr/bin/docker"),
+    })
+
+    codes = {item["code"] for item in deployment_preflight._systemd_launch_findings(
+        "etrader-compose.service", "/etc/etrader/production.env", "tws")}
+    assert {"systemd_production_overlay_missing", "systemd_interpolation_file_mismatch",
+            "systemd_local_build_enabled"} <= codes
+
+
+def test_systemd_preflight_requires_pull_always_for_candidate_image(monkeypatch):
+    root = Path(deployment_preflight.__file__).resolve().parents[3]
+    argv = (
+        f"/usr/bin/docker compose --project-directory {root} "
+        "--env-file /etc/etrader/production.env "
+        f"-f {root}/docker-compose.yml -f {root}/docker-compose.production.yml "
+        "--profile mcp --profile tws up -d --no-build"
+    )
+    _systemd_properties(monkeypatch, {
+        "WorkingDirectory": str(root),
+        "EnvironmentFiles": "",
+        "ExecStart": _systemd_exec_start(argv, "/usr/bin/docker"),
+    })
+
+    codes = {item["code"] for item in deployment_preflight._systemd_launch_findings(
+        "etrader-compose.service", "/etc/etrader/production.env", "tws")}
+    assert codes == {"systemd_image_pull_policy_unsafe"}
+
+
+def test_systemd_preflight_fails_closed_without_leaking_raw_systemctl_output(monkeypatch):
+    def failed_run(_command, **_kwargs):
+        return SimpleNamespace(returncode=1, stdout="", stderr=AGENT_SECRET)
+
+    monkeypatch.setattr(deployment_preflight.subprocess, "run", failed_run)
+    findings = deployment_preflight._systemd_launch_findings(
+        "missing.service", "/etc/etrader/production.env", "tws")
+
+    assert {item["code"] for item in findings} == {"systemd_unit_unknown"}
+    assert AGENT_SECRET not in json.dumps(findings)
 
 
 def test_deployment_compose_model_allows_explicit_paper_execution_only(monkeypatch, tmp_path):
