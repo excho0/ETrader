@@ -38,8 +38,9 @@ are not verified. Do not send orders through this runtime.
 The most recent sanitized privileged preflight on 2026-12-15 reported two
 active-runtime blockers: unknown bridge source revision and `ENV=dev`. The
 digest-pinned candidate/data check and resolved Production Compose model each
-had zero blockers. No candidate was started and no service was changed. Repeat
-the privileged preflight immediately before any rollout.
+had zero blockers. This preflight did not start a candidate or change a service;
+the earlier isolated read-only candidate canary is recorded in the historical
+section below. Repeat the privileged preflight immediately before any rollout.
 
 The active system is NixOS generation
 `das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
