@@ -158,7 +158,8 @@ sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --expected-revision 8a99c8e9d49b638948c6b54515de398b385bdec6 \
   --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:525129ded8727f631c06256217dd6626c8375c44abc1658d305ae0405c4fadec \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
-  --deployment-env-file /etc/etrader/production.env --broker-profile tws
+  --deployment-env-file /etc/etrader/production.env --broker-profile tws \
+  --systemd-unit etrader-compose.service
 ```
 
 Run as root so Docker can read the protected interpolation file. The resolved
@@ -442,7 +443,8 @@ sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --candidate-image "$candidate_image" \
   --candidate-data-dir "$candidate_data_dir" \
   --bridge etrader-ib-bridge --broker etrader-ib-tws \
-  --deployment-env-file /etc/etrader/production.env --broker-profile tws
+  --deployment-env-file /etc/etrader/production.env --broker-profile tws \
+  --systemd-unit etrader-compose.service
 ```
 
 The preflight also starts a disposable, network-isolated container with the
