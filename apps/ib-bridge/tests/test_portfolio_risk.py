@@ -481,6 +481,89 @@ async def test_event_metadata_suppresses_generic_option_scenarios_for_all_positi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('sec_type', 'exchange', 'trading_class', 'payout', 'mark', 'market_value'), [
+    ('OPT', 'FORECASTX', 'FF', 1, 0.4, 0.8),
+    ('FOP', 'CME', 'ECNQ', 100, 40, 80),
+])
+async def test_verified_long_event_contract_reports_only_bounded_current_mark_risk(
+        sec_type, exchange, trading_class, payout, mark, market_value):
+    contract = SimpleNamespace(conId=42, symbol='EVENT', currency='USD', secType=sec_type,
+                               exchange=exchange, tradingClass=trading_class, multiplier='1',
+                               right='C', strike=50)
+    position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=mark)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=2,
+                                marketPrice=mark, marketValue=market_value)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+        async def contract_details(self, requested):
+            assert requested is contract
+            details_contract = SimpleNamespace(
+                conId=42, secType=sec_type, currency='USD', exchange=exchange,
+                tradingClass=trading_class, right='C', strike=50, multiplier='1',
+            )
+            return SimpleNamespace(
+                contract=details_contract,
+                eventContract1='', eventContractDescription1='', eventContractDescription2='',
+            )
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.option_downside_scenario == 'current_long_event_mark_value'
+    assert item.option_downside_estimate == market_value
+    assert item.currency == 'USD'
+    assert item.estimated_notional is None and item.notional_base_currency is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('exchange', 'trading_class', 'quantity', 'mark', 'market_value'), [
+    ('OTHER', 'UNKNOWN', 1, 0.4, 0.4),  # Unknown issuer has no documented payout bound.
+    ('FORECASTX', 'FF', 1, 1.01, 0.8),  # Mark exceeds the ForecastEx payout.
+    ('FORECASTX', 'FF', 1, 0.4, 0.3),  # Total broker value disagrees with unit mark and multiplier.
+    ('FORECASTX', 'FF', 1, 0.4, 1.01),  # Broker position value exceeds the payout bound.
+    ('FORECASTX', 'FF', -1, 0.4, -0.4),  # Short positions remain unsupported.
+])
+async def test_event_contract_mark_risk_fails_closed_on_unknown_or_inconsistent_values(
+        exchange, trading_class, quantity, mark, market_value):
+    contract = SimpleNamespace(conId=42, symbol='EVENT', currency='USD', secType='OPT',
+                               exchange=exchange, tradingClass=trading_class, multiplier='1',
+                               right='C', strike=50)
+    position = SimpleNamespace(account='DU1', contract=contract, position=quantity, avgCost=mark)
+    portfolio = SimpleNamespace(account='DU1', contract=contract, position=quantity,
+                                marketPrice=mark, marketValue=market_value)
+
+    class Client(RiskSession):
+        async def positions(self): return [position]
+        async def portfolio(self): return [portfolio]
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+        async def contract_details(self, requested):
+            assert requested is contract
+            return SimpleNamespace(
+                contract=SimpleNamespace(
+                    conId=42, secType='OPT', currency='USD', exchange=exchange,
+                    tradingClass=trading_class, right='C', strike=50, multiplier='1',
+                ),
+                eventContract1='question', eventContractDescription1='', eventContractDescription2='',
+            )
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+    result = await service.get_portfolio_risk_snapshot()
+
+    item = result.items[0]
+    assert item.option_downside_scenario == 'event_contract_payoff_unmodeled'
+    assert item.option_downside_estimate is None
+    assert item.estimated_notional is None and item.notional_base_currency is None
+    assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('sec_type', ['OPT', 'FOP'])
 async def test_option_metadata_failure_suppresses_generic_long_mark_scenario(sec_type):
     contract = SimpleNamespace(conId=42, symbol='UNCLASSIFIED', currency='USD', secType=sec_type,
