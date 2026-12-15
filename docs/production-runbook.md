@@ -51,9 +51,9 @@ digest-pinned candidate/data check and resolved Production Compose model each
 had zero blockers. Checking the loaded `etrader-compose.service` added four
 blockers: the active unit omits the Production overlay and protected env file,
 does not pull the digest-pinned image on each start, and enables local builds.
-This preflight did not start a candidate or change a service; the earlier
-isolated read-only candidate canary is recorded in the historical section
-below. The NixOS source configuration has since been built successfully as
+This preflight did not start a candidate or change a service; the exact-digest
+read-only Paper canary result is recorded above. The NixOS source configuration
+has since been built successfully as
 `/nix/store/3xlzjm6bmjwfnqrcw5r3ap507wv5gbfs-nixos-system-CyberNode-26.11.20260626.e73de5b`,
 and the generated systemd unit passed `systemd-analyze verify`. The active
 generation remains `/nix/store/das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`; it has not been switched. A fresh read-only inspection still shows the loaded service using the project-local environment file and base Compose configuration. Repeat the privileged preflight immediately before any rollout.
@@ -61,9 +61,17 @@ generation remains `/nix/store/das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-Cyb
 The active system is NixOS generation
 `das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
 The effective persistent journal policy is capped at 4 GiB, 100 files, and 90
-days; the last sanitized disk-usage check reported about 3.9 GiB. The bridge and
-TWS containers use Docker's rotating `local` log driver at 10 MiB × 5 files.
-No journal or application-log contents were read or deleted.
+days; the 2026-12-15 disk-usage check reported 3.9 GiB. The bridge and TWS
+containers use Docker's rotating `local` log driver at 10 MiB × 5 files.
+
+A metadata-only ACL audit found 74 journal files owned by `root:systemd-journal`
+with mode `0640` and no world-read permission. Their ACLs grant effective read
+to the `wheel` group; the current host login is a member of that group. This
+allows host administrators to read journal records, even though the
+`systemd-journal` group itself has no members. No journal or application-log
+contents were read, copied, or deleted, and no ACL or mode was changed. Older
+records still require a handling review because previous bridge logging may
+have included sensitive broker data.
 
 Current anonymous probes of `/api/v1/health/details`,
 `/api/v1/trading/contracts/capabilities`, and MCP `initialize` each returned
