@@ -730,14 +730,17 @@ For types other than stocks and forex, `instrument_type` is null. Matched
 `IND`, `CRYPTO`, `FUND`, `BOND`, and spot `CMDTY` positions; supported non-FX
 CFDs use their matched mark and broker-confirmed underlying type. This is a
 marked-value estimate, not a product-specific loss bound. Other types remain
-unmodeled for aggregate exposure and keep valuation incomplete. IBKR exposes
-ForecastEx, Kalshi, and CME event contracts as `OPT`; matching broker contract
-details are checked for event metadata across up to 32 unique `OPT` and `FOP`
-positions. Event payout and settlement remain unmodeled, and an event contract
-or an option without verified classification receives no numeric option
-scenario. Event contract discovery or quotes therefore do not establish a
-payout bound or execution approval. Combination IDs are not matched by ID
-alone because different leg sets may share the same ID.
+unmodeled for aggregate exposure and keep valuation incomplete. IBKR documents
+ForecastEx event contracts as `OPT` on `FORECASTX` and CME event contracts as
+`FOP` on a CME venue. Matching contract details are checked for event
+classification across up to 32 unique `OPT` and `FOP` positions. An identified
+long event position may report its matched broker market value as current
+marked premium at risk only when its currency, mark, issuer and total value fit
+the documented payout bound. Short, unknown-issuer, mismatched or out-of-bound
+positions receive no numeric event estimate. This does not model event
+settlement or total portfolio risk, and it does not establish snapshot
+freshness, payout certainty, or execution approval. Combination IDs are not
+matched by ID alone because different leg sets may share the same ID.
 
 The broker reconciliation endpoint is an observational comparison, not proof
 of reconciliation: its order IDs can collide across clients, account scope and
