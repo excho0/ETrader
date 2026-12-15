@@ -11,7 +11,7 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
-## Current candidate and rollout status — 2026-12-14
+## Current candidate and rollout status — 2026-12-15
 
 The latest CI-published candidate is
 `ghcr.io/excho0/etrader/ib-bridge@sha256:525129ded8727f631c06256217dd6626c8375c44abc1658d305ae0405c4fadec`,
@@ -20,18 +20,26 @@ by Bridge CI [#49300503303](https://github.com/excho0/ETrader/actions/runs/49300
 after PR #828 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
 non-root container checks, and smoke checks passed. The workflow attached SLSA
 provenance and an SPDX SBOM to this digest. This is a published candidate, not
-a deployed image.
+a deployed image. The repository `dev` branch has since advanced to
+`91a810bbdcf594e04ce1989e8e0d14769d801636`; this docs and automation work did
+not rebuild or deploy the candidate.
 
-The active bridge is running from the base `docker-compose.yml` as
+The latest unprivileged runtime recheck on 2026-12-15 confirms the active bridge
+is running from the base `docker-compose.yml` as
 `etrader-ib-bridge:local`, with no source revision label. It is bound only to
 host loopback. A sanitized container inspection found `AUTH_ENABLED=false`,
-`MCP_HTTP_LOCALHOST_AUTH_BYPASS=true`, no configured bridge auth tokens,
+`MCP_HTTP_LOCALHOST_AUTH_BYPASS=true`,
 `IB_TARGET_MODE=paper`, `IB_READ_ONLY=false`, and
 `ALLOW_PAPER_ORDERS=true`; LIVE submission is disabled. Unauthenticated GETs to
 health-details and contract-capabilities return HTTP 200. The Paper order
 setting therefore exposes the local REST control surface without authentication
 to other processes on this host. Do not treat this configuration as
 Production-ready or send orders through it.
+
+The privileged preflight has not been rerun today. Its last successful result,
+from 2026-12-14, reported 14 active-runtime blockers and zero candidate-image,
+data-access, or proposed-deployment blockers. The 2026-12-15 preflight command
+is waiting for host authentication; no service was changed while waiting.
 
 The public health endpoint reports ready, but MCP calls do not work: initialize
 and tool listing are reachable, while tool calls fail with
@@ -46,11 +54,14 @@ monetary values were printed; no order was sent.
 The TWS container remains on the base Compose file, in Paper mode with
 `READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
 below the `10.51+` minimum for the `ib_async` 3.1 candidate. PR #721
-(`ib_async` 3.1) and PR #725 (signed TWS 10.53.1c candidate) are synchronized
-with `dev`; tests, Analyze Python, CodeQL and triage pass on both. Both remain
-Draft pending coordinated read-only Paper verification; the TWS/client migration
-has not been validated. Do not restart TWS until the Paper upgrade and
-interactive login are scheduled and verified.
+(`ib_async` 3.1) is at head `83031e4b907b5d404e8035608a33fe98d22d34f9` and PR
+#725 (signed TWS 10.53.1c candidate) is at head
+`363f73d5fe106c9e855bdd0a176d5b50e53023ae`; both target `dev` at
+`91a810bbdcf594e04ce1989e8e0d14769d801636`. Bridge CI, CodeQL and PR triage
+pass on both. Both remain Draft pending coordinated connected read-only Paper
+verification and independent account comparison; the TWS/client migration has
+not been validated. Do not restart TWS until the Paper upgrade and interactive
+login are scheduled and verified.
 
 ### Host metadata check — 2026-12-14
 
