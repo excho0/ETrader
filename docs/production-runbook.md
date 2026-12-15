@@ -14,15 +14,25 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-15
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:ccb5edadb6d4a9722ab5c528a477182ec530a626f0feedb954437aea9fba32d6`,
-built from merged application revision [`14f54afd18e54797890a659a3f366d764770ca82`](https://github.com/excho0/ETrader/commit/14f54afd18e54797890a659a3f366d764770ca82)
-by post-merge Bridge CI [#49627874666](https://github.com/excho0/ETrader/actions/runs/49627874666)
-after PR #858 merged. The full test and lint job, dependency audit, vulnerability
+`ghcr.io/excho0/etrader/ib-bridge@sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`,
+built from merged application revision [`1de51afb7f1d130a12770c703fad3ae5f2980f47`](https://github.com/excho0/ETrader/commit/1de51afb7f1d130a12770c703fad3ae5f2980f47)
+by post-merge Bridge CI [#49641550918](https://github.com/excho0/ETrader/actions/runs/49641550918)
+after PR #860 merged. The full test and lint job, dependency audit, vulnerability
 scan, non-root container check, image SBOM generation, and isolated smoke checks
-passed. The workflow attached [provenance](https://github.com/excho0/ETrader/attestations/81799901)
-and an [SPDX SBOM](https://github.com/excho0/ETrader/attestations/81800091)
+passed. The workflow attached [provenance](https://github.com/excho0/ETrader/attestations/81853643)
+and an [SPDX SBOM](https://github.com/excho0/ETrader/attestations/81853694)
 to this digest. This is a published candidate, not a deployed image or a
-Paper-verified TWS migration.
+Paper-verified TWS/client migration.
+
+A disposable canary of this exact digest was run on 2026-12-15 with an explicit
+Paper target, `IB_READ_ONLY=true`, Paper and LIVE submission disabled, a unique
+client ID, read-only root filesystem, tmpfs-only data, and a loopback-only HTTP
+bind. Authenticated readiness returned `ready`, connected Paper mode, and one
+managed account. One read-only SPY daily-history request returned a single bar.
+The canary was stopped and removed; the active bridge and TWS were not changed
+or restarted. This verifies startup and one generic stock-history request only;
+it does not independently verify account identity, account-value freshness,
+reconciliation, other product types, execution, or the TWS/`ib_async` migration.
 
 The latest sanitized host inspection on 2026-12-15 found the active bridge still
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, bound
@@ -34,15 +44,16 @@ The effective policy nevertheless reports Paper submission disabled because
 account-value freshness, account-wide FX coverage, and broker reconciliation
 are not verified. Do not send orders through this runtime.
 
-The most recent sanitized privileged preflight on 2026-12-15 reported two
+The most recent sanitized privileged preflight on 2026-12-15, after updating
+the protected pin to this candidate, reported two
 active-runtime blockers: unknown bridge source revision and `ENV=dev`. The
 digest-pinned candidate/data check and resolved Production Compose model each
 had zero blockers. Checking the loaded `etrader-compose.service` added four
 blockers: the active unit omits the Production overlay and protected env file,
 does not pull the digest-pinned image on each start, and enables local builds.
-This preflight did not start a candidate or change a service; the earlier
-isolated read-only candidate canary is recorded in the historical section
-below. The NixOS source configuration has since been built successfully as
+This preflight did not start a candidate or change a service; the exact-digest
+read-only Paper canary result is recorded above. The NixOS source configuration
+has since been built successfully as
 `/nix/store/3xlzjm6bmjwfnqrcw5r3ap507wv5gbfs-nixos-system-CyberNode-26.11.20260626.e73de5b`,
 and the generated systemd unit passed `systemd-analyze verify`. The active
 generation remains `/nix/store/das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`; it has not been switched. A fresh read-only inspection still shows the loaded service using the project-local environment file and base Compose configuration. Repeat the privileged preflight immediately before any rollout.
@@ -50,9 +61,17 @@ generation remains `/nix/store/das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-Cyb
 The active system is NixOS generation
 `das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
 The effective persistent journal policy is capped at 4 GiB, 100 files, and 90
-days; the last sanitized disk-usage check reported about 3.9 GiB. The bridge and
-TWS containers use Docker's rotating `local` log driver at 10 MiB × 5 files.
-No journal or application-log contents were read or deleted.
+days; the 2026-12-15 disk-usage check reported 3.9 GiB. The bridge and TWS
+containers use Docker's rotating `local` log driver at 10 MiB × 5 files.
+
+A metadata-only ACL audit found 74 journal files owned by `root:systemd-journal`
+with mode `0640` and no world-read permission. Their ACLs grant effective read
+to the `wheel` group; the current host login is a member of that group. This
+allows host administrators to read journal records, even though the
+`systemd-journal` group itself has no members. No journal or application-log
+contents were read, copied, or deleted, and no ACL or mode was changed. Older
+records still require a handling review because previous bridge logging may
+have included sensitive broker data.
 
 Current anonymous probes of `/api/v1/health/details`,
 `/api/v1/trading/contracts/capabilities`, and MCP `initialize` each returned
@@ -161,8 +180,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 14f54afd18e54797890a659a3f366d764770ca82 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:ccb5edadb6d4a9722ab5c528a477182ec530a626f0feedb954437aea9fba32d6 \
+  --expected-revision 1de51afb7f1d130a12770c703fad3ae5f2980f47 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
