@@ -14,15 +14,15 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-15
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:b35113c72c27e28dab6d976af7e9bb4bf3ff62d93afb8b21f674009915452838`,
-built from merged application revision [`960c6543e21d61b02c69dad1c2c388c79f1da3d2`](https://github.com/excho0/ETrader/commit/960c6543e21d61b02c69dad1c2c388c79f1da3d2)
-by post-merge Bridge CI [#49583723492](https://github.com/excho0/ETrader/actions/runs/49583723492)
-after PR #850 merged. Bridge CI, the full test job, CodeQL, vulnerability scan,
-non-root container checks, and smoke checks passed. The workflow attached
-[provenance](https://github.com/excho0/ETrader/attestations/81709977) and an
-[SPDX SBOM](https://github.com/excho0/ETrader/attestations/81710022) to this
-digest. This is a published candidate, not a deployed image or a Paper-verified
-TWS migration.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:6f71b1ff7da8964459a11bd254e5e3cc053c8b057ac9c4d95e5bacecaada17e1`,
+built from merged application revision [`6a2d5123c91bc9cb9d76b97408f2d0571344cf3a`](https://github.com/excho0/ETrader/commit/6a2d5123c91bc9cb9d76b97408f2d0571344cf3a)
+by post-merge Bridge CI [#49620248532](https://github.com/excho0/ETrader/actions/runs/49620248532)
+after PR #856 merged. The full test and lint job, dependency audit, vulnerability
+scan, non-root container check, image SBOM generation, and isolated smoke checks
+passed. The workflow attached [provenance](https://github.com/excho0/ETrader/attestations/81799901)
+and an [SPDX SBOM](https://github.com/excho0/ETrader/attestations/81800091)
+to this digest. This is a published candidate, not a deployed image or a
+Paper-verified TWS migration.
 
 The latest sanitized host inspection on 2026-12-15 found the active bridge still
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, bound
@@ -161,8 +161,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 2cab8e31627d80635cba66cfa62321731813bf5a \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:51c32c5b8bec4ab5056ad94c05614e3086de856cd0c683c81402b2d92d32ae47 \
+  --expected-revision 6a2d5123c91bc9cb9d76b97408f2d0571344cf3a \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:6f71b1ff7da8964459a11bd254e5e3cc053c8b057ac9c4d95e5bacecaada17e1 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
