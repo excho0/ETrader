@@ -1,9 +1,19 @@
 # Paper deployment hardening migration
 
-This is a proposed, operator-coordinated migration, not a record that the running
-system has been changed. The existing deployment has been observed with public
-host bindings and disabled authentication. Confirm its current state first.
-Do not use this procedure to enable real-money orders.
+This is a proposed, operator-coordinated migration, not a record that the
+running system has been changed. It was written for an earlier deployment with
+public host bindings and disabled authentication; that is not the current host
+state. The 2026-12-15 checks found loopback-only bindings, enabled token
+authentication, disabled localhost bypasses, and HTTP 401 for anonymous REST
+and MCP initialization. Confirm current state with the
+[production runbook](production-runbook.md) and a fresh privileged preflight
+before choosing any rollout procedure. Do not use this procedure to enable
+real-money orders.
+
+This migration path intentionally leaves the bridge read-only and Paper order
+submission off. The current policy also blocks Paper submissions pending
+account-value freshness, complete FX coverage, and broker reconciliation; this
+document does not remove those gates.
 
 ## Before the maintenance window
 
@@ -162,11 +172,14 @@ to the running deployment.
 
 ## Copying the existing bridge data to a new UID-owned directory
 
-The current host directory is owned by a different UID/GID from the candidate
-image. Do not change the original directory's ownership. Once a maintenance window
-is approved and the recovery risk has been reviewed, copy the
-stopped bridge data into a separate directory and validate the copy before
-changing the protected Compose environment file:
+Use this copy procedure only if the selected data directory fails the
+candidate's ownership, mode, or read/write preflight checks. On the current host,
+`/home/void/.local/share/etrader/ib-bridge` is mode `0700`, owned by UID/GID
+`10001:10001`; the 2026-12-15 candidate preflight passed its data-access check.
+No data copy or path change is currently needed. Keep the original directory's
+ownership unchanged. For a future migration that requires a new directory,
+schedule a maintenance window and review the recovery risk before copying the
+stopped bridge data into a separate target:
 
 1. Record the active source mount and choose a new, empty target on the same
    host. Verify the target is on the intended filesystem and that Docker's user
