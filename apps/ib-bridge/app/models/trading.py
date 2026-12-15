@@ -1133,13 +1133,14 @@ class PortfolioRiskItem(BaseModel):
         'current_long_option_mark_value', 'short_put_strike_notional', 'short_call_unbounded',
         'short_futures_option_unbounded', 'current_long_warrant_mark_value',
         'short_warrant_downside_unmodeled', 'event_contract_payoff_unmodeled',
+        'current_long_event_mark_value',
         'short_put_payoff_unverified', 'option_contract_classification_unverified',
         'current_long_iopt_market_value', 'short_iopt_downside_unmodeled'
     ] | None = Field(default=None, description=(
         "Conditional per-position OPT/FOP/WAR/IOPT scenario only; does not represent total risk, margin, freshness, or order approval."
     ))
     option_downside_estimate: float | None = Field(default=None, description=(
-        "Scenario amount in contract currency. OPT/FOP scenarios require matching broker details that classify the contract; event contracts and unclassified options have no numeric scenario. Long standard OPT/FOP/WAR positions use current mark value; long IOPT uses matched broker market value. Short standard OPT puts use strike notional. FOP shorts are marked unbounded, and short WAR/IOPT downside is unmodeled."
+        "Scenario amount in contract currency. OPT/FOP scenarios require matching broker details that classify the contract. A long identified ForecastEx/CME event position may report its matched broker market value as current marked premium at risk only when the mark and value fit documented payout bounds; it does not model settlement or authorize trading. Long standard OPT/FOP/WAR positions use current mark value; long IOPT uses matched broker market value. Short standard OPT puts use strike notional. FOP shorts are marked unbounded, and short WAR/IOPT downside is unmodeled."
     ))
     futures_pnl_per_price_point: float | None = Field(default=None, description=(
         "Signed P&L sensitivity for a one-price-point move, in the contract currency; not total futures risk or margin."
