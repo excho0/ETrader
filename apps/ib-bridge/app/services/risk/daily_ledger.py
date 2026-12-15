@@ -109,17 +109,30 @@ class DailyExposureLedger:
     class alone to authorize live orders.
     """
 
-    def __init__(self, path: str, *, broker_mode: str):
+    def __init__(self, path: str, *, broker_mode: str, read_only: bool = False):
         if not isinstance(broker_mode, str) or broker_mode not in {"paper", "live"}:
             raise LedgerError("An explicit paper or live broker mode is required")
         self._broker_mode = broker_mode
-        self._initializing = True
+        self._read_only = read_only
+        self._initializing = not read_only
         # Require a pre-provisioned private directory. Do not follow symlinks or
         # silently alter permissions on existing files.
         self.path = os.path.abspath(os.fspath(path))
         target = Path(self.path)
         _secure_directory(target.parent)
         _check_sidecars(target)
+        if read_only:
+            info = _secure_regular(target)
+            self._identity = (info.st_dev, info.st_ino)
+            self._initializing = False
+            with self._read_transaction() as db:
+                tables = {row[0] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'")}
+                required = {"exposure_ledger_identity", "exposure_account", "exposure_reservation",
+                            "exposure_fill", "exposure_fill_evidence"}
+                if not required.issubset(tables):
+                    raise LedgerError("Execution ledger schema is unavailable")
+            return
         try:
             fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
         except FileExistsError:
@@ -174,6 +187,8 @@ class DailyExposureLedger:
 
     @contextmanager
     def _transaction(self):
+        if self._read_only:
+            raise LedgerError("This ledger was opened read-only")
         self._assert_file_identity()
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         try:
@@ -186,6 +201,29 @@ class DailyExposureLedger:
             self._assert_file_identity()
             self._assert_mode_identity(db)
             db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    @contextmanager
+    def _read_transaction(self):
+        """Open one consistent SQLite snapshot without creating or changing files."""
+        self._assert_file_identity()
+        _check_sidecars(Path(self.path))
+        uri = Path(self.path).as_uri() + "?mode=ro"
+        db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        try:
+            self._assert_file_identity()
+            db.execute("PRAGMA query_only=ON")
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN")
+            self._assert_mode_identity(db)
+            yield db
+            self._assert_file_identity()
+            self._assert_mode_identity(db)
+            db.rollback()
         except BaseException:
             db.rollback()
             raise
@@ -322,7 +360,7 @@ class DailyExposureLedger:
         missing: list[str] = []
         conflicting: list[str] = []
         exact = found = 0
-        with self._transaction() as db:
+        with self._read_transaction() as db:
             _, timezone = self._config(db, account)
             local_roots: dict[str, str] = {}
             local_count = 0
@@ -386,7 +424,7 @@ class DailyExposureLedger:
                 db.execute("UPDATE exposure_reservation SET status=?, terminal_at=? WHERE account=? AND request_id=?", (status, at.astimezone(UTC).isoformat(), account, request_id))
 
     def snapshot(self, account: str, at: datetime) -> dict[str, object]:
-        with self._transaction() as db:
+        with self._read_transaction() as db:
             currency, timezone = self._config(db, account)
             day = _day(at, timezone)
             reserved, filled = self._totals(db, account, day)

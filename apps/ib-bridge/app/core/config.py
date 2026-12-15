@@ -153,6 +153,8 @@ class Settings(BaseSettings):
     log_backup_count: int = Field(default=5, ge=1)
     database_path_paper: str | None = None
     database_path_live: str | None = None
+    daily_exposure_ledger_path_paper: str | None = None
+    daily_exposure_ledger_path_live: str | None = None
 
     @field_validator("log_file_name")
     @classmethod
@@ -265,6 +267,17 @@ class Settings(BaseSettings):
         if explicit:
             return explicit
         return str(Path(self.data_dir) / f"trading-{resolved_mode}.sqlite3")
+
+    def resolved_daily_exposure_ledger_path(self, mode: Literal["paper", "live"] | None = None) -> str:
+        resolved_mode = mode or self.resolved_database_mode()
+        explicit = (
+            self.daily_exposure_ledger_path_paper
+            if resolved_mode == "paper"
+            else self.daily_exposure_ledger_path_live
+        )
+        if explicit:
+            return explicit
+        return str(Path(self.data_dir) / f"daily-exposure-{resolved_mode}.sqlite3")
 
     def resolved_log_dir(self) -> str:
         if self.log_dir:
