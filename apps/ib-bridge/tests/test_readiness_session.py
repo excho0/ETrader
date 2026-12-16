@@ -9,7 +9,7 @@ from app.services.trading import TradingService
 @pytest.mark.asyncio
 @pytest.mark.parametrize('state', ['stable', 'disconnect', 'reconnect', 'account_error', 'empty', 'duplicate', 'blank', 'unknown_mode', 'wrong_mode'])
 async def test_readiness_does_not_combine_sessions_or_claim_trading_readiness(state):
-    service = TradingService(Settings(env='test'))
+    service = TradingService(Settings(env='test', build_revision='0123456789abcdef0123456789abcdef01234567'))
     client = SimpleNamespace(_session_generation=1, connected=True, connected_mode='paper',
                              connected_host='127.0.0.1', connected_port=7497)
     if state == 'unknown_mode':
@@ -36,6 +36,7 @@ async def test_readiness_does_not_combine_sessions_or_claim_trading_readiness(st
     service._client = client
     service._approval_queue_count = lambda: 0
     result = await service.readiness()
+    assert result.build_revision == '0123456789abcdef0123456789abcdef01234567'
     assert 'does not establish' in result.notice
     if state == 'stable':
         assert result.status == 'ready' and result.connected_mode == 'paper' and result.managed_accounts == ['DU_TEST']

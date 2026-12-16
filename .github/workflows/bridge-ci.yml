@@ -101,6 +101,11 @@ jobs:
       - name: Build container
         if: steps.image_inputs.outputs.changed == 'true'
         run: docker build --build-arg "SOURCE_REVISION=$GITHUB_SHA" -t etrader-bridge-ci .
+      - name: Verify source revision in the built runtime
+        if: steps.image_inputs.outputs.changed == 'true'
+        run: |
+          docker run --rm --network none -e EXPECTED_BUILD_REVISION="$GITHUB_SHA" etrader-bridge-ci \
+            python -c 'import os; from app.core.config import Settings; expected=os.environ["EXPECTED_BUILD_REVISION"]; actual=Settings().build_revision; assert actual == expected, f"build revision mismatch: {actual!r}"'
       - name: Scan container for high and critical vulnerabilities
         if: steps.image_inputs.outputs.changed == 'true'
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
