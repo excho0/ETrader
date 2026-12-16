@@ -1129,6 +1129,12 @@ class PortfolioRiskItem(BaseModel):
     estimated_mark_price: float | None = None
     broker_market_value: float | None = None
     estimated_notional: float | None = None
+    estimated_notional_basis: Literal[
+        'broker_market_value', 'futures_mark_times_multiplier', 'cfd_mark_times_quantity'
+    ] | None = Field(default=None, description=(
+        "Basis for the estimated_notional value. Futures use absolute quantity × broker mark × contract multiplier "
+        "as a gross-notional proxy, not as margin, maximum loss, or verified freshness."
+    ))
     option_downside_scenario: Literal[
         'current_long_option_mark_value', 'short_put_strike_notional', 'short_call_unbounded',
         'short_futures_option_unbounded', 'current_long_warrant_mark_value',
