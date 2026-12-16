@@ -12,6 +12,17 @@
   check out, build, or execute pull-request code. Assignment failures for
   external authors are reported as warnings. Stacked-PR guidance avoids
   reflecting untrusted branch names into comments.
+- This public repository has an explicit GitHub Actions event policy for
+  `.github/workflows/pr-triage.yml`, allowing only `pull_request_target`.
+  `.github/workflows/project-status.yml` has a separate policy allowing only
+  its declared `pull_request_target` and `issues` events. GitHub's default
+  policy blocks `pull_request_target` in affected public repositories unless
+  an applicable policy explicitly allows it. Keep each exception scoped to
+  the exact workflow path and required events. The policy is repository
+  configuration, not versioned YAML, so verify it in GitHub's Actions policy
+  settings or REST API after repository migration or policy changes. Both
+  workflows inspect event metadata only and must never check out, build, or
+  execute pull-request code.
 - Issue triage runs when an issue is opened or reopened. It adds conservative
   keyword-based labels, attempts to assign an eligible author, and posts a
   checklist once. It is deterministic, not an AI analysis of the report. The
