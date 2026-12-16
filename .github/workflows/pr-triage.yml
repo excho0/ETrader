@@ -1,17 +1,20 @@
 name: Pull request triage
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, reopened, synchronize]
 permissions:
   contents: read
   pull-requests: write
   issues: write
+concurrency:
+  group: pull-request-triage-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
 jobs:
   triage:
-    # Fork PRs have a read-only token. Never run fork code with write access.
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
+      # pull_request_target runs this trusted base-branch workflow. Do not add
+      # checkout, build, or execution of pull request code to this job.
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
       - name: Explain non-default PR targets
         if: github.event.action == 'opened' || github.event.action == 'reopened'
@@ -34,7 +37,7 @@ jobs:
               owner,
               repo,
               issue_number: context.issue.number,
-              body: `${marker}\nThis PR targets \`${baseBranch}\`, while the repository default branch is \`${defaultBranch}\`. If this is intentionally stacked, link the parent PR and state the merge order so the change can be tracked through to \`${defaultBranch}\`. Otherwise, change the base branch to \`${defaultBranch}\`.`
+              body: `${marker}\nThis PR targets a non-default branch. If it is intentionally stacked, link the parent PR and state the merge order so the change can be tracked through to the repository default branch. Otherwise, change the base branch to the repository default branch.`
             });
       - name: Assign author when permitted
         if: github.event.action == 'opened' && github.event.pull_request.user.type != 'Bot' && toJSON(github.event.pull_request.assignees) == '[]'
