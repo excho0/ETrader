@@ -11,6 +11,7 @@ class PublicHealthResponse(BaseModel):
 class ReadinessResponse(BaseModel):
     status: str
     connected: bool
+    build_revision: str = "unknown"
     target_mode: Literal["paper", "live", "auto"]
     connected_mode: Literal["paper", "live"] | None = None
     host: str

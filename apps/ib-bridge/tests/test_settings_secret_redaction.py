@@ -69,6 +69,17 @@ def test_field_validation_errors_remove_input_and_keep_field_location(invalid):
     assert captured.value.errors()[0]["loc"][0] == next(iter(invalid))
 
 
+def test_build_revision_accepts_only_unknown_or_full_git_sha_without_echoing_invalid_value():
+    assert Settings(_env_file=None).build_revision == "unknown"
+    revision = "0123456789abcdef0123456789abcdef01234567"
+    assert Settings(_env_file=None, build_revision=revision).build_revision == revision
+
+    invalid_value = "private-build-label"
+    with pytest.raises(ValidationError) as captured:
+        Settings(_env_file=None, build_revision=invalid_value)
+    assert_redacted(captured.value, invalid_value)
+
+
 def test_malformed_json_does_not_expose_raw_body():
     raw = '{"auth_agent_token":"' + AGENT + '","auth_execute_token":"' + EXECUTE + '", BAD'
     with pytest.raises(ValidationError) as captured:

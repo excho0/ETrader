@@ -9,6 +9,7 @@ WORKDIR /app
 
 ARG SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.revision=$SOURCE_REVISION
+ENV BUILD_REVISION=$SOURCE_REVISION
 
 RUN apt-get update && \
     apt-get upgrade -y --with-new-pkgs --no-install-recommends && \
