@@ -8,7 +8,7 @@ import asyncio
 import copy
 import math
 import struct
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -83,11 +83,11 @@ class BoundedExecutions:
 class CompletedOrderRecord:
     """Minimal completed-order identity; never retain arbitrary broker payloads."""
 
-    account: str
+    account: str = field(repr=False)
     order_id: int
     permanent_id: int
     client_id: int
-    order_reference: str
+    order_reference: str = field(repr=False)
     contract_id: int
     status: str
 

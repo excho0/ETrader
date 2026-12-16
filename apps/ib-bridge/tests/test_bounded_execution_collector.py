@@ -126,6 +126,8 @@ async def test_completed_order_collector_keeps_only_bounded_identity_fields():
     assert result.orders[0].order_reference == "opaque-ref"
     assert result.orders[0].account == "DU1" and result.orders[0].status == "Filled"
     assert result.orders[0].contract_id == 123
+    assert "DU1" not in repr(result.orders[0])
+    assert "opaque-ref" not in repr(result.orders[0])
 
 
 async def test_completed_order_collector_fails_closed_on_unbounded_identity():
