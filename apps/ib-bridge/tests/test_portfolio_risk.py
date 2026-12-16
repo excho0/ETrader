@@ -109,6 +109,7 @@ async def test_portfolio_uses_broker_value_and_live_quote_to_convert_to_base(mon
     assert not result.broker_snapshot_verified
     assert result.base_currency == "ILS"
     assert result.items[0].estimated_notional == pytest.approx(221.18)
+    assert result.items[0].estimated_notional_basis == 'broker_market_value'
     assert result.total_gross_notional == pytest.approx(221.18 * 3.4)
     assert result.items[0].concentration_percent == pytest.approx(221.18 * 3.4 / 3380574.43 * 100)
     assert result.items[0].fx_conversion_source == "live_paper_quote"
@@ -273,7 +274,7 @@ async def test_portfolio_discrepancies_do_not_report_complete_valuation():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('security_type', ['OPT', 'FUT', 'FOP', 'EVENT', 'BAG', 'CASH', 'FOREX', 'UNKNOWN'])
-async def test_risk_snapshot_represents_other_products_without_claiming_exposure(security_type):
+async def test_risk_snapshot_represents_other_products_with_product_specific_notional_rules(security_type):
     contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType=security_type, multiplier='100')
     position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=10)
     portfolio = SimpleNamespace(account='DU1', contract=contract, position=2, marketPrice=11, marketValue=22)
@@ -292,10 +293,17 @@ async def test_risk_snapshot_represents_other_products_without_claiming_exposure
     else:
         assert item.instrument_type is None
     assert item.sec_type == security_type and item.con_id == 42
-    assert item.multiplier == '100' and item.estimated_notional is None and item.notional_base_currency is None
+    assert item.multiplier == '100'
+    if security_type == 'FUT':
+        assert item.estimated_notional == pytest.approx(2200)
+        assert item.estimated_notional_basis == 'futures_mark_times_multiplier'
+        assert item.notional_base_currency == pytest.approx(2200)
+        assert result.valuation_complete and result.total_gross_notional == pytest.approx(2200)
+    else:
+        assert item.estimated_notional is None and item.notional_base_currency is None
+        assert not result.valuation_complete and result.total_gross_notional is None
+        assert any('not established' in warning for warning in result.warnings)
     assert item.broker_market_value == (None if security_type == 'BAG' else 22)
-    assert not result.valuation_complete and result.total_gross_notional is None
-    assert any('not established' in warning for warning in result.warnings)
 
 
 @pytest.mark.asyncio
@@ -712,12 +720,17 @@ async def test_short_futures_option_without_verified_contract_metadata_has_no_sc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('quantity', 'multiplier', 'sensitivity'), [(2, '50', 100), (-3, '12.5', -37.5)])
-async def test_futures_risk_reports_signed_per_point_sensitivity(quantity, multiplier, sensitivity):
+@pytest.mark.parametrize(('quantity', 'multiplier', 'mark', 'sensitivity', 'notional'), [
+    (2, '50', 100, 100, 10000),
+    (-3, '12.5', 100, -37.5, 3750),
+    (2, '5', -12, 10, 120),
+    (-2, '5', 0, -10, 0),
+])
+async def test_futures_risk_reports_signed_sensitivity_and_marked_notional_proxy(quantity, multiplier, mark, sensitivity, notional):
     contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='FUT', multiplier=multiplier)
     position = SimpleNamespace(account='DU1', contract=contract, position=quantity, avgCost=10)
     portfolio = SimpleNamespace(account='DU1', contract=contract, position=quantity,
-                                marketPrice=100, marketValue=0)
+                                marketPrice=mark, marketValue=0)
     class Client(RiskSession):
         async def positions(self): return [position]
         async def portfolio(self): return [portfolio]
@@ -729,8 +742,10 @@ async def test_futures_risk_reports_signed_per_point_sensitivity(quantity, multi
 
     item = result.items[0]
     assert item.futures_pnl_per_price_point == sensitivity
-    assert item.estimated_notional is None and item.notional_base_currency is None
-    assert not result.valuation_complete and result.total_gross_notional is None
+    assert item.estimated_notional == pytest.approx(notional)
+    assert item.estimated_notional_basis == 'futures_mark_times_multiplier'
+    assert item.notional_base_currency == pytest.approx(notional)
+    assert result.valuation_complete and result.total_gross_notional == pytest.approx(notional)
 
 
 @pytest.mark.asyncio
@@ -748,7 +763,38 @@ async def test_futures_price_sensitivity_fails_closed_on_invalid_multiplier():
     result = await service.get_portfolio_risk_snapshot()
 
     assert result.items[0].futures_pnl_per_price_point is None
+    assert result.items[0].estimated_notional is None
+    assert result.items[0].estimated_notional_basis is None
     assert not result.valuation_complete and result.total_gross_notional is None
+
+
+@pytest.mark.asyncio
+async def test_futures_gross_notional_requires_a_unique_matching_broker_mark():
+    contract = SimpleNamespace(conId=42, symbol='EXAMPLE', currency='USD', secType='FUT', multiplier='50')
+    position = SimpleNamespace(account='DU1', contract=contract, position=2, avgCost=10)
+    unmarked = SimpleNamespace(account='DU1', contract=contract, position=2, marketPrice=None, marketValue=0)
+    matching = SimpleNamespace(account='DU1', contract=contract, position=2, marketPrice=100, marketValue=0)
+
+    class Client(RiskSession):
+        rows = [unmarked]
+        async def positions(self): return [position]
+        async def portfolio(self): return self.rows
+        async def account_summary(self): return [value('NetLiquidation', 10000, 'USD')]
+
+    service = TradingService(Settings(env='test'))
+    service._client = Client()
+
+    missing_mark = await service.get_portfolio_risk_snapshot()
+    assert missing_mark.items[0].estimated_notional is None
+    assert missing_mark.items[0].estimated_notional_basis is None
+    assert not missing_mark.valuation_complete
+    assert any('uniquely matched broker mark' in warning for warning in missing_mark.warnings)
+
+    Client.rows = [matching, matching]
+    duplicate_row = await service.get_portfolio_risk_snapshot()
+    assert duplicate_row.items[0].estimated_notional is None
+    assert duplicate_row.items[0].estimated_notional_basis is None
+    assert not duplicate_row.valuation_complete
 
 
 @pytest.mark.asyncio
