@@ -27,8 +27,8 @@ data-directory blockers. It reported two active-runtime blockers, one unresolved
 protected Compose configuration, and four loaded-systemd-unit blockers because
 the current user cannot read `/etc/etrader/production.env`. A privileged
 preflight is still required to verify that protected model. The candidate is not
-deployed and has not been Paper-canary tested against the candidate TWS/client
-migration.
+deployed. A local disposable canary of the `ib_async` 3.1 branch was attempted
+against the active TWS and failed its API version check, as recorded below.
 
 A historical disposable canary of the preceding candidate
 (`sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`)
@@ -53,6 +53,20 @@ after the checks. This verifies basic connectivity and capability reporting
 against the current TWS only; it does not establish per-contract entitlements,
 data completeness, product risk, or compatibility with the separate `ib_async`
 3.1/TWS 10.53 migration. No order or cancellation was sent.
+
+On 2026-12-16, the exact head of Draft PR #721 was built locally as a non-root,
+read-only Paper canary with both order switches disabled, ephemeral auth tokens,
+tmpfs-only state, and no published ports. The container reached the active TWS
+API endpoint, but the `ib_async` 3.1 handshake rejected server version 203
+because its minimum is 226. Readiness remained disconnected and risk and
+reconciliation observations were unavailable. The canary was stopped and
+auto-removed; no order or cancellation was sent. The result does not test the
+separate TWS image proposed in PR #725.
+
+The remote OCI config for PR #725's exact pinned image
+(`ghcr.io/gnzsnz/tws-rdesktop:10.53.1c@sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`)
+reports version `10.53` and `IB_GATEWAY_VERSION=10.53.1c`. This verifies image
+metadata only. The image has not been started or connected to the Paper account.
 
 The latest privileged preflight was for the preceding image, not the candidate
 above. It reported two active-runtime blockers: the running bridge image has
@@ -133,16 +147,15 @@ test remain outstanding. These checks are separate from authentication and a
 connected health result.
 
 The TWS container remains on the base Compose file, in Paper mode with
-`READ_ONLY_API=no`; its latest independently recorded version is `10.37.1q`,
-below the `10.51+` minimum for the `ib_async` 3.1 candidate. Draft PR
-[#721](https://github.com/excho0/ETrader/pull/721) (ib_async 3.1) and
-[#725](https://github.com/excho0/ETrader/pull/725) (signed TWS 10.53.1c
-candidate) are synchronized with current `dev`; the linked PR pages show the
-live head SHAs and check runs.
-Both passed required source CI on their latest sync; image publication was
-skipped because they remain Draft. The TWS/client migration is not verified.
-Do not restart TWS until its Paper upgrade and interactive login are
-scheduled and verified.
+`READ_ONLY_API=no`. The running image metadata reports version `10.37`, and the
+`ib_async` 3.1 canary received server version 203, below the client's minimum
+226. Draft PR [#721](https://github.com/excho0/ETrader/pull/721) updates the
+client library. Draft PR [#725](https://github.com/excho0/ETrader/pull/725)
+pins the TWS 10.53.1c image whose OCI metadata was checked above. Both passed
+required source CI on their latest sync; image publication was skipped because
+they remain Draft. The migrated TWS has not been started or logged into. Do not
+restart TWS until its Paper upgrade and interactive login are scheduled and
+verified.
 
 ### Historical host metadata — 2026-12-14 (superseded by the snapshot above)
 
