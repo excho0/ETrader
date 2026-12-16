@@ -24,15 +24,33 @@ verified against the expected repository workflow, source ref, and revision.
 This is a published candidate, not a deployed image, protected-host-preflight
 result, or Paper-verified TWS/client migration.
 
-A disposable canary of the preceding candidate
+A historical disposable canary of the preceding candidate
 (`sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`)
 was run on 2026-12-15 with an explicit Paper target, `IB_READ_ONLY=true`, Paper and LIVE submission
 disabled, a unique client ID, read-only root filesystem, tmpfs-only data, and a
 loopback-only HTTP bind. Authenticated readiness returned `ready`, connected
 Paper mode, and one managed account. One read-only SPY daily-history request
 returned a single bar. That canary was stopped and removed; it did not use or
-validate the current digest. The current candidate still needs a fresh
-protected-host preflight and a separate read-only Paper compatibility check.
+validate the current digest.
+
+On 2026-12-16 the current digest-pinned candidate
+(`sha256:2e8f9ba8cfde0554a06394b76e80fdcd9a63d3517e405eceb349adadc2fbaa83`,
+revision `1dae42be1f301f98f24c60d6da793f5686e8995b`) completed a separate
+disposable Paper canary. It ran read-only with Paper and LIVE submission
+disabled, ephemeral random auth tokens, a unique client ID, a read-only root
+filesystem, tmpfs-only state, and no published ports. Authenticated health
+returned ready/connected Paper with one managed account. Account risk returned
+a request-scoped snapshot with one visible position and zero visible open
+orders; broker-value freshness remained unverified and Paper submission stayed
+disabled. The capability endpoint returned 18 rows. The container was removed
+after the checks. This verifies basic connectivity and capability reporting
+against the current TWS only; it does not establish per-contract entitlements,
+data completeness, product risk, or compatibility with the separate `ib_async`
+3.1/TWS 10.53 migration. No order or cancellation was sent.
+
+The current candidate still needs a fresh protected-host preflight before any
+rollout. It has not been deployed, and the running service remains on the local
+development image.
 
 The latest sanitized host inspection (2026-12-16) still finds the active bridge
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, with
