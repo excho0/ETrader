@@ -110,6 +110,40 @@ async def test_unclassified_event_metadata_has_no_payout_or_execution_support():
     assert result.event_contract.execution_enabled is False
 
 
+@pytest.mark.parametrize(("sec_type", "exchange", "trading_class", "expected_issuer"), [
+    ("OPT", "FORECASTX", "FF", "FORECASTX"),
+    ("FOP", "CME", "ECNQ", "CME"),
+    ("EC", "CME", "ECNQ", None),
+])
+async def test_event_quote_classification_uses_tws_sec_type_and_trading_class(
+    sec_type, exchange, trading_class, expected_issuer,
+):
+    from types import SimpleNamespace
+
+    contract = Contract(secType=sec_type, conId=123, symbol="FF", currency="USD",
+                        exchange=exchange, tradingClass=trading_class, right="C")
+    details = SimpleNamespace(contract=contract)
+    ticker = Ticker()
+    ticker.bid, ticker.bidSize = 0.4, 1
+    ticker.ask, ticker.askSize = 0.45, 1
+
+    async def quote(**kwargs):
+        return contract, details, ticker, "live"
+
+    service = TradingService(Settings(env="test"))
+    service._client = SimpleNamespace(generic_contract_quote=quote)
+    result = await service.get_generic_contract_quote(
+        GenericContractQuoteRequest(con_id=123, exchange=exchange),
+    )
+
+    if expected_issuer is None:
+        assert result.event_contract is None
+    else:
+        assert result.event_contract is not None
+        assert result.event_contract.issuer == expected_issuer
+        assert result.event_contract.execution_enabled is False
+
+
 @pytest.mark.asyncio
 async def test_generic_quote_rejects_ambiguous_and_combo_contracts():
     client = IBGatewayClient(Settings(env="test"))
