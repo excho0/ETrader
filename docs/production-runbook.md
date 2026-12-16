@@ -11,28 +11,28 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
-## Current candidate and rollout status — 2026-12-15
+## Current candidate and rollout status — 2026-12-16
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`,
-built from merged application revision [`1de51afb7f1d130a12770c703fad3ae5f2980f47`](https://github.com/excho0/ETrader/commit/1de51afb7f1d130a12770c703fad3ae5f2980f47)
-by post-merge Bridge CI [#49641550918](https://github.com/excho0/ETrader/actions/runs/49641550918)
-after PR #860 merged. The full test and lint job, dependency audit, vulnerability
-scan, non-root container check, image SBOM generation, and isolated smoke checks
-passed. The workflow attached [provenance](https://github.com/excho0/ETrader/attestations/81853643)
-and an [SPDX SBOM](https://github.com/excho0/ETrader/attestations/81853694)
-to this digest. This is a published candidate, not a deployed image or a
-Paper-verified TWS/client migration.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:2e8f9ba8cfde0554a06394b76e80fdcd9a63d3517e405eceb349adadc2fbaa83`,
+built from merged `dev` revision [`1dae42be1f301f98f24c60d6da793f5686e8995b`](https://github.com/excho0/ETrader/commit/1dae42be1f301f98f24c60d6da793f5686e8995b)
+by post-merge Bridge CI [#49679253216](https://github.com/excho0/ETrader/actions/runs/49679253216)
+after PR #868 merged. Bridge CI, dependency and vulnerability scans, non-root
+container checks, image SBOM generation, and isolated smoke checks passed. The
+image manifest is available in GHCR; provenance and SPDX SBOM attestations were
+verified against the expected repository workflow, source ref, and revision.
+This is a published candidate, not a deployed image, protected-host-preflight
+result, or Paper-verified TWS/client migration.
 
-A disposable canary of this exact digest was run on 2026-12-15 with an explicit
-Paper target, `IB_READ_ONLY=true`, Paper and LIVE submission disabled, a unique
-client ID, read-only root filesystem, tmpfs-only data, and a loopback-only HTTP
-bind. Authenticated readiness returned `ready`, connected Paper mode, and one
-managed account. One read-only SPY daily-history request returned a single bar.
-The canary was stopped and removed; the active bridge and TWS were not changed
-or restarted. This verifies startup and one generic stock-history request only;
-it does not independently verify account identity, account-value freshness,
-reconciliation, other product types, execution, or the TWS/`ib_async` migration.
+A disposable canary of the preceding candidate
+(`sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`)
+was run on 2026-12-15 with an explicit Paper target, `IB_READ_ONLY=true`, Paper and LIVE submission
+disabled, a unique client ID, read-only root filesystem, tmpfs-only data, and a
+loopback-only HTTP bind. Authenticated readiness returned `ready`, connected
+Paper mode, and one managed account. One read-only SPY daily-history request
+returned a single bar. That canary was stopped and removed; it did not use or
+validate the current digest. The current candidate still needs a fresh
+protected-host preflight and a separate read-only Paper compatibility check.
 
 The latest sanitized host inspection on 2026-12-15 found the active bridge still
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, bound
