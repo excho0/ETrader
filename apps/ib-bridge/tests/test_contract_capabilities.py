@@ -90,7 +90,7 @@ def test_event_contract_types_have_guarded_discovery_and_read_capabilities():
         assert "ib_async contract factory exposes EVENT and EC" in capability.notes[0]
         assert "ambiguous payout" in capability.notes[1]
         assert capability.discovery == capability.generic_quote == "conditional"
-        assert capability.generic_history == capability.generic_position_pnl == "unsupported"
+        assert capability.generic_history == capability.generic_position_pnl == "conditional"
         assert capability.paper_execution == capability.live_execution == "blocked"
 
 

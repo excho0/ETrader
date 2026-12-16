@@ -24,8 +24,8 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         if product_sec_type in {"EVENT", "EC"}:
             item.discovery = "conditional"
             item.generic_quote = "conditional"
-            item.generic_history = "unsupported"
-            item.generic_position_pnl = "unsupported"
+            item.generic_history = "conditional"
+            item.generic_position_pnl = "conditional"
             item.portfolio_read = "conditional"
             item.open_orders_read = "conditional"
             item.risk_preview = "conditional"
@@ -33,7 +33,8 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.notes.append(
                 "The ib_async contract factory exposes EVENT and EC, and its qualification code notes that "
                 "IBKR may return EC together with FOP. Discovery preserves the requested SecType and the "
-                "broker-returned contract identity. Availability depends on the broker and exact identifiers."
+                "broker-returned contract identity. Generic quote, history, PnL, portfolio and order reads "
+                "are conditional on broker support, entitlements, and an exact contract identity."
             )
             item.notes.append(
                 "Risk preview classifies event metadata before producing an event scenario. Unknown, missing, "
