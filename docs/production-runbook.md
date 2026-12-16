@@ -14,15 +14,15 @@ verified. Configuration flags in isolation are not a live-readiness test.
 ## Current candidate and rollout status — 2026-12-16
 
 The latest CI-published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:2e8f9ba8cfde0554a06394b76e80fdcd9a63d3517e405eceb349adadc2fbaa83`,
-built from merged `dev` revision [`1dae42be1f301f98f24c60d6da793f5686e8995b`](https://github.com/excho0/ETrader/commit/1dae42be1f301f98f24c60d6da793f5686e8995b)
-by post-merge Bridge CI [#49679253216](https://github.com/excho0/ETrader/actions/runs/49679253216)
-after PR #868 merged. Bridge CI, dependency and vulnerability scans, non-root
-container checks, image SBOM generation, and isolated smoke checks passed. The
-image manifest is available in GHCR; provenance and SPDX SBOM attestations were
-verified against the expected repository workflow, source ref, and revision.
-This is a published candidate, not a deployed image, protected-host-preflight
-result, or Paper-verified TWS/client migration.
+`ghcr.io/excho0/etrader/ib-bridge@sha256:7fb079f19e8ddc537cf4b73f9bbc447e6cf8565523a09bf6376edb8fe87fdac4`,
+built from merged `dev` revision [`abeba4799938bede865b051a2f3eb8ed41bb8586`](https://github.com/excho0/ETrader/commit/abeba4799938bede865b051a2f3eb8ed41bb8586)
+by post-merge Bridge CI [#49740518963](https://github.com/excho0/ETrader/actions/runs/49740518963).
+The CI checks passed and published the tested image. Provenance and SPDX SBOM
+attestations for this digest were independently verified with GitHub CLI against
+the `excho0/ETrader/.github/workflows/bridge-ci.yml` signer, `refs/heads/dev`,
+and the exact source revision. This is a published candidate, not a deployed
+image, a successful protected-host preflight, or a Paper-verified TWS/client
+migration. It has not yet been run through the isolated Paper canary.
 
 A historical disposable canary of the preceding candidate
 (`sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`)
@@ -33,7 +33,7 @@ Paper mode, and one managed account. One read-only SPY daily-history request
 returned a single bar. That canary was stopped and removed; it did not use or
 validate the current digest.
 
-On 2026-12-16 the current digest-pinned candidate
+On 2026-12-16 the previous digest-pinned candidate
 (`sha256:2e8f9ba8cfde0554a06394b76e80fdcd9a63d3517e405eceb349adadc2fbaa83`,
 revision `1dae42be1f301f98f24c60d6da793f5686e8995b`) completed a separate
 disposable Paper canary. It ran read-only with Paper and LIVE submission
@@ -48,9 +48,12 @@ against the current TWS only; it does not establish per-contract entitlements,
 data completeness, product risk, or compatibility with the separate `ib_async`
 3.1/TWS 10.53 migration. No order or cancellation was sent.
 
-The current candidate still needs a fresh protected-host preflight before any
-rollout. It has not been deployed, and the running service remains on the local
-development image.
+The current candidate (`sha256:7fb079f19e8ddc537cf4b73f9bbc447e6cf8565523a09bf6376edb8fe87fdac4`)
+still needs a fresh protected-host preflight and isolated Paper canary before any
+rollout. The most recent privileged preflight was run against the previous
+candidate and therefore does not validate this digest. The current candidate has
+not been deployed, and the running service remains on the local development
+image.
 
 The latest sanitized host inspection (2026-12-16) still finds the active bridge
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, with
@@ -206,8 +209,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 1dae42be1f301f98f24c60d6da793f5686e8995b \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:2e8f9ba8cfde0554a06394b76e80fdcd9a63d3517e405eceb349adadc2fbaa83 \
+  --expected-revision abeba4799938bede865b051a2f3eb8ed41bb8586 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:7fb079f19e8ddc537cf4b73f9bbc447e6cf8565523a09bf6376edb8fe87fdac4 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
