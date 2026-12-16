@@ -30,6 +30,7 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
                and 'missing, ambiguous, or over-limit classification suppresses' in note
                for note in rows['FOP'].notes)
     assert rows['FUT'].risk_preview == rows['FOP'].risk_preview == 'conditional'
+    assert any('gross-notional proxy' in note for note in rows['FUT'].notes)
     assert rows['WAR'].risk_preview == 'conditional'
     assert rows['CFD'].risk_preview == 'conditional'
     assert rows['IND'].risk_preview == 'conditional'
