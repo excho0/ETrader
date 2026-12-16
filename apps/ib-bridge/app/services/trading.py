@@ -3158,6 +3158,7 @@ class TradingService:
             option_downside_scenario = None
             option_downside_estimate = None
             futures_pnl_per_price_point = None
+            futures_multiplier = None
             cfd_pnl_per_price_point = None
             if sec_type in {'OPT', 'FOP', 'WAR', 'IOPT'} and broker_item is not None:
                 option_right = str(getattr(position.contract, 'right', '') or '').strip().upper()
@@ -3257,7 +3258,15 @@ class TradingService:
             # Broker market value is not a product-independent gross exposure:
             # e.g. option premium and futures market value do not bound risk.
             cfd_gross_supported = sec_type == 'CFD' and underlying_sec_type in {'STK', 'IND', 'FUT', 'CMDTY'}
-            basic_type = sec_type in {'STK', 'IND', 'CRYPTO', 'FUND', 'BOND', 'CMDTY'} or cfd_gross_supported
+            futures_gross_supported = (
+                sec_type == 'FUT' and broker_item is not None
+                and estimated_mark_price is not None
+                and futures_multiplier is not None and futures_multiplier > 0
+            )
+            basic_type = (sec_type in {'STK', 'IND', 'CRYPTO', 'FUND', 'BOND', 'CMDTY'}
+                          or cfd_gross_supported or futures_gross_supported)
+            estimated_notional = None
+            estimated_notional_basis = None
             if sec_type in {'STK', 'IND', 'CRYPTO', 'FUND', 'BOND', 'CMDTY'}:
                 # IBKR's updatePortfolio marketValue is the total value of the
                 # uniquely matched position. IND, CRYPTO, FUND, BOND, and spot
@@ -3265,13 +3274,40 @@ class TradingService:
                 # directly instead of inferring face value, price scaling, or
                 # a multiplier.
                 estimated_notional = abs(market_value) if market_value is not None and market_value != 0 else None
+                if estimated_notional is not None:
+                    estimated_notional_basis = 'broker_market_value'
+            elif sec_type == 'FUT':
+                if not futures_gross_supported:
+                    warnings.append(
+                        f"Futures gross notional is unavailable for {position.contract.symbol}: "
+                        "a uniquely matched broker mark and positive contract multiplier are required."
+                    )
+                else:
+                    # A futures mark times its contract multiplier estimates
+                    # gross notional. This is only a scale proxy. It is not
+                    # futures margin, maximum loss, or a freshness guarantee.
+                    futures_notional = abs(quantity * estimated_mark_price * futures_multiplier)
+                    if math.isfinite(futures_notional):
+                        estimated_notional = futures_notional
+                        estimated_notional_basis = 'futures_mark_times_multiplier'
+                    else:
+                        warnings.append(
+                            f"Futures gross notional exceeds the supported numeric range for {position.contract.symbol}."
+                        )
             elif cfd_gross_supported and estimated_mark_price is not None and estimated_mark_price != 0:
                 # IBKR documents a 1x CFD point value. For broker-confirmed
                 # non-FX underlyings, quantity times price is the marked
                 # contract unit in the contract currency.
                 estimated_notional = abs(quantity * estimated_mark_price)
-            else:
+                if math.isfinite(estimated_notional):
+                    estimated_notional_basis = 'cfd_mark_times_quantity'
+                else:
+                    estimated_notional = None
+                    warnings.append(f"CFD gross notional exceeds the supported numeric range for {position.contract.symbol}.")
+            if estimated_notional is not None and not math.isfinite(estimated_notional):
                 estimated_notional = None
+                estimated_notional_basis = None
+                warnings.append(f"Estimated gross notional exceeds the supported numeric range for {position.contract.symbol}.")
             if not basic_type:
                 if sec_type == 'CFD' and underlying_sec_type == 'CASH':
                     warnings.append("Gross exposure for FX CFD positions is not established because their cash-flow currency is not the contract currency.")
@@ -3315,6 +3351,7 @@ class TradingService:
                     estimated_mark_price=estimated_mark_price,
                     broker_market_value=market_value,
                     estimated_notional=estimated_notional,
+                    estimated_notional_basis=estimated_notional_basis,
                     option_downside_scenario=option_downside_scenario,
                     option_downside_estimate=option_downside_estimate,
                     futures_pnl_per_price_point=futures_pnl_per_price_point,
