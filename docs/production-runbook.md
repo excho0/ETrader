@@ -20,9 +20,10 @@ by post-merge Bridge CI [#49740518963](https://github.com/excho0/ETrader/actions
 The CI checks passed and published the tested image. Provenance and SPDX SBOM
 attestations for this digest were independently verified with GitHub CLI against
 the `excho0/ETrader/.github/workflows/bridge-ci.yml` signer, `refs/heads/dev`,
-and the exact source revision. This is a published candidate, not a deployed
-image, a successful protected-host preflight, or a Paper-verified TWS/client
-migration. It has not yet been run through the isolated Paper canary.
+and the exact source revision. A fresh privileged read-only host preflight has
+validated this digest, candidate data-directory access, and the protected
+Production Compose model. It has not deployed the image or verified the
+`ib_async` 3.1/TWS 10.53 Paper migration.
 
 A historical disposable canary of the preceding candidate
 (`sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`)
@@ -48,12 +49,20 @@ against the current TWS only; it does not establish per-contract entitlements,
 data completeness, product risk, or compatibility with the separate `ib_async`
 3.1/TWS 10.53 migration. No order or cancellation was sent.
 
-The current candidate (`sha256:7fb079f19e8ddc537cf4b73f9bbc447e6cf8565523a09bf6376edb8fe87fdac4`)
-still needs a fresh protected-host preflight and isolated Paper canary before any
-rollout. The most recent privileged preflight was run against the previous
-candidate and therefore does not validate this digest. The current candidate has
-not been deployed, and the running service remains on the local development
-image.
+The fresh privileged preflight for the current candidate reported two
+active-runtime blockers: the running bridge image has revision `unknown` and
+uses `ENV=dev`. Candidate image/data checks had zero blockers, including the
+non-root access check against `/home/void/.local/share/etrader/ib-bridge`.
+Protected Production Compose resolved with zero blockers and matched the
+candidate digest and source revision. The candidate was not started.
+
+The loaded `etrader-compose.service` still has four blockers: it omits the
+Production overlay and protected interpolation file, does not enforce the
+digest-pinned pull policy, and permits local builds. The NixOS source
+configuration already selects the base Compose file plus the Production overlay,
+`pullOnStart = true`, `buildOnStart = false`, and
+`/etc/etrader/production.env`, but that configuration is not active. No service
+was restarted or changed by the preflight.
 
 The latest sanitized host inspection (2026-12-16) still finds the active bridge
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, with
@@ -64,27 +73,17 @@ currently visible open orders. The active policy reports Paper submission
 disabled, LIVE disabled, and daily exposure accounting unavailable. Do not send
 orders through this runtime.
 
-The last successful privileged preflight (2026-12-15), after updating the
-protected pin to this candidate, reported two active-runtime blockers: unknown
-bridge source revision and `ENV=dev`. The digest-pinned candidate/data check and
-resolved Production Compose model each had zero blockers. Checking the loaded
-`etrader-compose.service` added four blockers: the active unit omitted the
-Production overlay and protected env file, did not pull the digest-pinned image
-on each start, and enabled local builds. It did not start a candidate or change
-a service.
-
 A fresh read-only NixOS build on 2026-12-16 reproduced the intended target at
 `/nix/store/3xlzjm6bmjwfnqrcw5r3ap507wv5gbfs-nixos-system-CyberNode-26.11.20260626.e73de5b`;
 its generated unit passes `systemd-analyze verify`. The active system and
 profile still point to
 `/nix/store/das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
 The loaded unit uses `/home/void/projects/etrader/etrader-compose.env`; the
-new target uses `/etc/etrader/production.env`. The candidate image digest and
-revision are present locally, but the current protected env file and full
-deployment preflight could not be verified because the privileged preflight
-timed out waiting for sudo input. The target has not been activated, and no
-service was restarted. Repeat the privileged preflight immediately before any
-rollout.
+new target uses `/etc/etrader/production.env`. The privileged preflight resolved
+the protected Compose model and confirmed its bridge image digest and approved
+revision match the candidate. The target has not been activated, and no service
+was restarted. Activation still requires an operator-approved maintenance
+window because it will recreate the bridge and interrupt its broker session.
 
 The active system is NixOS generation
 `das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
