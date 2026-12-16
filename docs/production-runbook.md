@@ -34,29 +34,36 @@ returned a single bar. That canary was stopped and removed; it did not use or
 validate the current digest. The current candidate still needs a fresh
 protected-host preflight and a separate read-only Paper compatibility check.
 
-The latest sanitized host inspection on 2026-12-15 found the active bridge still
-running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, bound
-to host loopback, with `ENV=dev` and no verifiable source revision. Authentication
-is enabled, both localhost bypasses are disabled, and both distinct tokens are
-configured (their values were not read). It remains in Paper mode with
-`IB_READ_ONLY=false`, `ALLOW_PAPER_ORDERS=true`, and `ALLOW_LIVE_ORDERS=false`.
-The effective policy nevertheless reports Paper submission disabled because
-account-value freshness, account-wide FX coverage, and broker reconciliation
-are not verified. Do not send orders through this runtime.
+The latest sanitized host inspection (2026-12-16) still finds the active bridge
+running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, with
+`ENV=dev` and no verifiable source revision. It is non-root on the private
+Docker network. Authenticated MCP health reports connected Paper mode, but
+broker reconciliation remains incomplete with one visible position and no
+currently visible open orders. The active policy reports Paper submission
+disabled, LIVE disabled, and daily exposure accounting unavailable. Do not send
+orders through this runtime.
 
-The most recent sanitized privileged preflight on 2026-12-15, after updating
-the protected pin to this candidate, reported two
-active-runtime blockers: unknown bridge source revision and `ENV=dev`. The
-digest-pinned candidate/data check and resolved Production Compose model each
-had zero blockers. Checking the loaded `etrader-compose.service` added four
-blockers: the active unit omits the Production overlay and protected env file,
-does not pull the digest-pinned image on each start, and enables local builds.
-This preflight did not start a candidate or change a service; the exact-digest
-read-only Paper canary result is recorded above. The NixOS source configuration
-has since been built successfully as
-`/nix/store/3xlzjm6bmjwfnqrcw5r3ap507wv5gbfs-nixos-system-CyberNode-26.11.20260626.e73de5b`,
-and the generated systemd unit passed `systemd-analyze verify`. The active
-generation remains `/nix/store/das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`; it has not been switched. A fresh read-only inspection still shows the loaded service using the project-local environment file and base Compose configuration. Repeat the privileged preflight immediately before any rollout.
+The last successful privileged preflight (2026-12-15), after updating the
+protected pin to this candidate, reported two active-runtime blockers: unknown
+bridge source revision and `ENV=dev`. The digest-pinned candidate/data check and
+resolved Production Compose model each had zero blockers. Checking the loaded
+`etrader-compose.service` added four blockers: the active unit omitted the
+Production overlay and protected env file, did not pull the digest-pinned image
+on each start, and enabled local builds. It did not start a candidate or change
+a service.
+
+A fresh read-only NixOS build on 2026-12-16 reproduced the intended target at
+`/nix/store/3xlzjm6bmjwfnqrcw5r3ap507wv5gbfs-nixos-system-CyberNode-26.11.20260626.e73de5b`;
+its generated unit passes `systemd-analyze verify`. The active system and
+profile still point to
+`/nix/store/das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
+The loaded unit uses `/home/void/projects/etrader/etrader-compose.env`; the
+new target uses `/etc/etrader/production.env`. The candidate image digest and
+revision are present locally, but the current protected env file and full
+deployment preflight could not be verified because the privileged preflight
+timed out waiting for sudo input. The target has not been activated, and no
+service was restarted. Repeat the privileged preflight immediately before any
+rollout.
 
 The active system is NixOS generation
 `das5wwnpxkaz3r59r3llhk5y30d65x8y-nixos-system-CyberNode-26.11.20260626.e73de5b`.
