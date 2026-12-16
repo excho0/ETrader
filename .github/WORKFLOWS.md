@@ -6,9 +6,12 @@
   bridge runtime or build inputs change; an unavailable or capped GitHub file
   comparison runs them conservatively. Feature-branch pushes are checked by
   the PR event, avoiding a duplicate run for the same commit.
-- Pull request triage applies path labels and assigns eligible authors for
-  same-repository PRs. Fork PRs are deliberately skipped because their workflow
-  tokens are read-only. Maintainers can label them manually.
+- Pull request triage applies path labels and attempts to assign eligible
+  authors for same-repository and fork PRs. It uses `pull_request_target` only
+  for trusted metadata operations from the base branch. The workflow must not
+  check out, build, or execute pull-request code. Assignment failures for
+  external authors are reported as warnings. Stacked-PR guidance avoids
+  reflecting untrusted branch names into comments.
 - Issue triage runs when an issue is opened or reopened. It adds conservative
   keyword-based labels, attempts to assign an eligible author, and posts a
   checklist once. It is deterministic, not an AI analysis of the report. The
