@@ -103,24 +103,21 @@ async def test_observation_is_request_scoped_and_late_rows_do_not_pollute_cache(
     assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
 
 
-@pytest.mark.parametrize('occupied_registry', ['_futures', '_results'])
-async def test_observation_skips_request_ids_owned_by_other_sdk_requests(occupied_registry):
+async def test_observation_skips_request_id_owned_by_other_sdk_request():
     fake = FakeBroker()
     occupied_id = 101
     fake.next_id = occupied_id - 1
-    registry = getattr(fake.ib.wrapper, occupied_registry)
-    if occupied_registry == '_futures':
-        registry[occupied_id] = fake.ib.wrapper.startReq(occupied_id)
-    else:
-        registry[occupied_id] = object()
+    key = ReqIdKey(occupied_id)
+    registry = fake.ib.wrapper.requests
+    foreign_request = registry.open(key)
 
     rows, _observed_at = await fake.bridge.observe_account_summary(account='DUSECRET')
 
     assert len(rows) == 1 and rows[0].value == 'private'
     assert fake.cancelled == [occupied_id + 1]
-    assert occupied_id in registry
-    assert occupied_id + 1 not in fake.ib.wrapper._futures
-    assert occupied_id + 1 not in fake.ib.wrapper._results
+    assert registry.get(key) is foreign_request
+    assert not registry.answering(ReqIdKey(occupied_id + 1))
+    registry.cancel(key, 'test cleanup', sent=False)
 
 
 async def test_account_summary_uses_guarded_request_for_all_managed_accounts():
