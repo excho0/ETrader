@@ -255,8 +255,10 @@ async def test_owned_request_id_after_reconnect_is_quarantined():
     assert not foreign.done() and fake.ib.wrapper.requests.get(ReqIdKey(101)).future is foreign
     fake.ib.wrapper.requests.cancel(ReqIdKey(101), 'test cleanup', sent=False)
     fake.next_id = 100
-    with pytest.raises(TradingConnectionError, match='request identity'):
-        await fake.bridge.observe_account_summary(account='DUSECRET')
+    rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert len(rows) == 1
+    assert fake.cancelled == [101, 102]
+    assert not fake.ib.wrapper.requests.answering(ReqIdKey(101))
 
 
 
@@ -264,10 +266,10 @@ async def test_foreign_request_id_is_never_overwritten_or_cancelled():
     fake = FakeBroker()
     foreign_future = asyncio.get_running_loop().create_future()
     replace_request(fake.ib.wrapper.requests, 101, foreign_future)
-    with pytest.raises(TradingConnectionError, match='identity'):
-        await fake.bridge.observe_account_summary(account='DUSECRET')
+    rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert len(rows) == 1
     assert fake.ib.wrapper.requests.get(ReqIdKey(101)).future is foreign_future
-    assert not fake.cancelled and not foreign_future.done()
+    assert fake.cancelled == [102] and not foreign_future.done()
     fake.ib.wrapper.requests.cancel(ReqIdKey(101), 'test cleanup', sent=False)
     foreign_future.cancel()
 
