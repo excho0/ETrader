@@ -3003,11 +3003,11 @@ class TradingService:
         if len(cfd_positions) > 32:
             warnings.append("CFD metadata observation limit exceeded; some gross exposure is unavailable.")
 
-        # IBKR represents event contracts as OPT, FOP, EC, or EVENT depending
-        # on the product. Their payout can differ from conventional option payoffs, so
-        # classify up to 32 unique option positions before assigning any
-        # numeric option scenario. Missing, excess, or ambiguous details must
-        # not fall back to generic long-mark or strike-based estimates.
+        # IBKR TWS represents event contracts as OPT or FOP. The SDK also
+        # exposes EVENT/EC aliases; if one appears in a broker position, inspect
+        # it conservatively and require matching details before any event risk
+        # estimate. Missing, excess, or ambiguous details must not fall back to
+        # generic long-mark or strike-based estimates.
         option_positions = []
         for position in positions:
             quantity = risk_number(getattr(position, 'position', None))

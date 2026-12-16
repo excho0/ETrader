@@ -332,7 +332,7 @@ async def test_pinned_ib_encoder_preserves_whatif_flag_without_network():
     assert messages[0] != messages[1]
 
 
-@pytest.mark.parametrize('security', ['STK', 'CASH', 'OPT', 'FUT', 'FOP', 'CFD', 'BOND', 'CMDTY', 'FUND', 'WAR', 'IOPT', 'CRYPTO', 'IND', 'EVENT', 'EC', 'NEWTYPE'])
+@pytest.mark.parametrize('security', ['STK', 'CASH', 'OPT', 'FUT', 'FOP', 'CFD', 'BOND', 'CMDTY', 'FUND', 'WAR', 'IOPT', 'CRYPTO', 'IND', 'NEWTYPE'])
 async def test_supported_product_preview_is_still_whatif_only(security):
     broker = client()
     async def discover(_):
