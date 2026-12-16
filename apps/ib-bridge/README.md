@@ -367,6 +367,17 @@ that a contract is supported by ETrader's quote, history, risk or execution
 paths. Generic read paths cover additional types with documented limitations;
 execution paths are restricted to stocks and forex and remain safety-blocked. In particular, the
 broker's shared combo contract ID is not a unique identity for a combination.
+The capability matrix lists the product types with dedicated descriptions, but
+it is not a closed allowlist: an unlisted `SecType` can receive a generic
+fallback for contract discovery, conId-based quote/history, portfolio and
+open-order reads when IBKR returns a uniquely qualified contract. Those paths
+remain conditional on the broker, venue, account and data entitlements. The
+fallback does not provide product-specific position P&L or risk, an order
+adapter, or Paper/LIVE execution; both execution modes stay blocked. IBKR notes
+that contract fields evolve, so support must be checked against the installed
+language API and broker response rather than inferred from a fixed catalog
+([Contract object](https://www.interactivebrokers.com/docs/tws-api/doc/contracts/object),
+[contract structures](https://www.interactivebrokers.com/docs/tws-api/contracts/introduction)).
 Additional broker-supplied fields include security identifiers, underlying and
 expiration metadata, price magnifiers, optional delta-neutral components and
 bond details. Bond flags with the library's default false and a zero coupon are
