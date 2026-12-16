@@ -132,7 +132,7 @@ async def test_contract_discovery_round_trips_every_contract_field():
 
 @pytest.mark.parametrize("sec_type", [
     "STK", "CASH", "OPT", "FUT", "FOP", "CONTFUT", "IND", "CFD", "BOND",
-    "CMDTY", "FUND", "WAR", "IOPT", "BAG", "CRYPTO", "NEWS",
+    "CMDTY", "FUND", "WAR", "IOPT", "BAG", "CRYPTO", "NEWS", "EVENT", "EC",
 ])
 async def test_discovery_preserves_security_type_and_contract_fields(sec_type):
     service = TradingService(Settings(env="test"))
@@ -212,14 +212,16 @@ async def test_client_forwards_contract_identity_to_broker():
                                                               right="C", strike=500, exchange="SMART"))
     assert seen[0].secType == "OPT" and seen[0].lastTradeDateOrContractMonth == "20271217"
     assert seen[0].strike == 500 and seen[0].right == "C"
+    await client.discover_contracts(ContractDiscoveryRequest(sec_type="EC", con_id=778, exchange="CME"))
+    assert seen[1].secType == "EC" and seen[1].conId == 778 and seen[1].exchange == "CME"
     await client.discover_contracts(ContractDiscoveryRequest(
         sec_type="BAG", exchange="SMART", combo_legs_description="1*101 BUY + 2*102 SELL",
         combo_legs=[
         ContractComboLeg(con_id=101, ratio=1, action="BUY", exchange="SMART"),
         ContractComboLeg(con_id=102, ratio=2, action="SELL", exchange="SMART"),
     ]))
-    assert [(leg.conId, leg.ratio, leg.action) for leg in seen[1].comboLegs] == [(101, 1, "BUY"), (102, 2, "SELL")]
-    assert seen[1].comboLegsDescrip == "1*101 BUY + 2*102 SELL"
+    assert [(leg.conId, leg.ratio, leg.action) for leg in seen[2].comboLegs] == [(101, 1, "BUY"), (102, 2, "SELL")]
+    assert seen[2].comboLegsDescrip == "1*101 BUY + 2*102 SELL"
 
 
 async def test_discovery_rejects_results_after_reconnect():

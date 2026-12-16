@@ -112,8 +112,6 @@ class ContractDiscoveryRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_specific_identity(self):
-        if self.sec_type.upper() in {"EVENT", "EC"}:
-            raise ValueError("ib_async accepts EVENT/EC aliases, but TWS event contracts use OPT or FOP depending on the contract")
         if bool(self.sec_id_type) != bool(self.sec_id):
             raise ValueError("sec_id_type and sec_id must be supplied together")
         news_provider_lookup = self.sec_type.upper() == "NEWS" and bool(self.exchange)
@@ -125,7 +123,7 @@ class ContractDiscoveryRequest(BaseModel):
         # instruments and disconnect TWS; a client-side result limit is too late.
         if self.sec_type.upper() == "IOPT" and not (self.con_id or self.local_symbol):
             raise ValueError("IOPT discovery requires con_id or local_symbol")
-        if (self.sec_type.upper() in {"OPT", "FOP", "WAR", "IOPT"} and not
+        if (self.sec_type.upper() in {"OPT", "FOP", "WAR", "IOPT", "EVENT", "EC"} and not
                 (self.con_id or self.local_symbol or self.expiry or self.sec_id)):
             raise ValueError("Derivative discovery requires expiry, con_id, local_symbol or security identifier")
         if self.combo_legs and self.sec_type.upper() != "BAG":

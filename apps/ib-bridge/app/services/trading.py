@@ -3003,8 +3003,8 @@ class TradingService:
         if len(cfd_positions) > 32:
             warnings.append("CFD metadata observation limit exceeded; some gross exposure is unavailable.")
 
-        # IBKR represents event contracts as OPT (and some CME products as
-        # FOP). Their payout can differ from conventional option payoffs, so
+        # IBKR represents event contracts as OPT, FOP, EC, or EVENT depending
+        # on the product. Their payout can differ from conventional option payoffs, so
         # classify up to 32 unique option positions before assigning any
         # numeric option scenario. Missing, excess, or ambiguous details must
         # not fall back to generic long-mark or strike-based estimates.
@@ -3012,7 +3012,7 @@ class TradingService:
         for position in positions:
             quantity = risk_number(getattr(position, 'position', None))
             if (position.account == account and quantity not in (None, 0)
-                    and str(getattr(position.contract, 'secType', '') or '').upper() in {'OPT', 'FOP'}):
+                    and str(getattr(position.contract, 'secType', '') or '').upper() in {'OPT', 'FOP', 'EC', 'EVENT'}):
                 option_positions.append(position)
         option_contract_metadata: dict[int, str | None] = {}
         option_event_contexts: dict[int, EventContractQuoteContext | None] = {}
@@ -3188,12 +3188,12 @@ class TradingService:
             futures_pnl_per_price_point = None
             futures_multiplier = None
             cfd_pnl_per_price_point = None
-            if sec_type in {'OPT', 'FOP', 'WAR', 'IOPT'} and broker_item is not None:
+            if sec_type in {'OPT', 'FOP', 'EC', 'EVENT', 'WAR', 'IOPT'} and broker_item is not None:
                 option_right = str(getattr(position.contract, 'right', '') or '').strip().upper()
                 option_strike = contract_number(getattr(position.contract, 'strike', None))
                 option_multiplier = contract_number(getattr(position.contract, 'multiplier', None))
-                metadata_state = option_contract_metadata.get(contract_id) if sec_type in {'OPT', 'FOP'} else None
-                if sec_type in {'OPT', 'FOP'} and metadata_state == 'event':
+                metadata_state = option_contract_metadata.get(contract_id) if sec_type in {'OPT', 'FOP', 'EC', 'EVENT'} else None
+                if sec_type in {'OPT', 'FOP', 'EC', 'EVENT'} and metadata_state == 'event':
                     event_context = option_event_contexts.get(contract_id)
                     payout = contract_number(event_context.payout_at_expiry_if_in_the_money) if event_context else None
                     expected_mark_value = (
@@ -3225,7 +3225,7 @@ class TradingService:
                 elif (sec_type == 'OPT' and quantity < 0 and option_right == 'P'
                       and metadata_state is None):
                     option_downside_scenario = 'short_put_payoff_unverified'
-                elif sec_type in {'OPT', 'FOP'} and metadata_state is None:
+                elif sec_type in {'OPT', 'FOP', 'EC', 'EVENT'} and metadata_state is None:
                     option_downside_scenario = 'option_contract_classification_unverified'
                 elif sec_type == 'IOPT' and quantity < 0:
                     option_downside_scenario = 'short_iopt_downside_unmodeled'
@@ -3245,12 +3245,12 @@ class TradingService:
                 elif sec_type == 'WAR' and quantity > 0 and estimated_mark_price is not None and estimated_mark_price >= 0:
                     option_downside_scenario = 'current_long_warrant_mark_value'
                     option_downside_estimate = abs(quantity) * estimated_mark_price * option_multiplier
-                elif sec_type == 'FOP' and option_right not in {'C', 'P'}:
+                elif sec_type in {'FOP', 'EC', 'EVENT'} and option_right not in {'C', 'P'}:
                     warnings.append(f"Futures option downside scenario is unavailable for {position.contract.symbol}: option right is invalid.")
                 elif quantity > 0 and estimated_mark_price is not None and estimated_mark_price >= 0:
                     option_downside_scenario = 'current_long_option_mark_value'
                     option_downside_estimate = abs(quantity) * estimated_mark_price * option_multiplier
-                elif sec_type == 'FOP' and quantity < 0 and option_right in {'C', 'P'}:
+                elif sec_type in {'FOP', 'EC', 'EVENT'} and quantity < 0 and option_right in {'C', 'P'}:
                     # Futures can move in either direction without a finite
                     # contract-level bound; a short futures option therefore
                     # has no finite downside estimate, regardless of right.

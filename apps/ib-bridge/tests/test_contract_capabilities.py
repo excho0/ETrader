@@ -19,8 +19,8 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['STK'].paper_margin_preview == 'experimental_paper_opt_in'
     assert rows['BAG'].paper_margin_preview == 'unsupported'
     assert rows['IND'].paper_margin_preview == 'experimental_paper_opt_in'
-    assert rows['EVENT'].discovery == rows['EC'].discovery == 'unsupported'
-    assert rows['EVENT'].risk_preview == rows['EC'].risk_preview == 'unsupported'
+    assert rows['EVENT'].discovery == rows['EC'].discovery == 'conditional'
+    assert rows['EVENT'].risk_preview == rows['EC'].risk_preview == 'conditional'
     assert all(row.paper_execution == row.live_execution == 'blocked' for row in (rows['EVENT'], rows['EC']))
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'conditional'
     assert any('up to 32 unique OPT positions' in note
@@ -81,27 +81,27 @@ def test_capability_inventory_covers_every_ib_async_contract_factory_type():
     )
 
 
-def test_event_aliases_are_reported_as_library_only_names():
+def test_event_contract_types_have_guarded_discovery_and_read_capabilities():
     for alias in ("EVENT", "EC"):
         response = contract_capabilities(alias)
         assert len(response.products) == 1
         capability = response.products[0]
         assert capability.sec_type == alias
-        assert "library alias" in capability.notes[0]
-        assert "Use OPT or FOP" in capability.notes[0]
-        assert "maximum-loss" in capability.notes[1]
-        assert capability.discovery == capability.generic_quote == "unsupported"
+        assert "ib_async contract factory exposes EVENT and EC" in capability.notes[0]
+        assert "ambiguous payout" in capability.notes[1]
+        assert capability.discovery == capability.generic_quote == "conditional"
+        assert capability.generic_history == capability.generic_position_pnl == "unsupported"
         assert capability.paper_execution == capability.live_execution == "blocked"
 
 
-def test_event_contract_discovery_requires_tws_opt_representation():
-    import pytest
-    from pydantic import ValidationError
+def test_event_contract_discovery_accepts_sdk_sec_types_with_exact_identity():
     from app.models.trading import ContractDiscoveryRequest
 
     for alias in ("EVENT", "EC"):
-        with pytest.raises(ValidationError, match="TWS event contracts use OPT or FOP"):
-            ContractDiscoveryRequest(sec_type=alias, symbol="KXTEST")
+        query = ContractDiscoveryRequest(sec_type=alias, con_id=123)
+        assert query.sec_type == alias
+        query = ContractDiscoveryRequest(sec_type=alias, local_symbol="KXTEST", exchange="CME")
+        assert query.local_symbol == "KXTEST"
     for sec_type in ("OPT", "FOP"):
         request = ContractDiscoveryRequest(sec_type=sec_type, symbol="KXTEST", exchange="KALSHI", expiry="20261231")
         assert request.sec_type == sec_type
