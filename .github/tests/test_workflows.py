@@ -176,6 +176,102 @@ def test_pr_triage_guides_non_default_base_once() -> None:
     subprocess.run(['node', '-e', js], check=True, capture_output=True, text=True)
 
 
+def test_project_status_workflow_has_no_repository_permissions_or_fork_checkout() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'project-status.yml').read_text())
+    triggers = workflow.get('on', workflow.get(True))
+    assert triggers['pull_request_target']['branches'] == ['dev']
+    assert set(triggers['pull_request_target']['types']) == {
+        'opened', 'reopened', 'ready_for_review', 'converted_to_draft',
+    }
+    assert triggers['issues']['types'] == ['reopened']
+    assert workflow['permissions'] == {}
+    steps = workflow['jobs']['status']['steps']
+    assert all('run' not in step and not str(step.get('uses', '')).startswith('actions/checkout') for step in steps)
+    assert all('contents:' not in path.read_text() for path in
+               [ROOT / '.github' / 'workflows' / 'project-status.yml'])
+    action = next(step for step in steps if step.get('uses', '').startswith('actions/github-script@'))
+    assert action['with']['github-token'] == '${{ secrets.PROJECTS_AUTOMATION_TOKEN || github.token }}'
+    assert 'PROJECTS_AUTOMATION_TOKEN' in action['env']
+
+
+def test_project_status_script_adds_and_transitions_only_project_items() -> None:
+    path = ROOT / '.github' / 'workflows' / 'project-status.yml'
+    workflow = yaml.safe_load(path.read_text())
+    step = workflow['jobs']['status']['steps'][0]
+    script = step['with']['script']
+    js = "const script = " + json.dumps(script) + r""";
+      const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+      const run = new AsyncFunction('github', 'context', 'core', script);
+      async function execute({eventName, content, expected, duplicateAdd = false, existingItem = false}) {
+        const project = {
+          id: 'PROJECT',
+          fields: {nodes: [{__typename: 'ProjectV2SingleSelectField', id: 'STATUS', name: 'Status',
+            options: [{id: 'TODO', name: 'Todo'}, {id: 'IN_PROGRESS', name: 'In Progress'}]}]},
+          items: {nodes: existingItem ? [{id: 'EXISTING', content: {id: content.pull_request?.node_id ||
+            content.issue?.node_id, number: content.pull_request?.number ?? content.issue?.number,
+            repository: {nameWithOwner: 'excho0/ETrader'}}}] : []}
+        };
+        const calls = [];
+        const github = {graphql: async (query, vars) => {
+          calls.push({query, vars});
+          if (query.includes('addProjectV2ItemById')) {
+            if (duplicateAdd) {
+              project.items.nodes = [{id: 'ITEM', content: {id: vars.contentId,
+                number: content.pull_request?.number ?? content.issue?.number,
+                repository: {nameWithOwner: 'excho0/ETrader'}}}];
+              throw Error('item was added by the built-in workflow');
+            }
+            return {addProjectV2ItemById: {item: {id: 'ITEM'}}};
+          }
+          if (query.includes('updateProjectV2ItemFieldValue'))
+            return {updateProjectV2ItemFieldValue: {projectV2Item: {id: 'ITEM'}}};
+          return {user: {projectV2: project}};
+        }};
+        const failures = [], warnings = [], infos = [];
+        const context = {repo: {owner: 'excho0', repo: 'ETrader'}, eventName, payload: content};
+        process.env.PROJECTS_AUTOMATION_TOKEN = 'test-project-only-token';
+        await run(github, context, {setFailed: value => failures.push(value),
+          warning: value => warnings.push(value), info: value => infos.push(value)});
+        if (failures.length || warnings.length || infos.length !== 1) throw Error('project update did not finish cleanly');
+        const add = calls.find(call => call.query.includes('addProjectV2ItemById'));
+        const update = calls.find(call => call.query.includes('updateProjectV2ItemFieldValue'));
+        if (existingItem ? Boolean(add) : (!add ||
+            add.vars.contentId !== content.pull_request?.node_id && add.vars.contentId !== content.issue?.node_id))
+          throw Error('event item was not added by its exact node ID');
+        if (!update || update.vars.projectId !== 'PROJECT' || update.vars.fieldId !== 'STATUS' ||
+            update.vars.optionId !== expected)
+          throw Error(`unexpected status update: ${JSON.stringify(update?.vars)}`);
+        const expectedCalls = existingItem ? 2 : (duplicateAdd ? 4 : 3);
+        if (calls.length !== expectedCalls) throw Error('unexpected Projects API call');
+      }
+      async function main() {
+        const originalSetTimeout = global.setTimeout;
+        global.setTimeout = callback => { callback(); return 0; };
+        await execute({eventName: 'pull_request_target', expected: 'IN_PROGRESS', content: {pull_request: {
+          node_id: 'PR_NODE', number: 874, draft: false}}});
+        await execute({eventName: 'pull_request_target', expected: 'TODO', content: {pull_request: {
+          node_id: 'DRAFT_NODE', number: 875, draft: true}}});
+        await execute({eventName: 'issues', expected: 'TODO', content: {issue: {
+          node_id: 'ISSUE_NODE', number: 8}}});
+        await execute({eventName: 'issues', expected: 'TODO', existingItem: true, content: {issue: {
+          node_id: 'EXISTING_NODE', number: 9}}});
+        await execute({eventName: 'pull_request_target', expected: 'IN_PROGRESS', duplicateAdd: true,
+          content: {pull_request: {node_id: 'RACE_NODE', number: 876, draft: false}}});
+        global.setTimeout = originalSetTimeout;
+        const calls = [];
+        const github = {graphql: async (...args) => calls.push(args)};
+        const warnings = [];
+        delete process.env.PROJECTS_AUTOMATION_TOKEN;
+        await run(github, {repo: {owner: 'excho0', repo: 'ETrader'}, eventName: 'issues',
+          payload: {issue: {node_id: 'ISSUE_NODE', number: 8}}},
+          {setFailed: value => {throw Error(value);}, warning: value => warnings.push(value), info: () => {}});
+        if (calls.length || warnings.length !== 1) throw Error('missing project token must skip without API calls');
+      }
+      main().catch(error => { console.error(error); process.exit(1); });
+    """
+    subprocess.run(['node', '-e', js], check=True)
+
+
 def run_script(workflow: str, harness: str) -> None:
     path = ROOT / ".github" / "workflows" / f"{workflow}.yml"
     data = yaml.safe_load(path.read_text())
