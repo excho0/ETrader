@@ -229,8 +229,10 @@ async def test_owned_request_id_after_reconnect_is_quarantined():
     assert not foreign.done() and fake.ib.wrapper._futures[101] is foreign
     fake.ib.wrapper._endReq(101)
     fake.next_id = 100
-    with pytest.raises(TradingConnectionError, match='request identity'):
-        await fake.bridge.observe_account_summary(account='DUSECRET')
+    rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert len(rows) == 1
+    assert fake.cancelled == [101, 102]
+    assert fake.ib.wrapper._futures.get(101) is None
 
 
 
@@ -240,11 +242,11 @@ async def test_foreign_request_id_is_never_overwritten_or_cancelled():
     fake.ib.wrapper._futures[101] = foreign_future
     foreign_rows = ['foreign']
     fake.ib.wrapper._results[101] = foreign_rows
-    with pytest.raises(TradingConnectionError, match='identity'):
-        await fake.bridge.observe_account_summary(account='DUSECRET')
+    rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
+    assert len(rows) == 1
     assert fake.ib.wrapper._futures[101] is foreign_future
     assert fake.ib.wrapper._results[101] is foreign_rows
-    assert not fake.cancelled and not foreign_future.done()
+    assert fake.cancelled == [102] and not foreign_future.done()
     fake.ib.wrapper._futures.pop(101)
     fake.ib.wrapper._results.pop(101)
     foreign_future.cancel()
