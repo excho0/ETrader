@@ -58,10 +58,15 @@ def test_pinned_decoder_retains_exactly_the_configured_position_budget():
     with pytest.raises(ConnectionError, match='synchronization failed'):
         with guard_startup_sync(broker):
             for con_id in range(1, limit + 2):
-                decoder.interpret([
-                    '61', '1', 'DU1', str(con_id), f'SYM{con_id}', 'STK', '', '0', '',
-                    '0', '', 'USD', '', '', '1', '10',
-                ])
+                proto = decoder._protoDispatch[61].protoClass()
+                proto.account = 'DU1'
+                proto.contract.conId = con_id
+                proto.contract.symbol = f'SYM{con_id}'
+                proto.contract.secType = 'STK'
+                proto.contract.currency = 'USD'
+                proto.position = '1'
+                proto.avgCost = 10
+                decoder.processProtoBuf(61, proto.SerializeToString())
                 if con_id == limit:
                     retained_before_overflow.append(len(broker.wrapper.positions['DU1']))
             broker.connectedEvent.emit()
