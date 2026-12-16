@@ -1,0 +1,119 @@
+name: Roadmap project status
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, reopened, ready_for_review, converted_to_draft]
+  issues:
+    types: [reopened]
+permissions: {}
+concurrency:
+  group: roadmap-project-${{ github.event.pull_request.node_id || github.event.issue.node_id }}
+  cancel-in-progress: false
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add item and synchronize status
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PROJECTS_AUTOMATION_TOKEN: ${{ secrets.PROJECTS_AUTOMATION_TOKEN }}
+        with:
+          github-token: ${{ secrets.PROJECTS_AUTOMATION_TOKEN || github.token }}
+          script: |
+            if (!process.env.PROJECTS_AUTOMATION_TOKEN) {
+              core.warning('Project status sync skipped: PROJECTS_AUTOMATION_TOKEN is not configured.');
+              return;
+            }
+
+            const {owner, repo} = context.repo;
+            if (owner.toLowerCase() !== 'excho0' || repo.toLowerCase() !== 'etrader') {
+              core.warning('Project status sync skipped outside excho0/ETrader.');
+              return;
+            }
+
+            const content = context.payload.pull_request || context.payload.issue;
+            if (!content?.node_id || !Number.isInteger(content.number) || content.number < 1) {
+              core.setFailed('The event did not include a valid issue or pull request.');
+              return;
+            }
+
+            const projectQuery = `query($search: String!) {
+              user(login: "excho0") {
+                projectV2(number: 4) {
+                  id
+                  fields(first: 50) {
+                    nodes {
+                      __typename
+                      ... on ProjectV2SingleSelectField { id name options { id name } }
+                    }
+                  }
+                  items(first: 10, query: $search) {
+                    nodes {
+                      id
+                      content {
+                        __typename
+                        ... on Issue { id number repository { nameWithOwner } }
+                        ... on PullRequest { id number repository { nameWithOwner } }
+                      }
+                    }
+                  }
+                }
+              }
+            }`;
+            const search = `repo:${owner}/${repo} #${content.number}`;
+            const readProject = () => github.graphql(projectQuery, {search});
+            const matchesEvent = item => item?.content?.id === content.node_id &&
+              item.content.number === content.number &&
+              item.content.repository?.nameWithOwner?.toLowerCase() === `${owner}/${repo}`.toLowerCase();
+
+            const initial = await readProject();
+            const project = initial.user?.projectV2;
+            if (!project) {
+              core.setFailed('The roadmap project could not be read.');
+              return;
+            }
+
+            let item = project.items.nodes.find(matchesEvent);
+            if (!item) {
+              try {
+                const added = await github.graphql(`mutation($projectId: ID!, $contentId: ID!) {
+                  addProjectV2ItemById(input: {projectId: $projectId, contentId: $contentId}) {
+                    item { id }
+                  }
+                }`, {projectId: project.id, contentId: content.node_id});
+                item = {id: added.addProjectV2ItemById.item.id};
+              } catch (error) {
+                // The built-in auto-add workflow may add the same item concurrently.
+                for (const delay of [500, 1000, 2000]) {
+                  await new Promise(resolve => setTimeout(resolve, delay));
+                  const refreshed = await readProject();
+                  item = refreshed.user?.projectV2?.items.nodes.find(matchesEvent);
+                  if (item) break;
+                }
+                if (!item) throw error;
+              }
+            }
+
+            const statusField = project.fields.nodes.find(field =>
+              field.__typename === 'ProjectV2SingleSelectField' && field.name === 'Status');
+            const statusName = context.eventName === 'issues'
+              ? 'Todo'
+              : (context.payload.pull_request.draft ? 'Todo' : 'In Progress');
+            const statusOption = statusField?.options.find(option => option.name === statusName);
+            if (!item?.id || !statusField?.id || !statusOption?.id) {
+              core.setFailed(`Roadmap project item or Status option not found for ${statusName}.`);
+              return;
+            }
+
+            await github.graphql(`mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+              updateProjectV2ItemFieldValue(input: {
+                projectId: $projectId, itemId: $itemId, fieldId: $fieldId,
+                value: {singleSelectOptionId: $optionId}
+              }) { projectV2Item { id } }
+            }`, {
+              projectId: project.id,
+              itemId: item.id,
+              fieldId: statusField.id,
+              optionId: statusOption.id,
+            });
+            core.info(`Roadmap item #${content.number} status set to ${statusName}.`);
