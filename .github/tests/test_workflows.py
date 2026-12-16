@@ -141,7 +141,14 @@ def test_pr_template_explains_default_and_stacked_targets() -> None:
 
 def test_pr_triage_guides_non_default_base_once() -> None:
     workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'pr-triage.yml').read_text())
+    triggers = workflow.get('on', workflow.get(True))
+    assert triggers['pull_request_target']['types'] == ['opened', 'reopened', 'synchronize']
+    assert workflow['permissions'] == {
+        'contents': 'read', 'pull-requests': 'write', 'issues': 'write',
+    }
     job = workflow['jobs']['triage']
+    assert all('run' not in item and 'actions/checkout' not in item.get('uses', '')
+               for item in job['steps'])
     step = next(item for item in job['steps'] if item.get('name') == 'Explain non-default PR targets')
     script = step['with']['script']
     js = "const script = " + json.dumps(script) + r""";
@@ -159,12 +166,13 @@ def test_pr_triage_guides_non_default_base_once() -> None:
             }
           }
         };
+        const hostileBranch = 'codex/parent` @everyone';
         const context = {repo: {owner: 'owner', repo: 'repo'}, issue: {number: 8},
-          payload: {pull_request: {base: {ref: 'codex/parent'}}}};
+          payload: {pull_request: {base: {ref: hostileBranch}}}};
         const core = {info: () => {}};
         await run(github, context, core, require);
-        if (comments.length !== 1 || !comments[0].body.includes('codex/parent') ||
-            !comments[0].body.includes('dev') || !comments[0].body.includes('parent PR'))
+        if (comments.length !== 1 || comments[0].body.includes(hostileBranch) ||
+            !comments[0].body.includes('repository default branch') || !comments[0].body.includes('parent PR'))
           throw Error('missing stacked PR guidance');
         await run(github, context, core, require);
         if (comments.length !== 1) throw Error('duplicate guidance comment');
