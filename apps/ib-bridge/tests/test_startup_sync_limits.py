@@ -40,6 +40,32 @@ def test_configured_position_budget_bounds_a_startup_burst_before_retaining_over
     assert limit + 1 not in retained
 
 
+def test_pinned_decoder_retains_exactly_the_configured_position_budget():
+    """Exercise a production-sized callback burst through ib_async's real decoder."""
+    broker = IB()
+    decoder = broker.client.decoder
+    limit = startup_sync_guard._STARTUP_CALLBACK_LIMITS['position']
+    retained_before_overflow = []
+
+    with pytest.raises(ConnectionError, match='synchronization failed'):
+        with guard_startup_sync(broker):
+            for con_id in range(1, limit + 2):
+                decoder.interpret([
+                    '61', '1', 'DU1', str(con_id), f'SYM{con_id}', 'STK', '', '0', '',
+                    '0', '', 'USD', '', '', '1', '10',
+                ])
+                if con_id == limit:
+                    retained_before_overflow.append(len(broker.wrapper.positions['DU1']))
+            broker.connectedEvent.emit()
+
+    retained = broker.wrapper.positions['DU1']
+    assert retained_before_overflow == [limit]
+    assert len(retained) == limit
+    assert min(retained) == 1
+    assert max(retained) == limit
+    assert limit + 1 not in retained
+
+
 def test_concurrent_position_callbacks_cannot_overrun_the_startup_budget(monkeypatch):
     broker = IB()
     monkeypatch.setitem(startup_sync_guard._STARTUP_CALLBACK_LIMITS, 'position', 1)
