@@ -22,8 +22,13 @@ verified the SLSA provenance and SPDX SBOM attestations for this exact digest
 against the `bridge-ci.yml` signer, `refs/heads/dev`, and source revision.
 Docker 29.6.0 pulled the pinned index successfully; local inspection confirmed
 revision `1e53e32c8c50931b8ef27a774aad5311ec8a6868` and user `10001:10001`.
-No privileged host preflight has been run for this digest. It is not deployed
-and has not been Paper-canary tested against the candidate TWS/client migration.
+An unprivileged host preflight for this exact digest confirmed zero image and
+data-directory blockers. It reported two active-runtime blockers, one unresolved
+protected Compose configuration, and four loaded-systemd-unit blockers because
+the current user cannot read `/etc/etrader/production.env`. A privileged
+preflight is still required to verify that protected model. The candidate is not
+deployed and has not been Paper-canary tested against the candidate TWS/client
+migration.
 
 A historical disposable canary of the preceding candidate
 (`sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`)
@@ -55,8 +60,10 @@ revision `unknown` and uses `ENV=dev`. Candidate image/data checks had zero
 blockers, including the non-root access check against
 `/home/void/.local/share/etrader/ib-bridge`. Protected Production Compose
 resolved with zero blockers and matched that preceding candidate's digest and
-source revision. This result does not cover the current candidate, which has
-not been host-preflighted or started.
+source revision. This result does not cover the current candidate. A separate
+rootless preflight confirmed zero candidate image/data blockers, but could not
+resolve the protected Compose model. The current candidate has not received a
+privileged preflight and was not started.
 
 The loaded `etrader-compose.service` still has four blockers: it omits the
 Production overlay and protected interpolation file, does not enforce the
