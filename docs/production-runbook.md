@@ -160,9 +160,10 @@ preflight blockers: its image revision is unknown and it is running with
 comparison, supervised production migration and post-migration checks, and the
 Paper account-value, FX-coverage and reconciliation gates (#8, #103, #311,
 #314). The journal is bounded but was nearing its 4 GiB cap at the last check.
-The matching candidate and protected Compose configuration pass preflight;
-that does not validate broker identity, account values, permissions, or
-execution controls. Details and dated runtime evidence are tracked in
+An earlier image digest and the protected Compose configuration passed
+preflight. That result does not apply to the current candidate and does not
+validate broker identity, account values, permissions, or execution controls.
+Rerun the command below for the current digest before deployment. Details and dated runtime evidence are tracked in
 [issue #12](https://github.com/excho0/ETrader/issues/12).
 
 Docker Compose labels confirm the active bridge and TWS were created from the
@@ -173,15 +174,15 @@ protected settings or authorize applying the overlay.
 
 ### Repeat the read-only preflight
 
-From the repository root, run the preflight with the exact approved revision,
+From the repository root, run the preflight with the current candidate revision,
 digest and intended data directory:
 
 ```sh
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 8e7f1de17e2681fdd22bf288d8630e9a5ee23e06 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:8cb61dfb33792caec2eac9974f64217d10cf80b48b4afa01cb0a27f32652181e \
+  --expected-revision 1dae42be1f301f98f24c60d6da793f5686e8995b \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:2e8f9ba8cfde0554a06394b76e80fdcd9a63d3517e405eceb349adadc2fbaa83 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
