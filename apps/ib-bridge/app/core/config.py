@@ -83,6 +83,7 @@ class Settings(BaseSettings):
 
     app_name: str = "ETrader IB Bridge"
     app_version: str = "0.1.0"
+    build_revision: str = Field(default="unknown", pattern=r"^(unknown|[0-9a-f]{40})$")
     env: Literal["dev", "test", "prod"] = "dev"
     log_level: str = "INFO"
     api_host: str = "0.0.0.0"

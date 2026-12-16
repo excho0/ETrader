@@ -1055,6 +1055,7 @@ class TradingService:
         return ReadinessResponse(
             status=status,
             connected=connected,
+            build_revision=self._settings.build_revision,
             target_mode=self._settings.ib_target_mode,
             connected_mode=self._client.connected_mode if stable else None,
             host=(self._client.connected_host if stable else None) or self._client.connection_candidates()[0]["host"],
