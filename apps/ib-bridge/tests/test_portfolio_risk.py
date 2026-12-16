@@ -492,7 +492,6 @@ async def test_event_metadata_suppresses_generic_option_scenarios_for_all_positi
 @pytest.mark.parametrize(('sec_type', 'exchange', 'trading_class', 'payout', 'mark', 'market_value'), [
     ('OPT', 'FORECASTX', 'FF', 1, 0.4, 0.8),
     ('FOP', 'CME', 'ECNQ', 100, 40, 80),
-    ('EC', 'CME', 'ECNQ', 100, 40, 80),
 ])
 async def test_verified_long_event_contract_reports_only_bounded_current_mark_risk(
         sec_type, exchange, trading_class, payout, mark, market_value):

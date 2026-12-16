@@ -16,30 +16,26 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         ("WAR", "Warrant"), ("IOPT", "Warrant or structured option"),
         ("BAG", "Combination"), ("CRYPTO", "Cryptocurrency"),
         ("NEWS", "News provider selector"),
-        ("EVENT", "Event contract"), ("EC", "Event contract"),
+        ("EVENT", "Unsupported alias, not a TWS security type"),
+        ("EC", "Unsupported alias, not a TWS security type"),
     ]
     result = []
     for product_sec_type, description in products:
         item = ContractCapability(sec_type=product_sec_type, description=description)
         if product_sec_type in {"EVENT", "EC"}:
-            item.discovery = "conditional"
-            item.generic_quote = "conditional"
-            item.generic_history = "conditional"
-            item.generic_position_pnl = "conditional"
-            item.portfolio_read = "conditional"
-            item.open_orders_read = "conditional"
-            item.risk_preview = "conditional"
-            item.paper_margin_preview = "experimental_paper_opt_in"
+            item.discovery = "unsupported"
+            item.generic_quote = "unsupported"
+            item.generic_history = "unsupported"
+            item.generic_position_pnl = "unsupported"
+            item.portfolio_read = "unsupported"
+            item.open_orders_read = "unsupported"
+            item.risk_preview = "unsupported"
+            item.paper_margin_preview = "unsupported"
             item.notes.append(
-                "The ib_async contract factory exposes EVENT and EC, and its qualification code notes that "
-                "IBKR may return EC together with FOP. Discovery preserves the requested SecType and the "
-                "broker-returned contract identity. Generic quote, history, PnL, portfolio and order reads "
-                "are conditional on broker support, entitlements, and an exact contract identity."
-            )
-            item.notes.append(
-                "Risk preview classifies event metadata before producing an event scenario. Unknown, missing, "
-                "or ambiguous payout and settlement terms do not produce a numeric event loss estimate. "
-                "Paper and LIVE execution remain blocked."
+                "EVENT and EC are exposed by the ib_async contract factory but are not TWS API security types. "
+                "IBKR models ForecastEx event contracts as OPT and CME event contracts as FOP; EC may prefix "
+                "a CME tradingClass. Discover event contracts through OPT/FOP with exact exchange and identity "
+                "fields. Event-risk classification is conditional on broker-returned event metadata."
             )
             result.append(item)
             continue
