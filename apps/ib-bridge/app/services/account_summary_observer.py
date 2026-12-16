@@ -16,6 +16,7 @@ from app.core.errors import TradingConnectionError, TradingValidationError
 
 MAX_ROWS = 2048
 MAX_OWNED_REQUESTS = 4096
+MAX_REQUEST_ID_PROBES = 64
 TAGS = (
     'AccountType,NetLiquidation,TotalCashValue,SettledCash,AccruedCash,BuyingPower,'
     'EquityWithLoanValue,PreviousDayEquityWithLoanValue,GrossPositionValue,RegTEquity,'
@@ -159,10 +160,24 @@ class AccountSummaryObserver:
                 raise TradingValidationError('Stable broker account identity is required')
             if len(self.owned) >= MAX_OWNED_REQUESTS:
                 raise TradingConnectionError('Account summary observation limit reached; create a new client')
-            req_id = self.ib.client.getReqId()
-            if (not isinstance(req_id, int) or isinstance(req_id, bool) or req_id <= 0 or req_id in self.owned
-                    or req_id in self.ib.wrapper._futures or req_id in self.ib.wrapper._results):
-                raise TradingConnectionError('Invalid broker request identity')
+            # The SDK's next request ID can already be present in its wrapper
+            # registries (for example, if another request path reserved it).
+            # Skip a small bounded number of occupied IDs before sending
+            # anything; never reuse an ID owned by this observer or another
+            # outstanding SDK request.
+            req_id = None
+            for _ in range(MAX_REQUEST_ID_PROBES):
+                candidate = self.ib.client.getReqId()
+                if (not isinstance(candidate, int) or isinstance(candidate, bool)
+                        or candidate <= 0 or candidate >= 2_147_483_647):
+                    raise TradingConnectionError('Invalid broker request identity')
+                if (candidate not in self.owned
+                        and candidate not in self.ib.wrapper._futures
+                        and candidate not in self.ib.wrapper._results):
+                    req_id = candidate
+                    break
+            if req_id is None:
+                raise TradingConnectionError('No free broker request identity is available')
             state = {'rows': [], 'overflow': False, 'ended': False, 'invalid': False, 'future': None, 'generation': generation}
             self.owned[req_id] = state
             errors = []
