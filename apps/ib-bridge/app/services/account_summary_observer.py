@@ -226,7 +226,11 @@ class AccountSummaryObserver:
             except Exception as exc:
                 # Preserve a useful diagnostic while keeping broker-provided
                 # exception text, account data, and callback payloads private.
-                _LOGGER.warning('Broker account summary observation failed (%s)', type(exc).__name__)
+                _LOGGER.warning(
+                    'Broker account summary observation failed '
+                    '(exception=%s, rows=%s, ended=%s, invalid=%s, broker_errors=%s)',
+                    type(exc).__name__, len(state['rows']), state['ended'], state['invalid'], len(errors),
+                )
                 raise TradingConnectionError('Broker account summary observation failed') from None
             finally:
                 # Keep the ID reserved for this client, so a late callback can

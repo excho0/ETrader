@@ -57,16 +57,21 @@ def test_account_summary_diagnostic_allows_only_exception_type():
     privacy = BrokerPrivacyFilter()
     safe = logging.LogRecord(
         "uvicorn.app.account_summary", logging.WARNING, "", 0,
-        "Broker account summary observation failed (%s)", ("RuntimeError",), None,
+        "Broker account summary observation failed "
+        "(exception=%s, rows=%s, ended=%s, invalid=%s, broker_errors=%s)",
+        ("RuntimeError", 0, False, False, 0), None,
     )
     assert privacy.filter(safe)
-    assert safe.getMessage() == "Broker account summary observation failed (RuntimeError)"
+    expected = "Broker account summary observation failed (exception=RuntimeError, rows=0, ended=false, invalid=false, broker_errors=0)"
+    assert safe.getMessage() == expected
     assert privacy.filter(safe)
-    assert safe.getMessage() == "Broker account summary observation failed (RuntimeError)"
+    assert safe.getMessage() == expected
 
     malformed = logging.LogRecord(
         "uvicorn.app.account_summary", logging.WARNING, "", 0,
-        "Broker account summary observation failed (%s)", ("private account detail",), None,
+        "Broker account summary observation failed "
+        "(exception=%s, rows=%s, ended=%s, invalid=%s, broker_errors=%s)",
+        ("RuntimeError", 0, False, False, "private account detail"), None,
     )
     assert privacy.filter(malformed)
     assert malformed.getMessage() == "Sensitive diagnostic details withheld"

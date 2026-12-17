@@ -94,7 +94,7 @@ async def test_account_summary_skips_zero_from_broker_request_allocator():
     assert 1 not in fake.ib.wrapper._futures and 1 not in fake.ib.wrapper._results
 
 
-async def test_unexpected_observation_failure_logs_only_exception_type(caplog):
+async def test_unexpected_observation_failure_logs_only_safe_state(caplog):
     fake = FakeBroker()
 
     def fail_with_private_detail(_req_id, _group, _tags):
@@ -105,7 +105,9 @@ async def test_unexpected_observation_failure_logs_only_exception_type(caplog):
         with pytest.raises(TradingConnectionError, match='Broker account summary observation failed'):
             await fake.bridge.observe_account_summary(account='DUSECRET')
 
-    assert 'RuntimeError' in caplog.text
+    assert 'exception=RuntimeError' in caplog.text
+    assert 'rows=0' in caplog.text
+    assert 'ended=False' in caplog.text
     assert 'private account detail' not in caplog.text
     assert 'DUSECRET' not in caplog.text
 
