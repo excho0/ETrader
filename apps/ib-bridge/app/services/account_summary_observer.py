@@ -1,9 +1,11 @@
-"""Request-scoped IB account-summary observations, not an execution gate.
+"""Legacy request-scoped IB account-summary callback observer.
 
 ib_async's summary cache drops request IDs. This observer intercepts IDs it
 owns, preserves valid foreign callbacks and discards late rows for owned IDs.
 Malformed rows are rejected before Decoder.wrap can log their values. The hook
-relies on the pinned ib_async callback interface.
+relies on the pinned ib_async callback interface. Production account-value
+snapshots use isolated_account_values because the active Paper TWS does not
+return accountSummary callbacks for this deployment.
 """
 import asyncio
 import logging

@@ -6111,10 +6111,18 @@ class TradingService:
         if explicit_rows:
             values = [str(item.value).strip().upper() for item in explicit_rows if item.value]
             explicit = set(values)
-            if len(explicit) != 1 or len(values) != len(explicit_rows) or "BASE" in explicit:
+            if len(values) != len(explicit_rows):
                 return None
-            currency = next(iter(explicit))
-            return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
+            if explicit == {"BASE"}:
+                # Some IB account-value feeds report the currency sentinel in
+                # the RealCurrency value too. In that case, fall through to
+                # the unique non-BASE NetLiquidation currency below.
+                pass
+            else:
+                if len(explicit) != 1 or "BASE" in explicit:
+                    return None
+                currency = next(iter(explicit))
+                return currency if len(currency) == 3 and currency.isascii() and currency.isalpha() else None
         candidates = {str(item.currency).strip().upper() for item in summary
                       if item.account == account and item.tag == "NetLiquidation"
                       and item.currency and str(item.currency).strip().upper() != "BASE"}

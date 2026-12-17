@@ -33,11 +33,17 @@ async def test_explicit_base_currency_selects_scoped_values_regardless_of_order(
         assert result.buying_power == 4000 and result.gross_position_value == 200 and result.cushion == .5
 
 
-@pytest.mark.parametrize('invalid_value', ['BASE', '', None, 'US'])
+@pytest.mark.parametrize('invalid_value', ['', None, 'US'])
 async def test_invalid_explicit_base_currency_does_not_fall_back_to_net_liquidation(invalid_value):
     rows = [row('RealCurrency', invalid_value, 'BASE'), row('NetLiquidation', 3000, 'ILS')]
     result = await risk_snapshot(rows)
     assert result.base_currency is None and result.net_liquidation is None
+
+
+async def test_base_sentinel_falls_back_to_single_net_liquidation_currency():
+    rows = [row('RealCurrency', 'BASE', 'BASE'), row('NetLiquidation', 3000, 'ILS')]
+    result = await risk_snapshot(rows)
+    assert result.base_currency == 'ILS' and result.net_liquidation == 3000
 
 
 async def test_duplicate_identical_explicit_base_currency_is_unambiguous():
