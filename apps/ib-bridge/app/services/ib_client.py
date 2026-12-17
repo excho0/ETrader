@@ -1533,7 +1533,7 @@ class IBGatewayClient:
                     ) != self._decode_symbol_samples_frame):
                 raise TradingValidationError("Broker session changed during symbol search")
             req_id = broker.client.getReqId()
-            if (not isinstance(req_id, int) or isinstance(req_id, bool) or not 0 < req_id < 2_147_483_647
+            if (not isinstance(req_id, int) or isinstance(req_id, bool) or not 0 <= req_id < 2_147_483_647
                     or req_id in wrapper._futures or req_id in wrapper._results or req_id in self._symbol_search_used_ids):
                 raise TradingConnectionError("Invalid broker symbol search request identity")
             self._symbol_search_used_ids.add(req_id)
