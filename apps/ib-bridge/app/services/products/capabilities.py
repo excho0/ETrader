@@ -16,13 +16,13 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         ("WAR", "Warrant"), ("IOPT", "Warrant or structured option"),
         ("BAG", "Combination"), ("CRYPTO", "Cryptocurrency"),
         ("NEWS", "News provider selector"),
-        ("EVENT", "Unsupported alias, not a TWS security type"),
-        ("EC", "Unsupported alias, not a TWS security type"),
+        ("EVENT", "Unsupported constructor selector, not a TWS security type"),
+        ("EC", "CME event contract returned by the broker; request through FOP or conId"),
     ]
     result = []
     for product_sec_type, description in products:
         item = ContractCapability(sec_type=product_sec_type, description=description)
-        if product_sec_type in {"EVENT", "EC"}:
+        if product_sec_type == "EVENT":
             item.discovery = "unsupported"
             item.generic_quote = "unsupported"
             item.generic_history = "unsupported"
@@ -32,10 +32,21 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.risk_preview = "unsupported"
             item.paper_margin_preview = "unsupported"
             item.notes.append(
-                "EVENT and EC are exposed by the ib_async contract factory but are not TWS API security types. "
-                "IBKR models ForecastEx event contracts as OPT and CME event contracts as FOP; EC may prefix "
-                "a CME tradingClass. Discover event contracts through OPT/FOP with exact exchange and identity "
-                "fields. Event-risk classification is conditional on broker-returned event metadata."
+                "EVENT is exposed by the ib_async factory but is not a TWS API security type. IBKR models "
+                "ForecastEx contracts as OPT and CME event contracts as FOP. Discover them with canonical "
+                "OPT/FOP identity fields; event-risk classification is conditional on broker metadata."
+            )
+            result.append(item)
+            continue
+        if product_sec_type == "EC":
+            item.risk_preview = "conditional"
+            item.paper_margin_preview = "experimental_paper_opt_in"
+            item.notes.append(
+                "IBKR may return EC for CME event contracts while resolving an FOP request. Generic discovery "
+                "by conId, quotes, history, portfolio, open-order and position-PnL reads are conditional on "
+                "a unique broker match and entitlement. Request discovery with canonical FOP fields, including "
+                "the EC-prefixed tradingClass when needed. Event risk remains conditional on verified payout "
+                "metadata; Paper margin preview is opt-in, and order execution remains blocked."
             )
             result.append(item)
             continue

@@ -113,7 +113,7 @@ async def test_unclassified_event_metadata_has_no_payout_or_execution_support():
 @pytest.mark.parametrize(("sec_type", "exchange", "trading_class", "expected_issuer"), [
     ("OPT", "FORECASTX", "FF", "FORECASTX"),
     ("FOP", "CME", "ECNQ", "CME"),
-    ("EC", "CME", "ECNQ", None),
+    ("EC", "CME", "ECNQ", "CME"),
 ])
 async def test_event_quote_classification_uses_tws_sec_type_and_trading_class(
     sec_type, exchange, trading_class, expected_issuer,

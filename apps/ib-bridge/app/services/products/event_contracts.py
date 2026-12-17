@@ -28,7 +28,7 @@ def quote_context(contract: Any, details: Any) -> EventContractQuoteContext | No
     has_event_metadata = any(isinstance(value, str) and value.strip() for value in event_fields)
 
     is_forecastx = sec_type == "OPT" and exchange == "FORECASTX"
-    is_cme = (sec_type == "FOP" and exchange in _CME_EVENT_EXCHANGES
+    is_cme = (sec_type in {"FOP", "EC"} and exchange in _CME_EVENT_EXCHANGES
               and (trading_class.startswith("EC") or has_event_metadata))
     if not (is_forecastx or is_cme or has_event_metadata):
         return None

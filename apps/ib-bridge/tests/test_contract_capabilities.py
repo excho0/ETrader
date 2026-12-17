@@ -21,11 +21,16 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['STK'].paper_margin_preview == 'experimental_paper_opt_in'
     assert rows['BAG'].paper_margin_preview == 'unsupported'
     assert rows['IND'].paper_margin_preview == 'experimental_paper_opt_in'
-    assert rows['EVENT'].discovery == rows['EC'].discovery == 'unsupported'
-    assert rows['EVENT'].generic_quote == rows['EC'].generic_quote == 'unsupported'
-    assert rows['EVENT'].risk_preview == rows['EC'].risk_preview == 'unsupported'
+    assert rows['EVENT'].discovery == 'unsupported'
+    assert rows['EVENT'].generic_quote == rows['EVENT'].risk_preview == 'unsupported'
+    assert rows['EC'].discovery == rows['EC'].generic_quote == rows['EC'].generic_history == 'conditional'
+    assert rows['EC'].generic_position_pnl == rows['EC'].portfolio_read == 'conditional'
+    assert rows['EC'].open_orders_read == rows['EC'].risk_preview == 'conditional'
+    assert rows['EC'].paper_margin_preview == 'experimental_paper_opt_in'
+    assert rows['EC'].paper_order_adapter == 'unsupported'
+    assert rows['EC'].guarded_paper_execution == 'unsupported'
     assert all(row.paper_execution == row.live_execution == 'blocked' for row in (rows['EVENT'], rows['EC']))
-    assert any('models ForecastEx event contracts as OPT' in note
+    assert any('ForecastEx contracts as OPT' in note
                and 'CME event contracts as FOP' in note for note in rows['EVENT'].notes)
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'conditional'
     assert any('up to 32 unique OPT positions' in note
@@ -86,16 +91,21 @@ def test_capability_inventory_covers_every_ib_async_contract_factory_type():
     )
 
 
-def test_event_aliases_are_not_reported_as_supported_tws_contract_types():
-    for alias in ("EVENT", "EC"):
-        response = contract_capabilities(alias)
-        assert len(response.products) == 1
-        capability = response.products[0]
-        assert capability.sec_type == alias
-        assert "not TWS API security types" in capability.notes[0]
-        assert capability.discovery == capability.generic_quote == "unsupported"
-        assert capability.generic_history == capability.generic_position_pnl == "unsupported"
-        assert capability.paper_execution == capability.live_execution == "blocked"
+def test_event_constructor_selector_and_returned_ec_type_have_distinct_capabilities():
+    event_selector = contract_capabilities("EVENT").products[0]
+    assert "not a TWS API security type" in event_selector.notes[0]
+    assert event_selector.discovery == event_selector.generic_quote == "unsupported"
+    assert event_selector.generic_history == event_selector.generic_position_pnl == "unsupported"
+    assert event_selector.paper_execution == event_selector.live_execution == "blocked"
+
+    returned_event = contract_capabilities("EC").products[0]
+    assert "may return EC" in returned_event.notes[0]
+    assert returned_event.discovery == returned_event.generic_quote == "conditional"
+    assert returned_event.generic_history == returned_event.generic_position_pnl == "conditional"
+    assert returned_event.portfolio_read == returned_event.open_orders_read == "conditional"
+    assert returned_event.risk_preview == "conditional"
+    assert returned_event.paper_order_adapter == "unsupported"
+    assert returned_event.paper_execution == returned_event.live_execution == "blocked"
 
 
 def test_event_discovery_uses_canonical_tws_security_types():
@@ -104,6 +114,9 @@ def test_event_discovery_uses_canonical_tws_security_types():
     for alias in ("EVENT", "EC"):
         with pytest.raises(ValidationError, match="not a security type"):
             ContractDiscoveryRequest(sec_type=alias, con_id=123)
+    # A broker-returned EC position can still be resolved with the generic
+    # conId path, which does not send the non-canonical EC secType back to TWS.
+    assert ContractDiscoveryRequest(con_id=123).sec_type == ""
     forecast = ContractDiscoveryRequest(
         sec_type="OPT", symbol="GCE", exchange="FORECASTX", currency="USD",
         expiry="20261231", right="C", strike=40500,

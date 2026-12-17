@@ -17,6 +17,7 @@ from app.core.errors import PreSendAccountObservationRejected, PreSendFxObservat
 from app.core.instrument_types import InstrumentType
 from app.models.trading import ComboHistoryRequest, ComboQuoteRequest, ContractDiscoveryRequest, GenericHistoryRequest, InstrumentContractSpec, OptionChainRequest, PaperMarginPreviewRequest
 from app.services.products.quote_values import generic_quote_values
+from app.services.products.event_contracts import quote_context as event_contract_quote_context
 from app.services.products.registry import get_product_adapter
 from app.services import execution_guard
 from app.services.startup_sync_guard import guard_startup_sync
@@ -1867,8 +1868,40 @@ class IBGatewayClient:
         if len(contracts) != 1:
             raise ValueError("Historical request must resolve to exactly one broker contract")
         contract = contracts[0]
-        if (not contract.secType or (query.contract.sec_type and contract.secType != query.contract.sec_type.upper())
-                or (query.contract.con_id and contract.conId != query.contract.con_id)):
+        requested = query.contract
+        returned_sec_type = str(contract.secType or "").upper()
+        requested_sec_type = requested.sec_type.upper()
+        event_details = next((item for item in details if item.contract is contract), None)
+        event_context = event_contract_quote_context(contract, event_details)
+        fop_event_response = (
+            requested_sec_type == "FOP" and returned_sec_type == "EC"
+            and event_context is not None and event_context.issuer == "CME"
+        )
+        exact_event_identity = True
+        for request_field, contract_field in (
+            ("symbol", "symbol"), ("exchange", "exchange"), ("currency", "currency"),
+            ("primary_exchange", "primaryExchange"), ("local_symbol", "localSymbol"),
+            ("trading_class", "tradingClass"), ("expiry", "lastTradeDateOrContractMonth"),
+            ("last_trade_date", "lastTradeDate"), ("right", "right"),
+            ("multiplier", "multiplier"), ("sec_id_type", "secIdType"),
+            ("sec_id", "secId"), ("description", "description"), ("issuer_id", "issuerId"),
+        ):
+            expected = getattr(requested, request_field)
+            actual = getattr(contract, contract_field, None)
+            if expected and (not isinstance(actual, str) or actual.strip().upper() != expected.strip().upper()):
+                exact_event_identity = False
+                break
+        if exact_event_identity and requested.strike:
+            try:
+                actual_strike = float(getattr(contract, "strike", None))
+            except (TypeError, ValueError, OverflowError):
+                actual_strike = math.nan
+            exact_event_identity = math.isfinite(actual_strike) and actual_strike == requested.strike
+        sec_type_matches = not requested_sec_type or returned_sec_type == requested_sec_type
+        if not sec_type_matches and fop_event_response:
+            sec_type_matches = exact_event_identity
+        if (not returned_sec_type or not sec_type_matches
+                or (requested.con_id and contract.conId != requested.con_id)):
             raise TradingValidationError("Resolved contract identity does not match the requested identity")
         if contract.secType == "BAG":
             raise ValueError("Generic history does not yet support combination contracts")
