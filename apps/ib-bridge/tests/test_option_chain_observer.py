@@ -48,6 +48,18 @@ async def test_owned_callbacks_are_bounded_and_unrelated_are_forwarded():
     assert (await future)[0].underlyingConId == 999
 
 
+async def test_zero_is_a_valid_option_chain_request_identity():
+    client = Client()
+    client.next_id = 0
+    observer = OptionChainObserver(client)
+
+    values = await observer.observe(underlying(), '', 1)
+
+    assert len(values) == 1
+    assert observer.owned[0] is None
+    assert 0 not in client.ib.wrapper._futures and 0 not in client.ib.wrapper._results
+
+
 @pytest.mark.parametrize('mode', ['wrong', 'invalid', 'error'])
 async def test_invalid_rows_or_broker_error_fail_closed(mode):
     client = Client(mode)
