@@ -6,6 +6,7 @@ Malformed rows are rejected before Decoder.wrap can log their values. The hook
 relies on the pinned ib_async callback interface.
 """
 import asyncio
+import logging
 import math
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ TAGS = (
     'DayTradesRemainingT+1,DayTradesRemainingT+2,DayTradesRemainingT+3,'
     'DayTradesRemainingT+4,Leverage,$LEDGER:ALL'
 )
+_LOGGER = logging.getLogger('uvicorn.app.account_summary')
 
 
 class AccountSummaryObserver:
@@ -217,7 +219,10 @@ class AccountSummaryObserver:
                 raise
             except (TradingConnectionError, TradingValidationError):
                 raise
-            except Exception:
+            except Exception as exc:
+                # Preserve a useful diagnostic while keeping broker-provided
+                # exception text, account data, and callback payloads private.
+                _LOGGER.warning('Broker account summary observation failed (%s)', type(exc).__name__)
                 raise TradingConnectionError('Broker account summary observation failed') from None
             finally:
                 # Keep the ID reserved for this client, so a late callback can

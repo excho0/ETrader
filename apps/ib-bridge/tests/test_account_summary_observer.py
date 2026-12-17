@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 import pytest
 
@@ -91,6 +92,22 @@ async def test_zero_is_a_valid_broker_request_identity():
     assert fake.cancelled == [0]
     assert fake.ib.client._reqIdSeq == 1
     assert 0 not in fake.ib.wrapper._futures and 0 not in fake.ib.wrapper._results
+
+
+async def test_unexpected_observation_failure_logs_only_exception_type(caplog):
+    fake = FakeBroker()
+
+    def fail_with_private_detail(_req_id, _group, _tags):
+        raise RuntimeError('private account detail')
+
+    fake.ib.client.reqAccountSummary = fail_with_private_detail
+    with caplog.at_level(logging.WARNING, logger='uvicorn.app.account_summary'):
+        with pytest.raises(TradingConnectionError, match='Broker account summary observation failed'):
+            await fake.bridge.observe_account_summary(account='DUSECRET')
+
+    assert 'RuntimeError' in caplog.text
+    assert 'private account detail' not in caplog.text
+    assert 'DUSECRET' not in caplog.text
 
 
 @pytest.mark.parametrize('occupied_registry', ['_futures', '_results'])
