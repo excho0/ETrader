@@ -5,7 +5,7 @@ import pytest
 
 from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
-from app.services.account_summary_observer import MAX_ROWS, TAGS
+from app.services.account_summary_observer import AccountSummaryObserver, MAX_ROWS, TAGS
 from app.services.ib_client import IBGatewayClient
 
 
@@ -25,6 +25,10 @@ class FakeBroker:
         async def managed(): return list(self.accounts)
         self.bridge.ensure_connected = ensure
         self.bridge.managed_accounts = managed
+        # These tests exercise the legacy decoder hook in isolation. The
+        # production gateway path now uses a disposable account-values client.
+        self.legacy_observer = AccountSummaryObserver(self.bridge)
+        self.bridge.observe_account_summary = self.legacy_observer.observe
         self.ib.client.getReqId = self.get_id
         self.ib.client.reqAccountSummary = self.request
         self.ib.client.cancelAccountSummary = self.cancel
@@ -335,11 +339,7 @@ async def test_cancelled_request_retires_its_own_future():
 
 async def test_replaced_callback_hook_fails_closed():
     fake = FakeBroker()
-    observer = fake.bridge._account_summary_observer
-    if observer is None:
-        from app.services.account_summary_observer import AccountSummaryObserver
-        observer = AccountSummaryObserver(fake.bridge)
-        fake.bridge._account_summary_observer = observer
+    observer = fake.legacy_observer
     fake.ib.wrapper.accountSummaryEnd = lambda *_: None
     with pytest.raises(TradingConnectionError, match='callbacks changed'):
         await observer.observe('DUSECRET')
