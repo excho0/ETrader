@@ -378,7 +378,6 @@ class IBGatewayClient:
         self._pnl_lock = asyncio.Lock()
         self._generic_pnl_poisoned_generation: int | None = None
         self._depth_venues_broker = None
-        self._account_summary_observer = None
         self._account_multi_observer = None
         self._market_rule_observer = None
         self._option_chain_observer = None
@@ -758,11 +757,42 @@ class IBGatewayClient:
         return await self._account_multi_observer.observe(account=account, ledger_only=ledger_only)
 
     async def observe_account_summary(self, *, account: str | None) -> tuple[list[AccountValue], datetime]:
-        """Observe request-scoped rows; not proof of broker freshness or completeness."""
-        if self._account_summary_observer is None:
-            from app.services.account_summary_observer import AccountSummaryObserver
-            self._account_summary_observer = AccountSummaryObserver(self)
-        return await self._account_summary_observer.observe(account)
+        """Read a bounded, account-scoped snapshot on the reserved observer client."""
+        from app.services.isolated_account_values import observe_isolated_account_values
+
+        async with self._execution_snapshot_lock:
+            await self.ensure_connected()
+            broker = self._ib
+            generation = self._session_generation
+            host, port, mode = self._connected_host, self._connected_port, self._connected_mode
+            observer_id = self._settings.ib_execution_observer_client_id
+            if observer_id is None or observer_id == self._settings.ib_client_id:
+                raise TradingValidationError("A distinct reserved broker observer client ID is required")
+            if not self.is_connected() or not host or port is None or mode not in ("paper", "live"):
+                raise TradingConnectionError("Broker target is unavailable for account value observation")
+            accounts = list(await self.managed_accounts())
+            if (not accounts or any(not isinstance(item, str) or not item.strip() for item in accounts)
+                    or len(set(accounts)) != len(accounts)):
+                raise TradingValidationError("Stable broker account identity is required")
+            selected = accounts if account is None else [account] if account in accounts else []
+            if not selected or len(selected) > 8:
+                raise TradingValidationError("A supported managed account is required for account value observation")
+
+            rows = []
+            observed_at = None
+            for selected_account in selected:
+                result, received = await observe_isolated_account_values(
+                    host=host, port=port, client_id=observer_id, account=selected_account,
+                    timeout=self._settings.ib_request_timeout_seconds,
+                )
+                if (not self.is_connected() or self._session_generation != generation or self._ib is not broker
+                        or (self._connected_host, self._connected_port, self._connected_mode) != (host, port, mode)):
+                    raise TradingConnectionError("Broker session changed during account value observation")
+                rows.extend(result)
+                observed_at = received if observed_at is None else max(observed_at, received)
+            if observed_at is None:
+                raise TradingConnectionError("Broker account value observation returned no snapshot")
+            return rows, observed_at
 
     async def positions(self) -> list[Position]:
         await self.ensure_connected()

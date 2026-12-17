@@ -1,11 +1,14 @@
-"""Request-scoped IB account-summary observations, not an execution gate.
+"""Legacy request-scoped IB account-summary callback observer.
 
 ib_async's summary cache drops request IDs. This observer intercepts IDs it
 owns, preserves valid foreign callbacks and discards late rows for owned IDs.
 Malformed rows are rejected before Decoder.wrap can log their values. The hook
-relies on the pinned ib_async callback interface.
+relies on the pinned ib_async callback interface. Production account-value
+snapshots use isolated_account_values because the active Paper TWS does not
+return accountSummary callbacks for this deployment.
 """
 import asyncio
+import logging
 import math
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -29,6 +32,7 @@ TAGS = (
     'DayTradesRemainingT+1,DayTradesRemainingT+2,DayTradesRemainingT+3,'
     'DayTradesRemainingT+4,Leverage,$LEDGER:ALL'
 )
+_LOGGER = logging.getLogger('uvicorn.app.account_summary')
 
 
 class AccountSummaryObserver:
@@ -210,10 +214,17 @@ class AccountSummaryObserver:
                 raise
             except (TradingConnectionError, TradingValidationError):
                 raise
-            except TimeoutError:
-                raise TradingConnectionError('Broker account summary request timed out') from None
-            except Exception:
-                if (errors or state['overflow'] or state['invalid'] or self.decoder_guard.failed):
+            except Exception as exc:
+                # Preserve a useful diagnostic while keeping broker-provided
+                # exception text, account data, and callback payloads private.
+                _LOGGER.warning(
+                    'Broker account summary observation failed '
+                    '(exception=%s, rows=%s, ended=%s, invalid=%s, broker_errors=%s)',
+                    type(exc).__name__, len(state['rows']), state['ended'], state['invalid'], len(errors),
+                )
+                if isinstance(exc, TimeoutError):
+                    raise TradingConnectionError('Broker account summary request timed out') from None
+                if errors or state['overflow'] or state['invalid'] or self.decoder_guard.failed:
                     raise TradingConnectionError(
                         'Broker account summary failed or exceeded the observation limit'
                     ) from None

@@ -1,10 +1,11 @@
 import asyncio
+import logging
 
 import pytest
 
 from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
-from app.services.account_summary_observer import MAX_ROWS, TAGS
+from app.services.account_summary_observer import AccountSummaryObserver, MAX_ROWS, TAGS
 from app.services.ib_client import IBGatewayClient
 from ib_async._requests import Request, ReqIdKey
 
@@ -49,6 +50,10 @@ class FakeBroker:
         async def managed(): return list(self.accounts)
         self.bridge.ensure_connected = ensure
         self.bridge.managed_accounts = managed
+        # These tests exercise the legacy decoder hook in isolation. The
+        # production gateway path now uses a disposable account-values client.
+        self.legacy_observer = AccountSummaryObserver(self.bridge)
+        self.bridge.observe_account_summary = self.legacy_observer.observe
         self.ib.client.getReqId = self.get_id
         self.ib.client.reqAccountSummary = self.request
         self.ib.client.cancelAccountSummary = self.cancel
@@ -124,6 +129,24 @@ async def test_zero_is_a_valid_broker_request_identity():
     assert fake.cancelled == [0]
     assert fake.ib.client._reqIdSeq == 1
     assert fake.ib.wrapper.requests.get(ReqIdKey(0)) is None
+
+
+async def test_unexpected_observation_failure_logs_only_safe_state(caplog):
+    fake = FakeBroker()
+
+    def fail_with_private_detail(_req_id, _group, _tags):
+        raise RuntimeError('private account detail')
+
+    fake.ib.client.reqAccountSummary = fail_with_private_detail
+    with caplog.at_level(logging.WARNING, logger='uvicorn.app.account_summary'):
+        with pytest.raises(TradingConnectionError, match='Broker account summary observation failed'):
+            await fake.bridge.observe_account_summary(account='DUSECRET')
+
+    assert 'exception=RuntimeError' in caplog.text
+    assert 'rows=0' in caplog.text
+    assert 'ended=False' in caplog.text
+    assert 'private account detail' not in caplog.text
+    assert 'DUSECRET' not in caplog.text
 
 
 async def test_observation_skips_request_id_owned_by_other_sdk_request():
@@ -370,11 +393,7 @@ async def test_cancelled_request_retires_its_own_future():
 
 async def test_replaced_callback_hook_fails_closed():
     fake = FakeBroker()
-    observer = fake.bridge._account_summary_observer
-    if observer is None:
-        from app.services.account_summary_observer import AccountSummaryObserver
-        observer = AccountSummaryObserver(fake.bridge)
-        fake.bridge._account_summary_observer = observer
+    observer = fake.legacy_observer
     fake.ib.wrapper.accountSummaryEnd = lambda *_: None
     with pytest.raises(TradingConnectionError, match='callbacks changed'):
         await observer.observe('DUSECRET')
