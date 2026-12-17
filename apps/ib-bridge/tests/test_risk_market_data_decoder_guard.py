@@ -293,12 +293,13 @@ def test_historical_news_row_limit_rejects_extra_rows_without_retaining_them():
 
 
 @pytest.mark.asyncio
-async def test_historical_news_client_uses_guarded_request_path():
+@pytest.mark.parametrize('request_id', [0, 100])
+async def test_historical_news_client_uses_guarded_request_path(request_id):
     client, broker, guard = make_guard()
     client._settings.ib_request_timeout_seconds = 1
     client.ensure_connected = lambda: _connected()
     client.is_connected = lambda: True
-    broker.client.getReqId = lambda: 100
+    broker.client.getReqId = lambda: request_id
 
     def request_news(req_id, *_args):
         process_frame(broker.client.decoder, ["85", "1", "BRF", "Provider"])

@@ -334,6 +334,28 @@ async def test_malformed_contract_details_callback_fails_closed(message_id, fiel
     assert broker.wrapper.contractDetails == original_details
 
 
+async def test_contract_details_callbacks_accept_zero_request_identity():
+    import asyncio
+    from ib_async._requests import ReqIdKey
+
+    client = IBGatewayClient(Settings(env="test"))
+    broker = _connected_client(client)
+    loop = asyncio.get_running_loop()
+
+    def request(contract):
+        pending = broker.wrapper.requests.open(ReqIdKey(0), contract=contract)
+        loop.call_soon(broker.wrapper.contractDetails, 0, ContractDetails(contract=Contract(conId=123)))
+        loop.call_soon(broker.wrapper.contractDetailsEnd, 0)
+        return pending.future
+
+    broker.reqContractDetailsAsync = request
+
+    results = await client.discover_contracts(ContractDiscoveryRequest(con_id=123))
+
+    assert len(results) == 1
+    assert results[0].contract.conId == 123
+
+
 async def test_contract_details_callback_collection_stops_at_hard_cap():
     import asyncio
     from app.core.errors import TradingValidationError

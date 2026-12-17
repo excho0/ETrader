@@ -103,6 +103,21 @@ async def test_observation_is_request_scoped_and_late_rows_do_not_pollute_cache(
     assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
 
 
+async def test_zero_is_a_valid_broker_request_identity():
+    fake = FakeBroker()
+    # Use ib_async's actual allocator with the protocol's zero lower bound.
+    del fake.ib.client.getReqId
+    fake.ib.client._apiReady = True
+    fake.ib.client._reqIdSeq = 0
+
+    rows, _observed_at = await fake.bridge.observe_account_summary(account='DUSECRET')
+
+    assert len(rows) == 1 and rows[0].value == 'private'
+    assert fake.cancelled == [0]
+    assert fake.ib.client._reqIdSeq == 1
+    assert fake.ib.wrapper.requests.get(ReqIdKey(0)) is None
+
+
 async def test_observation_skips_request_id_owned_by_other_sdk_request():
     fake = FakeBroker()
     occupied_id = 101
@@ -120,7 +135,7 @@ async def test_observation_skips_request_id_owned_by_other_sdk_request():
     registry.cancel(key, 'test cleanup', sent=False)
 
 
-@pytest.mark.parametrize('request_id', [0, -1, True, 2_147_483_647, '101', None])
+@pytest.mark.parametrize('request_id', [-1, True, 2_147_483_647, '101', None])
 async def test_invalid_request_identity_is_rejected_before_broker_request(request_id):
     fake = FakeBroker()
     fake.ib.client.getReqId = lambda: request_id

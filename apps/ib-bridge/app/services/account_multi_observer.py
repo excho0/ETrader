@@ -164,9 +164,9 @@ class AccountMultiObserver:
             if len(self.owned) >= MAX_OWNED_REQUESTS:
                 raise TradingConnectionError('Account observation ID limit reached; create a new client')
             req_id = self.ib.client.getReqId()
-            request_key = ReqIdKey(req_id) if type(req_id) is int and req_id > 0 else None
-            if (not isinstance(req_id, int) or isinstance(req_id, bool) or req_id <= 0 or req_id in self.owned
-                    or request_key is None or self.ib.wrapper.requests.answering(request_key)):
+            request_key = ReqIdKey(req_id) if type(req_id) is int and 0 <= req_id < 2_147_483_647 else None
+            if (request_key is None or req_id in self.owned
+                    or self.ib.wrapper.requests.answering(request_key)):
                 raise TradingConnectionError('Invalid, reused, or conflicting account observation request identity')
             state = {'account': account, 'generation': generation, 'rows': [], 'ended': False,
                      'invalid': False, 'ready_seen': False, 'future': None}

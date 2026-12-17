@@ -53,7 +53,7 @@ class RiskMarketDataDecoderGuard:
 
     @staticmethod
     def _valid_req_id(proto) -> bool:
-        return proto.HasField("reqId") and 0 < proto.reqId < 2_147_483_647
+        return proto.HasField("reqId") and 0 <= proto.reqId < 2_147_483_647
 
     @staticmethod
     def _finite_text(value: str, *, maximum: int = 512, allow_empty: bool = True) -> bool:
@@ -196,7 +196,7 @@ class RiskMarketDataDecoderGuard:
         return result
 
     def begin_news_request(self, req_id: int, max_rows: int) -> None:
-        if (self.news_failed or type(req_id) is not int or req_id <= 0 or type(max_rows) is not int
+        if (self.news_failed or type(req_id) is not int or req_id < 0 or type(max_rows) is not int
                 or max_rows < 1 or max_rows > self._MAX_HISTORICAL_NEWS_ROWS or self.news_requests):
             raise TradingConnectionError("Broker historical-news observation is unavailable")
         self.news_requests[req_id] = {"max_rows": max_rows, "rows": 0, "failed": False, "drained": False,

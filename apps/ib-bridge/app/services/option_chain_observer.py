@@ -127,8 +127,8 @@ class OptionChainObserver:
             if len(self.owned) >= MAX_REQUESTS:
                 raise TradingConnectionError('Option chain observation limit reached; create a new client')
             req_id = self.ib.client.getReqId()
-            request_key = ReqIdKey(req_id) if type(req_id) is int and req_id > 0 else None
-            if (request_key is None or req_id >= 2_147_483_647 or req_id in self.owned
+            request_key = ReqIdKey(req_id) if type(req_id) is int and 0 <= req_id < 2_147_483_647 else None
+            if (request_key is None or req_id in self.owned
                     or self.ib.wrapper.requests.answering(request_key)):
                 raise TradingConnectionError('Option chain request identity is invalid or reused')
             pending = self.ib.wrapper.requests.open(request_key, contract=underlying, container=[])

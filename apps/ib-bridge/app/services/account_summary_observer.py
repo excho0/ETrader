@@ -161,8 +161,9 @@ class AccountSummaryObserver:
             req_id = None
             for _ in range(MAX_REQUEST_ID_PROBES):
                 candidate = self.ib.client.getReqId()
+                # ib_async can return zero when the broker's nextValidId is zero.
                 if (not isinstance(candidate, int) or isinstance(candidate, bool)
-                        or candidate <= 0 or candidate >= 2_147_483_647):
+                        or candidate < 0 or candidate >= 2_147_483_647):
                     raise TradingConnectionError('Invalid broker request identity')
                 request_key = ReqIdKey(candidate)
                 if candidate not in self.owned and not self.ib.wrapper.requests.answering(request_key):

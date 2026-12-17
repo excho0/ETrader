@@ -214,7 +214,7 @@ class _ContractDetailsCallbackGuard:
         def details(req_id, item):
             if req_id != self.request_id:
                 return self.original_details(req_id, item)
-            if (type(req_id) is not int or req_id <= 0 or not isinstance(item, ContractDetails)
+            if (type(req_id) is not int or not 0 <= req_id < 2_147_483_647 or not isinstance(item, ContractDetails)
                     or not _contract_details_value_is_bounded(item)):
                 self.malformed = True
                 return None
@@ -227,7 +227,7 @@ class _ContractDetailsCallbackGuard:
         def bond_details(req_id, item):
             if req_id != self.request_id:
                 return self.original_bond_details(req_id, item)
-            if (type(req_id) is not int or req_id <= 0 or not isinstance(item, ContractDetails)
+            if (type(req_id) is not int or not 0 <= req_id < 2_147_483_647 or not isinstance(item, ContractDetails)
                     or not _contract_details_value_is_bounded(item)):
                 self.malformed = True
                 return None
@@ -270,7 +270,7 @@ class _ContractDetailsCallbackGuard:
         for pending in self.wrapper.requests:
             if pending.future is request:
                 request_id = getattr(pending.key, "reqId", None)
-                if type(request_id) is int and request_id > 0:
+                if type(request_id) is int and 0 <= request_id < 2_147_483_647:
                     self.request_id = request_id
                     self.request_key = pending.key
                     return
@@ -1140,8 +1140,8 @@ class IBGatewayClient:
                 raise TradingValidationError("Historical-news result limit is invalid")
 
             req_id = broker.client.getReqId()
-            request_key = ReqIdKey(req_id) if type(req_id) is int and req_id > 0 else None
-            if (request_key is None or req_id >= 2_147_483_647
+            request_key = ReqIdKey(req_id) if type(req_id) is int and 0 <= req_id < 2_147_483_647 else None
+            if (request_key is None
                     or broker.wrapper.requests.answering(request_key)):
                 raise TradingConnectionError("Historical-news request identity is invalid")
             guard.begin_news_request(req_id, total_results)
@@ -1541,9 +1541,8 @@ class IBGatewayClient:
                     or self._symbol_search_proto_guard.failed):
                 raise TradingValidationError("Broker session changed during symbol search")
             req_id = broker.client.getReqId()
-            request_key = ReqIdKey(req_id) if type(req_id) is int and req_id > 0 else None
-            if (not isinstance(req_id, int) or isinstance(req_id, bool) or not 0 < req_id < 2_147_483_647
-                    or request_key is None or wrapper.requests.answering(request_key)
+            request_key = ReqIdKey(req_id) if type(req_id) is int and 0 <= req_id < 2_147_483_647 else None
+            if (request_key is None or wrapper.requests.answering(request_key)
                     or req_id in self._symbol_search_used_ids):
                 raise TradingConnectionError("Invalid broker symbol search request identity")
             self._symbol_search_used_ids.add(req_id)

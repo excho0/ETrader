@@ -113,6 +113,18 @@ async def test_selected_rows_preserve_duplicates_without_shared_cache_or_authori
     assert not client.ib.wrapper.requests.get(ReqIdKey(123))
 
 
+async def test_zero_is_a_valid_account_observation_request_identity():
+    client = Client()
+    client.next_id = 0
+    observer = AccountMultiObserver(client)
+
+    observed = await observer.observe(account="DU123", ledger_only=True)
+
+    assert len(observed.rows) == 2
+    assert client.cancelled == [0]
+    assert not client.ib.wrapper.requests.get(ReqIdKey(0))
+
+
 @pytest.mark.parametrize('malformed', ['missing_currency', 'invalid_request_id'])
 async def test_malformed_decoded_row_fails_even_with_end_marker(malformed, caplog):
     client = Client()
