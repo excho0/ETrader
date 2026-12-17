@@ -11,24 +11,28 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
-## Current candidate and rollout status — 2026-12-17
+## Current candidate and rollout status — 2026-12-18
 
-The latest CI-published candidate is OCI index
-`ghcr.io/excho0/etrader/ib-bridge@sha256:2d93f205aa85cf1a740f26e13bfce03266e8b4c7eb93dddc846dae0e283d1b92`,
-built from merged `dev` revision [`30707b5e97aa87e58d0c4c1217bd71c3dd60e067`](https://github.com/excho0/ETrader/commit/30707b5e97aa87e58d0c4c1217bd71c3dd60e067)
-by post-merge Bridge CI [#50132461332](https://github.com/excho0/ETrader/actions/runs/50132461332).
-Bridge CI, container scanning, non-root checks and smoke tests passed. GitHub CLI
-verified the SLSA provenance and SPDX SBOM attestations for this exact digest
-against the `bridge-ci.yml` signer, `refs/heads/dev`, and source revision.
-Docker 29.6.0 pulled the pinned index successfully; local inspection confirmed
-revision `30707b5e97aa87e58d0c4c1217bd71c3dd60e067` and user `10001:10001`.
-An unprivileged host preflight for this exact digest confirmed zero image and
-data-directory blockers. It reported two active-runtime blockers, one unresolved
-protected Compose configuration, and four loaded-systemd-unit blockers because
-the current user cannot read `/etc/etrader/production.env`. A privileged
-preflight is still required to verify that protected model. The candidate is not
-deployed. A local disposable canary of the `ib_async` 3.1 branch was attempted
-against the active TWS and failed its API version check, as recorded below.
+The current CI-published candidate is OCI index
+`ghcr.io/excho0/etrader/ib-bridge@sha256:ecf13e14c956d4343fcf36f4d3ef0bcb7aa0bb4ce6183f3dae05887c1d471630`,
+built from merged `dev` revision [`641ab94b67da2808a283bd55072273eea7f4d118`](https://github.com/excho0/ETrader/commit/641ab94b67da2808a283bd55072273eea7f4d118).
+The rootless deployment preflight confirmed the exact image revision and user
+`10001:10001`, and found zero candidate image/data-directory blockers. It did
+not start the candidate. The same check found two active-runtime blockers, one
+unresolved protected Compose configuration, and four loaded-systemd-unit
+blockers. The protected Compose model could not be resolved without reading
+`/etc/etrader/production.env` as root.
+
+The loaded NixOS-generated unit is still the development launch configuration.
+It points at `/home/void/projects/etrader/etrader-compose.env`; I did not read
+that file. It does not yet enforce the Production overlay, protected
+interpolation file, digest-pinned pull policy, or published-image-only startup.
+The active bridge still reports an unknown image revision and `ENV` other than
+`prod`. A privileged, read-only preflight is still needed to resolve the
+protected Compose model. The candidate is not deployed, and no service or TWS
+session was restarted. A local disposable canary of the `ib_async` 3.1 branch
+was attempted against the active TWS and failed its API version check, as
+recorded below.
 
 A historical disposable canary of the preceding candidate
 (`sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`)
@@ -81,11 +85,12 @@ privileged preflight and was not started.
 
 The loaded `etrader-compose.service` still has four blockers: it omits the
 Production overlay and protected interpolation file, does not enforce the
-digest-pinned pull policy, and permits local builds. The NixOS source
-configuration already selects the base Compose file plus the Production overlay,
+digest-pinned pull policy, and permits local builds. A separate read-only NixOS
+build on 2026-12-16 produced a target unit with the Production overlay,
 `pullOnStart = true`, `buildOnStart = false`, and
-`/etc/etrader/production.env`, but that configuration is not active. No service
-was restarted or changed by the preflight.
+`/etc/etrader/production.env`, but that target was never activated. The active
+unit still uses development settings. No service was restarted or changed by
+the preflight.
 
 The latest sanitized host inspection (2026-12-16) finds the active bridge
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, with
@@ -235,8 +240,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 30707b5e97aa87e58d0c4c1217bd71c3dd60e067 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:2d93f205aa85cf1a740f26e13bfce03266e8b4c7eb93dddc846dae0e283d1b92 \
+  --expected-revision 641ab94b67da2808a283bd55072273eea7f4d118 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:ecf13e14c956d4343fcf36f4d3ef0bcb7aa0bb4ce6183f3dae05887c1d471630 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
