@@ -114,6 +114,15 @@ class BrokerPrivacyFilter(logging.Filter):
             event = next((event for event in ("order_submitted", "order_canceled", "orders_canceled_all",
                           "order_replaced", "policy_block") if template.startswith(event)), "audit_event")
             safe_message = f"{event}; details withheld"
+        elif name == "uvicorn.app.account_summary":
+            # This exact diagnostic is emitted with a built-in exception
+            # class name only. Keep that bounded signal and redact every other
+            # account-summary message as usual.
+            if (record.msg == "Broker account summary observation failed (%s)"
+                    and isinstance(record.args, tuple) and len(record.args) == 1
+                    and isinstance(record.args[0], str)
+                    and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", record.args[0])):
+                safe_message = f"Broker account summary observation failed ({record.args[0]})"
         record.msg = safe_message
         record.args = ()
         record.exc_info = None

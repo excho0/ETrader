@@ -51,6 +51,25 @@ def test_privacy_filters_fail_closed_on_malformed_records():
     assert "secret" not in access.getMessage()
 
 
+def test_account_summary_diagnostic_allows_only_exception_type():
+    from app.core.logging import BrokerPrivacyFilter
+
+    privacy = BrokerPrivacyFilter()
+    safe = logging.LogRecord(
+        "uvicorn.app.account_summary", logging.WARNING, "", 0,
+        "Broker account summary observation failed (%s)", ("RuntimeError",), None,
+    )
+    assert privacy.filter(safe)
+    assert safe.getMessage() == "Broker account summary observation failed (RuntimeError)"
+
+    malformed = logging.LogRecord(
+        "uvicorn.app.account_summary", logging.WARNING, "", 0,
+        "Broker account summary observation failed (%s)", ("private account detail",), None,
+    )
+    assert privacy.filter(malformed)
+    assert malformed.getMessage() == "Sensitive diagnostic details withheld"
+
+
 def test_database_sql_parameters_and_errors_are_not_logged_even_in_debug(tmp_path, capsys):
     from peewee import SqliteDatabase
 
