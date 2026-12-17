@@ -207,6 +207,19 @@ async def test_used_request_identity_cannot_be_reused_in_same_session():
         await client.search_stock_symbols('ABC')
 
 
+async def test_zero_is_a_valid_stock_search_request_identity():
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    client.ib.client.getReqId = lambda: 0
+    client.ib.client.reqMatchingSymbols = lambda req_id, _: client.ib.wrapper.symbolSamples(req_id, [])
+
+    assert await client.search_stock_symbols('ABC') == []
+    assert 0 in client._symbol_search_used_ids
+    assert 0 not in client.ib.wrapper._futures and 0 not in client.ib.wrapper._results
+
+
 async def test_search_rejects_broker_replacement_during_response():
     from ib_async import IB
     from app.core.errors import TradingValidationError
