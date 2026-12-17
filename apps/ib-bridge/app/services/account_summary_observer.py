@@ -209,6 +209,8 @@ class AccountSummaryObserver:
                 raise
             except (TradingConnectionError, TradingValidationError):
                 raise
+            except TimeoutError:
+                raise TradingConnectionError('Broker account summary request timed out') from None
             except Exception:
                 if (errors or state['overflow'] or state['invalid'] or self.decoder_guard.failed):
                     raise TradingConnectionError(

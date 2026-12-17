@@ -250,6 +250,18 @@ async def test_account_binding_is_required_before_request():
     assert not fake.cancelled
 
 
+async def test_account_summary_response_timeout_has_specific_safe_failure():
+    fake = FakeBroker('timeout')
+
+    with pytest.raises(TradingConnectionError, match='Broker account summary request timed out'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+
+    assert fake.cancelled == [101]
+    assert fake.ib.wrapper.requests.get(ReqIdKey(101)) is None
+    fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'late-private', 'USD')
+    assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
+
+
 async def test_cancellation_retains_tombstone_and_cancels_subscription():
     fake = FakeBroker('timeout')
     task = asyncio.create_task(fake.bridge.observe_account_summary(account='DUSECRET'))
