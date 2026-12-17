@@ -127,7 +127,9 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     runbook = (ROOT / "docs/production-runbook.md").read_text()
     assert f"--expected-revision {interpolation['APPROVED_BRIDGE_REVISION']}" in runbook
     assert f"--candidate-image {bridge['image']}" in runbook
-    assert f"--candidate-data-dir {data_mount['source']}" in runbook
+    # This runbook command targets the already-running host and must retain its
+    # active data path. The example environment's /var/lib path is for new hosts.
+    assert "--candidate-data-dir /home/void/.local/share/etrader/ib-bridge" in runbook
     assert [(port["host_ip"], port["published"]) for port in bridge["ports"]] == [
         ("127.0.0.1", "8040")
     ]
