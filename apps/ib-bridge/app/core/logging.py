@@ -114,6 +114,34 @@ class BrokerPrivacyFilter(logging.Filter):
             event = next((event for event in ("order_submitted", "order_canceled", "orders_canceled_all",
                           "order_replaced", "policy_block") if template.startswith(event)), "audit_event")
             safe_message = f"{event}; details withheld"
+        elif name == "uvicorn.app.account_summary":
+            # This exact diagnostic is emitted with a built-in exception
+            # class name only. Keep that bounded signal and redact every other
+            # account-summary message as usual.
+            template = (
+                "Broker account summary observation failed "
+                "(exception=%s, rows=%s, ended=%s, invalid=%s, broker_errors=%s)"
+            )
+            if record.msg == template:
+                args = record.args
+                if (isinstance(args, tuple) and len(args) == 5
+                        and isinstance(args[0], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", args[0])
+                        and isinstance(args[1], int) and not isinstance(args[1], bool) and 0 <= args[1] <= 2048
+                        and isinstance(args[2], bool) and isinstance(args[3], bool)
+                        and isinstance(args[4], int) and not isinstance(args[4], bool) and args[4] in (0, 1)):
+                    safe_message = (
+                        f"Broker account summary observation failed (exception={args[0]}, rows={args[1]}, "
+                        f"ended={str(args[2]).lower()}, invalid={str(args[3]).lower()}, broker_errors={args[4]})"
+                    )
+            elif (isinstance(record.msg, str)
+                  and re.fullmatch(
+                      r"Broker account summary observation failed \(exception=[A-Za-z][A-Za-z0-9_]{0,63}, "
+                      r"rows=[0-9]{1,4}, ended=(?:true|false), invalid=(?:true|false), broker_errors=[01]\)",
+                      record.msg,
+                  )):
+                # Logger and handler privacy filters both run, so the safe
+                # final form must remain safe when a second filter sees it.
+                safe_message = record.msg
         record.msg = safe_message
         record.args = ()
         record.exc_info = None
