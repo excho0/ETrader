@@ -79,9 +79,9 @@ async def test_observation_is_request_scoped_and_late_rows_do_not_pollute_cache(
     assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
 
 
-async def test_zero_is_a_valid_broker_request_identity():
+async def test_account_summary_skips_zero_from_broker_request_allocator():
     fake = FakeBroker()
-    # Use ib_async's actual allocator with the protocol's zero lower bound.
+    # TWS can advertise nextValidId=0, but accountSummary reqId 0 has timed out.
     del fake.ib.client.getReqId
     fake.ib.client._apiReady = True
     fake.ib.client._reqIdSeq = 0
@@ -89,9 +89,9 @@ async def test_zero_is_a_valid_broker_request_identity():
     rows, _observed_at = await fake.bridge.observe_account_summary(account='DUSECRET')
 
     assert len(rows) == 1 and rows[0].value == 'private'
-    assert fake.cancelled == [0]
-    assert fake.ib.client._reqIdSeq == 1
-    assert 0 not in fake.ib.wrapper._futures and 0 not in fake.ib.wrapper._results
+    assert fake.cancelled == [1]
+    assert fake.ib.client._reqIdSeq == 2
+    assert 1 not in fake.ib.wrapper._futures and 1 not in fake.ib.wrapper._results
 
 
 async def test_unexpected_observation_failure_logs_only_exception_type(caplog):
