@@ -12,6 +12,7 @@ from ib_async._requests import ReqIdKey, SingletonKey, WhatIfKey
 
 from app.core.config import Settings
 from app.core.contract_types import DISCOVERY_ONLY_SEC_TYPES
+from app.core.event_contracts import EVENT_CONTRACT_ALIASES, is_event_contract
 from app.core.error_privacy import connection_failure_category
 from app.core.errors import PreSendAccountObservationRejected, PreSendFxObservationRejected, PreSendQuoteRejected, TradingConnectionError, TradingValidationError
 from app.core.instrument_types import InstrumentType
@@ -1590,7 +1591,7 @@ class IBGatewayClient:
         if not math.isfinite(timeout) or not 0 < timeout <= 300:
             raise TradingValidationError("Contract discovery requires a finite timeout between 0 and 300 seconds")
         contract = Contract(
-            secType=query.sec_type.upper(), conId=query.con_id, symbol=query.symbol.upper(),
+            secType=query.tws_sec_type, conId=query.con_id, symbol=query.symbol.upper(),
             exchange=query.exchange.upper(), currency=query.currency.upper(),
             primaryExchange=query.primary_exchange.upper(), localSymbol=query.local_symbol,
             tradingClass=query.trading_class, lastTradeDateOrContractMonth=query.expiry,
@@ -1607,6 +1608,9 @@ class IBGatewayClient:
                                 exemptCode=leg.exempt_code) for leg in query.combo_legs],
         )
         details = await self._request_contract_details(contract)
+        if query.sec_type.upper() in EVENT_CONTRACT_ALIASES:
+            details = [item for item in details
+                       if item.contract is not None and is_event_contract(item.contract, item)]
         return details
 
     def _paper_whatif_binding(self, account: str) -> tuple[int, str]:

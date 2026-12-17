@@ -23,7 +23,7 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
     for product_sec_type, description in products:
         item = ContractCapability(sec_type=product_sec_type, description=description)
         if product_sec_type == "EVENT":
-            item.discovery = "unsupported"
+            item.discovery = "conditional"
             item.generic_quote = "unsupported"
             item.generic_history = "unsupported"
             item.generic_position_pnl = "unsupported"
@@ -32,9 +32,10 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.risk_preview = "unsupported"
             item.paper_margin_preview = "unsupported"
             item.notes.append(
-                "EVENT is exposed by the ib_async factory but is not a TWS API security type. IBKR models "
-                "ForecastEx contracts as OPT and CME event contracts as FOP. Discover them with canonical "
-                "OPT/FOP identity fields; event-risk classification is conditional on broker metadata."
+                "EVENT is an ib_async discovery alias, not a TWS security type. It maps to OPT on ForecastEx "
+                "or Kalshi and FOP on CME venues, then filters broker results to identified event contracts. "
+                "Discovery is conditional on a supported exchange, specific identity, and broker metadata. "
+                "Generic data paths and execution remain unsupported."
             )
             result.append(item)
             continue
@@ -42,10 +43,10 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.risk_preview = "conditional"
             item.paper_margin_preview = "experimental_paper_opt_in"
             item.notes.append(
-                "IBKR may return EC for CME event contracts while resolving an FOP request. Generic discovery "
+                "EC is an ib_async discovery alias for CME event contracts and maps to TWS FOP. Generic discovery "
                 "by conId, quotes, history, portfolio, open-order and position-PnL reads are conditional on "
                 "a unique broker match and entitlement. Request discovery with canonical FOP fields, including "
-                "the EC-prefixed tradingClass when needed. Event risk remains conditional on verified payout "
+                "an EC-prefixed tradingClass when needed. Event risk remains conditional on verified payout "
                 "metadata; Paper margin preview is opt-in, and order execution remains blocked."
             )
             result.append(item)

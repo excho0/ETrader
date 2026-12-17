@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.event_contracts import canonical_event_sec_type
 from app.core.instrument_types import InstrumentType, ensure_supported_instrument_type
 
 
@@ -112,11 +113,18 @@ class ContractDiscoveryRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_specific_identity(self):
-        if self.sec_type.upper() in {"EVENT", "EC"}:
-            raise ValueError(
-                "IBKR TWS models ForecastEx event contracts as OPT and CME event contracts as FOP; "
-                "EC is a trading-class prefix, not a security type"
-            )
+        sec_type = self.sec_type.upper()
+        if sec_type in {"EVENT", "EC"}:
+            event_tws_type = canonical_event_sec_type(sec_type, self.exchange)
+            if event_tws_type is None:
+                venues = "FORECASTX, KALSHI, CME, CBOT, COMEX, or NYMEX" if sec_type == "EVENT" else "a CME venue"
+                raise ValueError(f"{sec_type} discovery requires a supported event-contract exchange ({venues})")
+            if sec_type == "EC" and self.trading_class and not self.trading_class.upper().startswith("EC"):
+                raise ValueError("EC discovery trading_class must use IBKR's EC prefix")
+            if event_tws_type == "FOP" and not (
+                self.con_id or self.local_symbol or self.sec_id or self.trading_class.upper().startswith("EC")
+            ):
+                raise ValueError("CME event discovery requires con_id, local_symbol, sec_id or an EC-prefixed trading_class")
         if bool(self.sec_id_type) != bool(self.sec_id):
             raise ValueError("sec_id_type and sec_id must be supplied together")
         news_provider_lookup = self.sec_type.upper() == "NEWS" and bool(self.exchange)
@@ -128,14 +136,24 @@ class ContractDiscoveryRequest(BaseModel):
         # instruments and disconnect TWS; a client-side result limit is too late.
         if self.sec_type.upper() == "IOPT" and not (self.con_id or self.local_symbol):
             raise ValueError("IOPT discovery requires con_id or local_symbol")
-        if (self.sec_type.upper() in {"OPT", "FOP", "WAR", "IOPT"} and not
-                (self.con_id or self.local_symbol or self.expiry or self.sec_id)):
+        effective_sec_type = canonical_event_sec_type(sec_type, self.exchange) or sec_type
+        event_class_identity = (
+            sec_type in {"EVENT", "EC"} and effective_sec_type == "FOP"
+            and self.symbol and self.trading_class.upper().startswith("EC")
+        )
+        if (effective_sec_type in {"OPT", "FOP", "WAR", "IOPT"} and not
+                (self.con_id or self.local_symbol or self.expiry or self.sec_id or event_class_identity)):
             raise ValueError("Derivative discovery requires expiry, con_id, local_symbol or security identifier")
         if self.combo_legs and self.sec_type.upper() != "BAG":
             raise ValueError("Combo legs require sec_type BAG")
         if self.delta_neutral is not None and self.sec_type.upper() != "BAG":
             raise ValueError("Delta-neutral fields require sec_type BAG")
         return self
+
+    @property
+    def tws_sec_type(self) -> str:
+        """The canonical TWS type used for this request, preserving aliases on the input."""
+        return canonical_event_sec_type(self.sec_type, self.exchange) or self.sec_type.upper()
 
 
 class VenueMarketRule(BaseModel):
