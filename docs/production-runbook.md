@@ -11,17 +11,17 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
-## Current candidate and rollout status — 2026-12-16
+## Current candidate and rollout status — 2026-12-17
 
 The latest CI-published candidate is OCI index
-`ghcr.io/excho0/etrader/ib-bridge@sha256:e5d682c4d347b79b2d4635cd61b90a96aa013224f0bf197a33daced0d4df8ce2`,
-built from merged `dev` revision [`1e53e32c8c50931b8ef27a774aad5311ec8a6868`](https://github.com/excho0/ETrader/commit/1e53e32c8c50931b8ef27a774aad5311ec8a6868)
-by post-merge Bridge CI [#49759240380](https://github.com/excho0/ETrader/actions/runs/49759240380).
+`ghcr.io/excho0/etrader/ib-bridge@sha256:2d93f205aa85cf1a740f26e13bfce03266e8b4c7eb93dddc846dae0e283d1b92`,
+built from merged `dev` revision [`30707b5e97aa87e58d0c4c1217bd71c3dd60e067`](https://github.com/excho0/ETrader/commit/30707b5e97aa87e58d0c4c1217bd71c3dd60e067)
+by post-merge Bridge CI [#50132461332](https://github.com/excho0/ETrader/actions/runs/50132461332).
 Bridge CI, container scanning, non-root checks and smoke tests passed. GitHub CLI
 verified the SLSA provenance and SPDX SBOM attestations for this exact digest
 against the `bridge-ci.yml` signer, `refs/heads/dev`, and source revision.
 Docker 29.6.0 pulled the pinned index successfully; local inspection confirmed
-revision `1e53e32c8c50931b8ef27a774aad5311ec8a6868` and user `10001:10001`.
+revision `30707b5e97aa87e58d0c4c1217bd71c3dd60e067` and user `10001:10001`.
 An unprivileged host preflight for this exact digest confirmed zero image and
 data-directory blockers. It reported two active-runtime blockers, one unresolved
 protected Compose configuration, and four loaded-systemd-unit blockers because
@@ -235,8 +235,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 1e53e32c8c50931b8ef27a774aad5311ec8a6868 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:e5d682c4d347b79b2d4635cd61b90a96aa013224f0bf197a33daced0d4df8ce2 \
+  --expected-revision 30707b5e97aa87e58d0c4c1217bd71c3dd60e067 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:2d93f205aa85cf1a740f26e13bfce03266e8b4c7eb93dddc846dae0e283d1b92 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
