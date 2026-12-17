@@ -120,6 +120,21 @@ async def test_observation_skips_request_id_owned_by_other_sdk_request():
     registry.cancel(key, 'test cleanup', sent=False)
 
 
+@pytest.mark.parametrize('request_id', [0, -1, True, 2_147_483_647, '101', None])
+async def test_invalid_request_identity_is_rejected_before_broker_request(request_id):
+    fake = FakeBroker()
+    fake.ib.client.getReqId = lambda: request_id
+    sent = []
+    fake.ib.client.reqAccountSummary = lambda *args: sent.append(args)
+
+    with pytest.raises(TradingConnectionError, match='Invalid broker request identity'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+
+    assert sent == []
+    assert fake.cancelled == []
+    assert not fake.ib.wrapper.requests.answering(ReqIdKey(101))
+
+
 async def test_account_summary_uses_guarded_request_for_all_managed_accounts():
     fake = FakeBroker('multi_account')
     fake.accounts = ['DUSECRET', 'DUSECOND']
