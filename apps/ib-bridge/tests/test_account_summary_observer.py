@@ -110,6 +110,14 @@ async def test_zero_is_a_valid_broker_request_identity():
     fake.ib.client._apiReady = True
     fake.ib.client._reqIdSeq = 0
 
+    def request(req_id, group, tags):
+        assert req_id == 0 and group == 'All' and tags == TAGS
+        process_summary_frame(fake.ib.client.decoder,
+            ['63', '1', str(req_id), 'DUSECRET', 'NetLiquidation', 'private', 'USD'])
+        process_summary_frame(fake.ib.client.decoder, ['64', '1', str(req_id)])
+
+    fake.ib.client.reqAccountSummary = request
+
     rows, _observed_at = await fake.bridge.observe_account_summary(account='DUSECRET')
 
     assert len(rows) == 1 and rows[0].value == 'private'

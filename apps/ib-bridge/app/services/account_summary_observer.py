@@ -45,7 +45,7 @@ class AccountSummaryObserver:
         def valid_summary(proto):
             return (proto.HasField('reqId')
                     and all(proto.HasField(name) for name in ('account', 'tag', 'value', 'currency'))
-                    and 0 < proto.reqId < 2_147_483_647
+                    and 0 <= proto.reqId < 2_147_483_647
                     and all(isinstance(value, str) and len(value) <= 512
                             for value in (proto.account, proto.tag, proto.value, proto.currency))
                     and bool(proto.account) and bool(proto.tag))
