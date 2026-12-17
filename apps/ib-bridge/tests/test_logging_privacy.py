@@ -61,6 +61,8 @@ def test_account_summary_diagnostic_allows_only_exception_type():
     )
     assert privacy.filter(safe)
     assert safe.getMessage() == "Broker account summary observation failed (RuntimeError)"
+    assert privacy.filter(safe)
+    assert safe.getMessage() == "Broker account summary observation failed (RuntimeError)"
 
     malformed = logging.LogRecord(
         "uvicorn.app.account_summary", logging.WARNING, "", 0,

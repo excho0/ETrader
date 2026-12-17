@@ -118,11 +118,16 @@ class BrokerPrivacyFilter(logging.Filter):
             # This exact diagnostic is emitted with a built-in exception
             # class name only. Keep that bounded signal and redact every other
             # account-summary message as usual.
-            if (record.msg == "Broker account summary observation failed (%s)"
-                    and isinstance(record.args, tuple) and len(record.args) == 1
-                    and isinstance(record.args[0], str)
-                    and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", record.args[0])):
-                safe_message = f"Broker account summary observation failed ({record.args[0]})"
+            if record.msg == "Broker account summary observation failed (%s)":
+                if (isinstance(record.args, tuple) and len(record.args) == 1
+                        and isinstance(record.args[0], str)
+                        and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", record.args[0])):
+                    safe_message = f"Broker account summary observation failed ({record.args[0]})"
+            elif (isinstance(record.msg, str)
+                  and re.fullmatch(r"Broker account summary observation failed \([A-Za-z][A-Za-z0-9_]{0,63}\)", record.msg)):
+                # Logger and handler privacy filters both run, so the safe
+                # final form must remain safe when a second filter sees it.
+                safe_message = record.msg
         record.msg = safe_message
         record.args = ()
         record.exc_info = None
