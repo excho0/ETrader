@@ -40,22 +40,108 @@ async def test_broker_connection_failure_does_not_retain_raw_exception():
 @pytest.mark.parametrize('step', ['tcp', 'broker'])
 async def test_probe_and_connect_hide_third_party_exception_text(step):
     service = TradingService(Settings(env='test'))
+    connect_called = False
     async def socket(**kwargs):
         if step == 'tcp':
             raise TimeoutError(SECRET)
-    async def connect(): raise RuntimeError(SECRET)
+    async def connect():
+        nonlocal connect_called
+        connect_called = True
+        raise RuntimeError(SECRET)
     async def ensure(): raise RuntimeError(SECRET)
     client = SimpleNamespace(is_connected=lambda: False,
-        connection_candidates=lambda: [{'host': '127.0.0.1', 'port': 7497}],
+        connection_candidates=lambda: [{'backend': 'tws', 'mode': 'paper',
+                                        'host': '127.0.0.1', 'port': 7497}],
         connected_host=None, connected_port=None, probe_socket=socket,
         connect=connect, ensure_connected=ensure)
     service._client = client
     result = await service.probe()
     assert SECRET not in result.model_dump_json()
     assert result.handshake_error
+    assert len(result.targets) == 1
+    assert result.targets[0].tcp_reachable is (step == 'broker')
+    assert connect_called is False
     with pytest.raises(TradingConnectionError) as error:
         await service.ensure_connected()
     assert SECRET not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_probe_reports_each_endpoint_without_starting_a_broker_session():
+    service = TradingService(Settings(env='test'))
+    candidates = [
+        {'backend': 'gateway', 'mode': 'paper', 'host': 'ib-gateway', 'port': 4002},
+        {'backend': 'tws', 'mode': 'paper', 'host': 'ib-tws', 'port': 7499},
+    ]
+    attempted: list[tuple[str, int]] = []
+    connect_called = False
+
+    async def socket(**kwargs):
+        target = (kwargs['host'], kwargs['port'])
+        attempted.append(target)
+        if target[0] == 'ib-gateway':
+            raise OSError(SECRET)
+
+    async def connect():
+        nonlocal connect_called
+        connect_called = True
+
+    client = SimpleNamespace(
+        is_connected=lambda: False,
+        connection_candidates=lambda: candidates,
+        connected_host=None,
+        connected_port=None,
+        probe_socket=socket,
+        connect=connect,
+    )
+    service._client = client
+
+    result = await service.probe()
+
+    assert attempted == [('ib-gateway', 4002), ('ib-tws', 7499)]
+    assert [(target.backend, target.tcp_reachable) for target in result.targets] == [
+        ('gateway', False), ('tws', True),
+    ]
+    assert result.tcp_reachable is True
+    assert result.ib_connected is False
+    assert result.handshake_error == 'api_handshake_not_established'
+    assert connect_called is False
+    assert SECRET not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_probe_reports_all_unreachable_endpoints_without_connecting():
+    service = TradingService(Settings(env='test'))
+    candidates = [
+        {'backend': 'gateway', 'mode': 'paper', 'host': 'ib-gateway', 'port': 4002},
+        {'backend': 'tws', 'mode': 'paper', 'host': 'ib-tws', 'port': 7499},
+    ]
+    attempted: list[tuple[str, int]] = []
+
+    async def socket(**kwargs):
+        attempted.append((kwargs['host'], kwargs['port']))
+        raise TimeoutError(SECRET)
+
+    async def unexpected_connect():
+        raise AssertionError('connect must not run when no endpoint is TCP reachable')
+
+    service._client = SimpleNamespace(
+        is_connected=lambda: False,
+        connection_candidates=lambda: candidates,
+        connected_host=None,
+        connected_port=None,
+        probe_socket=socket,
+        connect=unexpected_connect,
+    )
+
+    result = await service.probe()
+
+    assert attempted == [('ib-gateway', 4002), ('ib-tws', 7499)]
+    assert result.tcp_reachable is False
+    assert result.ib_connected is False
+    assert result.handshake_error == 'tcp_probe_failed: no configured broker endpoint is reachable'
+    assert [target.error for target in result.targets] == ['Connection timed out', 'Connection timed out']
+    assert SECRET not in result.model_dump_json()
 
 
 @pytest.mark.asyncio
