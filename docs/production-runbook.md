@@ -90,12 +90,15 @@ privileged preflight and was not started.
 
 The loaded `etrader-compose.service` still has four blockers: it omits the
 Production overlay and protected interpolation file, does not enforce the
-digest-pinned pull policy, and permits local builds. A separate read-only NixOS
-build on 2026-12-16 produced a target unit with the Production overlay,
-`pullOnStart = true`, `buildOnStart = false`, and
-`/etc/etrader/production.env`, but that target was never activated. The active
-unit still uses development settings. No service was restarted or changed by
-the preflight.
+digest-pinned pull policy, and permits local builds. The active host definition
+is `/home/void/NixOS-Hyprland/hosts/CyberNode/config.nix`; it currently selects
+the Production overlay, the existing bridge data path, and
+`/etc/etrader/production.env`. A read-only NixOS build from this host flake on
+2026-12-18 succeeded, and its generated unit passed
+`systemd-analyze verify`. The active system still runs the older development
+unit. The host-configuration worktree already contains unrelated uncommitted
+changes, which were left untouched. The production target has not been
+activated, and no service was restarted or changed by the preflight.
 
 The latest sanitized host inspection (2026-12-16) finds the active bridge
 running from the base `docker-compose.yml` as `etrader-ib-bridge:local`, with
