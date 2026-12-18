@@ -728,6 +728,15 @@ class CancelPnLSubscriptionResponse(BaseModel):
                    "Broker-side cancellation acknowledgement is not established; no orders are canceled.")
 
 
+class ConnectivityProbeTargetResponse(BaseModel):
+    backend: Literal['gateway', 'tws']
+    mode: Literal['paper', 'live']
+    host: str
+    port: int
+    tcp_reachable: bool
+    error: str | None = None
+
+
 class ConnectivityProbeResponse(BaseModel):
     host: str
     port: int
@@ -735,6 +744,7 @@ class ConnectivityProbeResponse(BaseModel):
     tcp_reachable: bool
     ib_connected: bool
     handshake_error: str | None = None
+    targets: list[ConnectivityProbeTargetResponse] = Field(default_factory=list)
 
 
 class QualifiedStockContractResponse(InstrumentTypeAwareModel):

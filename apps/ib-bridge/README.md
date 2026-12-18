@@ -351,6 +351,13 @@ Approval tools do not bypass execute-scope protection. Creating or reading a man
 
 HTTP routes are versioned under `/api/v1`.
 
+`GET /api/v1/trading/probe` and MCP `trading_connectivity_probe` report TCP
+reachability for each configured Gateway and TWS endpoint, alongside whether
+the bridge's existing IB API session is connected. The probe is observational
+and never initiates or retries a broker session. Per-endpoint errors are
+sanitized; a reachable TCP port alone does not establish a successful API
+handshake or account readiness.
+
 `POST /api/v1/trading/contracts/discover` and MCP `trading_discover_contracts`
 send an identifying contract description to IBKR's contract-details API. They
 return broker identifiers and product metadata, including derivative expiry,
