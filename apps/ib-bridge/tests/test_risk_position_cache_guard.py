@@ -22,15 +22,23 @@ async def test_malformed_persistent_risk_callback_invalidates_cached_snapshot(me
     client.ensure_connected = connected
     guard = RiskPositionCacheDecoderGuard(client, broker, generation=1)
     client._risk_position_cache_guard = guard
-    original = guard.originals[message_id]
-
-    broker.client.decoder.interpret([str(message_id), "1", "PRIVATE_MALFORMED_POSITION_ROW"])
+    decoder = broker.client.decoder
+    original = guard.protobuf_guard.originals[message_id]
+    proto = decoder._protoDispatch[message_id].protoClass()
+    if message_id == 7:
+        proto.contract.secType = "STK"
+        proto.accountName = "PRIVATE_MALFORMED_POSITION_ROW"
+    else:
+        proto.account = "DU123"
+        proto.contract.secType = "STK"
+        proto.position = "PRIVATE_MALFORMED_POSITION_ROW"
+    decoder.processProtoBuf(message_id, proto.SerializeToString())
 
     with pytest.raises(TradingConnectionError, match="position cache is invalid"):
         await getattr(client, method)()
     assert "PRIVATE_MALFORMED" not in caplog.text
     guard.restore()
-    assert broker.client.decoder.handlers[message_id] is original
+    assert decoder._protoDispatch[message_id] is original
 
 
 def test_restore_preserves_callbacks_replaced_by_another_owner():
@@ -38,11 +46,12 @@ def test_restore_preserves_callbacks_replaced_by_another_owner():
     broker = IB()
     client._ib = broker
     guard = RiskPositionCacheDecoderGuard(client, broker, generation=1)
-    def replacement(fields):
-        return None
-    broker.client.decoder.handlers[61] = replacement
+    decoder = broker.client.decoder
+    original = decoder._protoDispatch[61]
+    replacement = type(original)(original.protoClass, lambda _proto: None)
+    decoder._protoDispatch[61] = replacement
 
     guard.restore()
 
-    assert broker.client.decoder.handlers[61] is replacement
-    assert broker.client.decoder.handlers[7] is guard.originals[7]
+    assert decoder._protoDispatch[61] is replacement
+    assert decoder._protoDispatch[7] is guard.protobuf_guard.originals[7]

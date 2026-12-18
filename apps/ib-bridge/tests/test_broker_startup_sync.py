@@ -1,10 +1,30 @@
 import asyncio
+import struct
 import pytest
 from ib_async import IB, StartupFetch
 
 from app.core.config import Settings
 from app.services.ib_client import IBGatewayClient
 from app.services.startup_sync_guard import guard_startup_sync
+
+
+def test_pinned_ib_async_rejects_server_below_minimum_before_start_api():
+    broker = IB()
+    client = broker.client
+    sent_messages = []
+    errors = []
+    client.conn.sendMsg = sent_messages.append
+    client.apiError.connect(errors.append, keep_ref=True)
+
+    # The first server frame is its NUL-terminated version and connection time.
+    handshake = b"203\0server-time\0"
+    client._onSocketHasData(struct.pack(">I", len(handshake)) + handshake)
+
+    assert client.serverVersion() == 0
+    assert not client.isConnected()
+    assert sent_messages == []
+    assert len(errors) == 1
+    assert "203" in errors[0] and "226" in errors[0]
 
 
 async def test_primary_connection_requests_strict_startup_sync():

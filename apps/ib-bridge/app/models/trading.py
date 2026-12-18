@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.event_contracts import canonical_event_sec_type
 from app.core.instrument_types import InstrumentType, ensure_supported_instrument_type
 
 
@@ -96,6 +97,7 @@ class ContractDiscoveryRequest(BaseModel):
     local_symbol: str = Field(default="", max_length=128)
     trading_class: str = Field(default="", max_length=64)
     expiry: str = Field(default="", max_length=8, pattern=r"^([0-9]{6}|[0-9]{8})?$")
+    last_trade_date: str = Field(default="", max_length=8, pattern=r"^([0-9]{8})?$")
     strike: float = Field(default=0, allow_inf_nan=False)
     right: str = Field(default="", max_length=4)
     multiplier: str = Field(default="", max_length=24)
@@ -111,10 +113,18 @@ class ContractDiscoveryRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_specific_identity(self):
-        if self.sec_type.upper() in {"EVENT", "EC"}:
-            raise ValueError(
-                "ib_async accepts EVENT/EC aliases, but TWS event contracts use OPT or FOP depending on the contract"
-            )
+        sec_type = self.sec_type.upper()
+        if sec_type in {"EVENT", "EC"}:
+            event_tws_type = canonical_event_sec_type(sec_type, self.exchange)
+            if event_tws_type is None:
+                venues = "FORECASTX, KALSHI, CME, CBOT, COMEX, or NYMEX" if sec_type == "EVENT" else "a CME venue"
+                raise ValueError(f"{sec_type} discovery requires a supported event-contract exchange ({venues})")
+            if sec_type == "EC" and self.trading_class and not self.trading_class.upper().startswith("EC"):
+                raise ValueError("EC discovery trading_class must use IBKR's EC prefix")
+            if event_tws_type == "FOP" and not (
+                self.con_id or self.local_symbol or self.sec_id or self.trading_class.upper().startswith("EC")
+            ):
+                raise ValueError("CME event discovery requires con_id, local_symbol, sec_id or an EC-prefixed trading_class")
         if bool(self.sec_id_type) != bool(self.sec_id):
             raise ValueError("sec_id_type and sec_id must be supplied together")
         news_provider_lookup = self.sec_type.upper() == "NEWS" and bool(self.exchange)
@@ -126,14 +136,24 @@ class ContractDiscoveryRequest(BaseModel):
         # instruments and disconnect TWS; a client-side result limit is too late.
         if self.sec_type.upper() == "IOPT" and not (self.con_id or self.local_symbol):
             raise ValueError("IOPT discovery requires con_id or local_symbol")
-        if (self.sec_type.upper() in {"OPT", "FOP", "WAR", "IOPT"} and not
-                (self.con_id or self.local_symbol or self.expiry or self.sec_id)):
+        effective_sec_type = canonical_event_sec_type(sec_type, self.exchange) or sec_type
+        event_class_identity = (
+            sec_type in {"EVENT", "EC"} and effective_sec_type == "FOP"
+            and self.symbol and self.trading_class.upper().startswith("EC")
+        )
+        if (effective_sec_type in {"OPT", "FOP", "WAR", "IOPT"} and not
+                (self.con_id or self.local_symbol or self.expiry or self.sec_id or event_class_identity)):
             raise ValueError("Derivative discovery requires expiry, con_id, local_symbol or security identifier")
         if self.combo_legs and self.sec_type.upper() != "BAG":
             raise ValueError("Combo legs require sec_type BAG")
         if self.delta_neutral is not None and self.sec_type.upper() != "BAG":
             raise ValueError("Delta-neutral fields require sec_type BAG")
         return self
+
+    @property
+    def tws_sec_type(self) -> str:
+        """The canonical TWS type used for this request, preserving aliases on the input."""
+        return canonical_event_sec_type(self.sec_type, self.exchange) or self.sec_type.upper()
 
 
 class VenueMarketRule(BaseModel):
@@ -151,6 +171,7 @@ class DiscoveredContract(BaseModel):
     local_symbol: str
     trading_class: str
     expiry: str
+    last_trade_date: str = ""
     strike: float
     right: str
     multiplier: str
@@ -192,6 +213,31 @@ class DiscoveredContract(BaseModel):
     economic_value_multiplier: float | None = None
     security_identifiers: list[SecurityIdentifier] = Field(default_factory=list)
     bond: BondContractDetails | None = None
+    min_algo_size: float | None = None
+    last_price_precision: int | None = None
+    last_size_precision: int | None = None
+    fund_name: str = ""
+    fund_family: str = ""
+    fund_type: str = ""
+    fund_front_load: str = ""
+    fund_back_load: str = ""
+    fund_back_load_time_interval: str = ""
+    fund_management_fee: str = ""
+    fund_closed: bool = False
+    fund_closed_for_new_investors: bool = False
+    fund_closed_for_new_money: bool = False
+    fund_notify_amount: str = ""
+    fund_minimum_initial_purchase: str = ""
+    fund_subsequent_minimum_purchase: str = ""
+    fund_blue_sky_states: str = ""
+    fund_blue_sky_territories: str = ""
+    fund_distribution_policy_indicator: str = ""
+    fund_asset_type: str = ""
+    ineligibility_reasons: list[str] = Field(default_factory=list)
+    event_contract_id: str = ""
+    event_contract_description: str = ""
+    event_contract_description_secondary: str = ""
+    settlement_method: str = ""
     metadata_warnings: list[str] = Field(default_factory=list)
     include_expired: bool = False
 
@@ -1498,6 +1544,7 @@ class ObservedSubmissionOrder(BaseModel):
     order_reference: str
     status: str
     contract_id: int
+    source: Literal["open", "completed"] = "open"
 
 
 class ObservedSubmissionFill(BaseModel):
@@ -1513,9 +1560,12 @@ class SubmissionBrokerObservation(BaseModel):
     account: str
     broker_reference: str | None
     orders: list[ObservedSubmissionOrder]
+    completed_orders: list[ObservedSubmissionOrder] = Field(default_factory=list)
+    completed_orders_observed_at_least: int = 0
+    completed_orders_truncated: bool = False
     fills: list[ObservedSubmissionFill]
     observed_at: datetime
-    notice: str = ("Orders come from a bounded broker snapshot and executions from a request-scoped snapshot. "
+    notice: str = ("Open and API-only completed orders come from bounded broker snapshots; executions come from a request-scoped snapshot. "
                    "Missing records do not prove an order "
                    "was not accepted; this observation does not resolve the journal or authorize trading.")
 

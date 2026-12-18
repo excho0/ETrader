@@ -27,7 +27,8 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
     env = {
         "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false", "MCP_STDIO_AUTH_BYPASS": "false",
         "ALLOW_LIVE_ORDERS": "false", "ALLOW_PAPER_ORDERS": "false", "ENABLE_PAPER_MARGIN_PREVIEW": "false", "IB_READ_ONLY": "true", "ENV": "prod",
-        "IB_TARGET_MODE": "paper", "IB_CLIENT_ID": "11", "IB_PAPER_ACCOUNT": "DU123456",
+        "IB_TARGET_MODE": "paper", "IB_CLIENT_ID": "11", "IB_EXECUTION_OBSERVER_CLIENT_ID": "12",
+        "IB_PAPER_ACCOUNT": "DU123456",
         "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
         "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
         "RISK_BLOCK_DELAYED_MARKET_ORDERS": "true",
@@ -58,6 +59,12 @@ def test_safe_explicit_configuration_and_no_credential_leak():
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
     assert "does not verify" in result["notice"]
     assert "TWS/Gateway UI" in result["notice"]
+
+
+@pytest.mark.parametrize("observer_id", ["", "0", "11", "not-a-number", "2147483648"])
+def test_execution_observer_client_id_must_be_positive_and_distinct(observer_id):
+    result = assess(container({"IB_EXECUTION_OBSERVER_CLIENT_ID": observer_id}), container(host="::1"))
+    assert "execution_observer_client_id_invalid" in {item["code"] for item in result["findings"]}
 
 
 @pytest.mark.parametrize(
@@ -763,7 +770,7 @@ def _production_compose_model():
         'RISK_BLOCK_DELAYED_MARKET_ORDERS': 'true',
         'RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD': 'true', 'RISK_LIVE_REQUIRE_APPROVAL': 'true',
         'AUTH_AGENT_TOKEN': AGENT_SECRET, 'AUTH_EXECUTE_TOKEN': EXEC_SECRET,
-        'IB_PAPER_ACCOUNT': 'DU123456', 'IB_CLIENT_ID': '11',
+        'IB_PAPER_ACCOUNT': 'DU123456', 'IB_CLIENT_ID': '11', 'IB_EXECUTION_OBSERVER_CLIENT_ID': '12',
     }
     logs = {'driver': 'local', 'options': {'max-size': '10m', 'max-file': '5', 'compress': 'true'}}
     ports = [{'host_ip': '127.0.0.1', 'published': '8040'}]
@@ -826,6 +833,28 @@ def test_deployment_compose_model_checks_proposed_settings_without_leaking_crede
     assert findings == []
     serialized = json.dumps(findings)
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
+
+
+@pytest.mark.parametrize("observer_id", ["", "0", "11", "not-a-number", "2147483648"])
+def test_deployment_compose_model_requires_distinct_observer_client_id(monkeypatch, tmp_path, observer_id):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n'
+        'IB_BRIDGE_ENV_FILE=/etc/etrader/ib-bridge.env\n'
+        'IB_TWS_ENV_FILE=/etc/etrader/ib-tws.env\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file', lambda _path: True)
+    config = _production_compose_model()
+    config['services']['ib-bridge']['environment']['IB_EXECUTION_OBSERVER_CLIENT_ID'] = observer_id
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
+
+    assert 'deployment_execution_observer_client_id_invalid' in {item['code'] for item in findings}
 
 
 def test_deployment_compose_model_requires_protected_runtime_env_paths(monkeypatch, tmp_path):

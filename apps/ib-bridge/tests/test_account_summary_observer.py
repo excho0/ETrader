@@ -7,6 +7,31 @@ from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
 from app.services.account_summary_observer import AccountSummaryObserver, MAX_ROWS, TAGS
 from app.services.ib_client import IBGatewayClient
+from ib_async._requests import Request, ReqIdKey
+
+
+def replace_request(registry, req_id, future):
+    key = ReqIdKey(req_id)
+    registry._reqs[key] = Request(key=key, future=future, container=[])
+
+
+def process_summary_frame(decoder, fields):
+    message_id = int(fields[0])
+    proto = decoder._protoDispatch[message_id].protoClass()
+    if message_id == 63:
+        if len(fields) > 2 and fields[2].isdigit():
+            proto.reqId = int(fields[2])
+        if len(fields) > 3:
+            proto.account = fields[3]
+        if len(fields) > 4:
+            proto.tag = fields[4]
+        if len(fields) > 5:
+            proto.value = fields[5]
+        if len(fields) > 6:
+            proto.currency = fields[6]
+    elif message_id == 64 and len(fields) > 2 and fields[2].isdigit():
+        proto.reqId = int(fields[2])
+    decoder.processProtoBuf(message_id, proto.SerializeToString())
 
 
 class FakeBroker:
@@ -90,12 +115,20 @@ async def test_zero_is_a_valid_broker_request_identity():
     fake.ib.client._apiReady = True
     fake.ib.client._reqIdSeq = 0
 
+    def request(req_id, group, tags):
+        assert req_id == 0 and group == 'All' and tags == TAGS
+        process_summary_frame(fake.ib.client.decoder,
+            ['63', '1', str(req_id), 'DUSECRET', 'NetLiquidation', 'private', 'USD'])
+        process_summary_frame(fake.ib.client.decoder, ['64', '1', str(req_id)])
+
+    fake.ib.client.reqAccountSummary = request
+
     rows, _observed_at = await fake.bridge.observe_account_summary(account='DUSECRET')
 
     assert len(rows) == 1 and rows[0].value == 'private'
     assert fake.cancelled == [0]
     assert fake.ib.client._reqIdSeq == 1
-    assert 0 not in fake.ib.wrapper._futures and 0 not in fake.ib.wrapper._results
+    assert fake.ib.wrapper.requests.get(ReqIdKey(0)) is None
 
 
 async def test_unexpected_observation_failure_logs_only_safe_state(caplog):
@@ -116,24 +149,36 @@ async def test_unexpected_observation_failure_logs_only_safe_state(caplog):
     assert 'DUSECRET' not in caplog.text
 
 
-@pytest.mark.parametrize('occupied_registry', ['_futures', '_results'])
-async def test_observation_skips_request_ids_owned_by_other_sdk_requests(occupied_registry):
+async def test_observation_skips_request_id_owned_by_other_sdk_request():
     fake = FakeBroker()
     occupied_id = 101
     fake.next_id = occupied_id - 1
-    registry = getattr(fake.ib.wrapper, occupied_registry)
-    if occupied_registry == '_futures':
-        registry[occupied_id] = fake.ib.wrapper.startReq(occupied_id)
-    else:
-        registry[occupied_id] = object()
+    key = ReqIdKey(occupied_id)
+    registry = fake.ib.wrapper.requests
+    foreign_request = registry.open(key)
 
     rows, _observed_at = await fake.bridge.observe_account_summary(account='DUSECRET')
 
     assert len(rows) == 1 and rows[0].value == 'private'
     assert fake.cancelled == [occupied_id + 1]
-    assert occupied_id in registry
-    assert occupied_id + 1 not in fake.ib.wrapper._futures
-    assert occupied_id + 1 not in fake.ib.wrapper._results
+    assert registry.get(key) is foreign_request
+    assert not registry.answering(ReqIdKey(occupied_id + 1))
+    registry.cancel(key, 'test cleanup', sent=False)
+
+
+@pytest.mark.parametrize('request_id', [-1, True, 2_147_483_647, '101', None])
+async def test_invalid_request_identity_is_rejected_before_broker_request(request_id):
+    fake = FakeBroker()
+    fake.ib.client.getReqId = lambda: request_id
+    sent = []
+    fake.ib.client.reqAccountSummary = lambda *args: sent.append(args)
+
+    with pytest.raises(TradingConnectionError, match='Invalid broker request identity'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+
+    assert sent == []
+    assert fake.cancelled == []
+    assert not fake.ib.wrapper.requests.answering(ReqIdKey(101))
 
 
 async def test_account_summary_uses_guarded_request_for_all_managed_accounts():
@@ -181,13 +226,13 @@ async def test_decoder_rejects_partial_rows_even_when_end_arrives(malformed, cap
     fake = FakeBroker()
     decoder = fake.ib.client.decoder
     def request(req_id, group, tags):
-        decoder.interpret(['63', '1', str(req_id), 'DUSECRET', 'NetLiquidation', '1', 'USD'])
+        process_summary_frame(decoder, ['63', '1', str(req_id), 'DUSECRET', 'NetLiquidation', '1', 'USD'])
         bad = ['63', '1', str(req_id), 'DUSECRET', 'BuyingPower', 'PRIVATE_VALUE']
         if malformed == 'invalid_request_id':
             bad[2] = 'PRIVATE_INVALID_ID'
             bad.append('USD')
-        decoder.interpret(bad)
-        decoder.interpret(['64', '1', str(req_id)])
+        process_summary_frame(decoder, bad)
+        process_summary_frame(decoder, ['64', '1', str(req_id)])
     fake.ib.client.reqAccountSummary = request
     with pytest.raises(TradingConnectionError, match='failed or exceeded'):
         await fake.bridge.observe_account_summary(account='DUSECRET')
@@ -199,14 +244,14 @@ async def test_decoder_preserves_foreign_rows_and_discards_late_owned_rows():
     fake = FakeBroker()
     decoder = fake.ib.client.decoder
     def request(req_id, group, tags):
-        decoder.interpret(['63', '1', str(req_id + 1), 'DUOTHER', 'BuyingPower', '2', 'USD'])
-        decoder.interpret(['63', '1', str(req_id), 'DUSECRET', 'NetLiquidation', '1', 'USD'])
-        decoder.interpret(['64', '1', str(req_id)])
+        process_summary_frame(decoder, ['63', '1', str(req_id + 1), 'DUOTHER', 'BuyingPower', '2', 'USD'])
+        process_summary_frame(decoder, ['63', '1', str(req_id), 'DUSECRET', 'NetLiquidation', '1', 'USD'])
+        process_summary_frame(decoder, ['64', '1', str(req_id)])
     fake.ib.client.reqAccountSummary = request
     rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
     assert len(rows) == 1 and rows[0].value == '1'
     assert ('DUOTHER', 'BuyingPower', 'USD') in fake.ib.wrapper.acctSummary
-    decoder.interpret(['63', '1', '101', 'DUSECRET', 'BuyingPower', 'LATE'])
+    process_summary_frame(decoder, ['63', '1', '101', 'DUSECRET', 'BuyingPower', 'LATE'])
     assert ('DUSECRET', 'BuyingPower', 'USD') not in fake.ib.wrapper.acctSummary
 
 
@@ -215,7 +260,7 @@ async def test_malformed_foreign_summary_row_is_dropped_without_logging_account_
 
     fake = FakeBroker()
     AccountSummaryObserver(fake.bridge)
-    fake.ib.client.decoder.interpret(
+    process_summary_frame(fake.ib.client.decoder,
         ['63', '1', '999', 'DUOTHER', 'NetLiquidation', 'PRIVATE_FOREIGN_ACCOUNT_VALUE']
     )
 
@@ -227,7 +272,8 @@ async def test_decoder_handler_replacement_is_detected():
     fake = FakeBroker()
     from app.services.account_summary_observer import AccountSummaryObserver
     observer = AccountSummaryObserver(fake.bridge)
-    fake.ib.client.decoder.handlers[63] = lambda fields: None
+    entry = fake.ib.client.decoder._protoDispatch[63]
+    fake.ib.client.decoder._protoDispatch[63] = type(entry)(entry.protoClass, lambda proto: None)
     with pytest.raises(TradingConnectionError, match='callbacks changed'):
         await observer.observe(account='DUSECRET')
 
@@ -248,6 +294,18 @@ async def test_account_binding_is_required_before_request():
     with pytest.raises(TradingValidationError):
         await fake.bridge.observe_account_summary(account='DUSECRET')
     assert not fake.cancelled
+
+
+async def test_account_summary_response_timeout_has_specific_safe_failure():
+    fake = FakeBroker('timeout')
+
+    with pytest.raises(TradingConnectionError, match='Broker account summary request timed out'):
+        await fake.bridge.observe_account_summary(account='DUSECRET')
+
+    assert fake.cancelled == [101]
+    assert fake.ib.wrapper.requests.get(ReqIdKey(101)) is None
+    fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'late-private', 'USD')
+    assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
 
 
 async def test_cancellation_retains_tombstone_and_cancels_subscription():
@@ -280,33 +338,29 @@ async def test_owned_request_id_after_reconnect_is_quarantined():
     fake = FakeBroker()
     await fake.bridge.observe_account_summary(account='DUSECRET')
     fake.bridge._session_generation += 1
-    foreign = fake.ib.wrapper.startReq(101)
-    fake.ib.wrapper.accountSummary(101, 'DUSECRET', 'NetLiquidation', 'late-private', 'USD')
+    foreign = fake.ib.wrapper.requests.open(ReqIdKey(101)).future
+    process_summary_frame(fake.ib.client.decoder, ['63', '1', '101', 'DUSECRET', 'NetLiquidation', 'late-private', 'USD'])
     fake.ib.wrapper.accountSummaryEnd(101)
     assert ('DUSECRET', 'NetLiquidation', 'USD') not in fake.ib.wrapper.acctSummary
-    assert not foreign.done() and fake.ib.wrapper._futures[101] is foreign
-    fake.ib.wrapper._endReq(101)
+    assert not foreign.done() and fake.ib.wrapper.requests.get(ReqIdKey(101)).future is foreign
+    fake.ib.wrapper.requests.cancel(ReqIdKey(101), 'test cleanup', sent=False)
     fake.next_id = 100
     rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
     assert len(rows) == 1
     assert fake.cancelled == [101, 102]
-    assert fake.ib.wrapper._futures.get(101) is None
+    assert not fake.ib.wrapper.requests.answering(ReqIdKey(101))
 
 
 
 async def test_foreign_request_id_is_never_overwritten_or_cancelled():
     fake = FakeBroker()
     foreign_future = asyncio.get_running_loop().create_future()
-    fake.ib.wrapper._futures[101] = foreign_future
-    foreign_rows = ['foreign']
-    fake.ib.wrapper._results[101] = foreign_rows
+    replace_request(fake.ib.wrapper.requests, 101, foreign_future)
     rows, _ = await fake.bridge.observe_account_summary(account='DUSECRET')
     assert len(rows) == 1
-    assert fake.ib.wrapper._futures[101] is foreign_future
-    assert fake.ib.wrapper._results[101] is foreign_rows
+    assert fake.ib.wrapper.requests.get(ReqIdKey(101)).future is foreign_future
     assert fake.cancelled == [102] and not foreign_future.done()
-    fake.ib.wrapper._futures.pop(101)
-    fake.ib.wrapper._results.pop(101)
+    fake.ib.wrapper.requests.cancel(ReqIdKey(101), 'test cleanup', sent=False)
     foreign_future.cancel()
 
 
@@ -330,11 +384,11 @@ async def test_cancelled_request_retires_its_own_future():
     async with asyncio.timeout(1):
         while fake.next_id == 100:
             await asyncio.sleep(0)
-    assert 101 in fake.ib.wrapper._futures
+    assert fake.ib.wrapper.requests.answering(ReqIdKey(101))
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert 101 not in fake.ib.wrapper._futures and 101 not in fake.ib.wrapper._results
+    assert not fake.ib.wrapper.requests.get(ReqIdKey(101))
 
 
 async def test_replaced_callback_hook_fails_closed():
@@ -350,16 +404,15 @@ async def test_completion_never_finishes_a_replaced_foreign_future():
     fake = FakeBroker()
     foreign_future = asyncio.get_running_loop().create_future()
     def request(req_id, group, tags):
-        fake.ib.wrapper._futures[req_id] = foreign_future
+        replace_request(fake.ib.wrapper.requests, req_id, foreign_future)
         fake.ib.wrapper.accountSummaryEnd(req_id)
     fake.ib.client.reqAccountSummary = request
     with pytest.raises(TradingConnectionError):
         await fake.bridge.observe_account_summary(account='DUSECRET')
-    assert fake.ib.wrapper._futures[101] is foreign_future and not foreign_future.done()
+    assert fake.ib.wrapper.requests.get(ReqIdKey(101)).future is foreign_future and not foreign_future.done()
     with pytest.raises(TradingConnectionError, match='reconnect'):
         await fake.bridge.observe_account_summary(account='DUSECRET')
-    fake.ib.wrapper._futures.pop(101)
-    fake.ib.wrapper._results.pop(101, None)
+    fake.ib.wrapper.requests._reqs.pop(ReqIdKey(101))
     foreign_future.cancel()
 
 
@@ -367,10 +420,10 @@ async def test_late_owned_end_cannot_complete_a_new_foreign_future():
     fake = FakeBroker()
     await fake.bridge.observe_account_summary(account='DUSECRET')
     foreign_future = asyncio.get_running_loop().create_future()
-    fake.ib.wrapper._futures[101] = foreign_future
+    replace_request(fake.ib.wrapper.requests, 101, foreign_future)
     fake.ib.wrapper.accountSummaryEnd(101)
-    assert not foreign_future.done() and fake.ib.wrapper._futures[101] is foreign_future
-    fake.ib.wrapper._futures.pop(101)
+    assert not foreign_future.done() and fake.ib.wrapper.requests.get(ReqIdKey(101)).future is foreign_future
+    fake.ib.wrapper.requests._reqs.pop(ReqIdKey(101))
     foreign_future.cancel()
 
 
@@ -414,7 +467,7 @@ async def test_stalled_connection_or_identity_is_bounded_and_cleaned(stage):
             await fake.bridge.observe_account_summary(account='DUSECRET')
     assert 'DUSECRET' not in str(error.value) and cancelled == [True]
     assert fake.cancelled == ([101] if stage == 'revalidation' else [])
-    assert 101 not in fake.ib.wrapper._futures and 101 not in fake.ib.wrapper._results
+    assert not fake.ib.wrapper.requests.get(ReqIdKey(101))
 
 
 async def test_callback_changed_during_account_selection_sends_no_request():

@@ -8,11 +8,20 @@ from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.services.ib_client import IBGatewayClient
 from app.services.trading import TradingService
+from ib_async._requests import SingletonKey
 
 
 def venue(exchange='NYSE', sec_type='STK'):
     return SimpleNamespace(exchange=exchange, secType=sec_type, listingExch='',
                            serviceDataType='Deep2', aggGroup=1)
+
+
+def depth_frame(decoder, *, exchange='NYSE', sec_type='STK', listing='', data_type='Deep2', agg_group=1):
+    proto = decoder._protoDispatch[80].protoClass()
+    row = proto.depthMarketDataDescriptions.add()
+    row.exchange, row.secType = exchange, sec_type
+    row.listingExch, row.serviceDataType, row.aggGroup = listing, data_type, agg_group
+    decoder.processProtoBuf(80, proto.SerializeToString())
 
 
 async def test_venue_catalog_preserves_fields_and_bounds_response():
@@ -33,7 +42,7 @@ async def test_market_depth_decoder_accepts_a_valid_bounded_frame(monkeypatch):
     client.is_connected = lambda: True
     decoder = client.ib.client.decoder
     monkeypatch.setattr(client.ib.client, 'reqMktDepthExchanges',
-                        lambda: decoder.interpret(['80', '1', 'NYSE', 'STK', '', 'Deep2', '1']))
+                        lambda: depth_frame(decoder))
     rows = await client.market_depth_venues()
     assert len(rows) == 1
     assert rows[0].exchange == 'NYSE' and rows[0].secType == 'STK'
@@ -45,7 +54,7 @@ async def test_malformed_market_depth_frame_fails_closed_without_raw_log(monkeyp
     client.is_connected = lambda: True
     decoder = client.ib.client.decoder
     monkeypatch.setattr(client.ib.client, 'reqMktDepthExchanges',
-                        lambda: decoder.interpret(['80', '1', 'NYSE', 'STK', '', 'Deep2', 'SECRET_CANARY']))
+                        lambda: depth_frame(decoder, data_type='SECRET_CANARY' + 'x' * 256))
     with pytest.raises(TradingValidationError, match='reconnect'):
         await client.market_depth_venues()
     assert 'SECRET_CANARY' not in caplog.text
@@ -119,17 +128,18 @@ async def test_venue_requests_are_serialized():
     assert calls == 2
 
 
-@pytest.mark.parametrize('collection', ['_futures', '_results'])
-async def test_foreign_venue_request_is_not_overwritten(collection):
+async def test_foreign_venue_request_is_not_overwritten():
     client = IBGatewayClient(Settings(env='test'))
     client.ensure_connected = AsyncMock()
     occupied = object()
-    getattr(client.ib.wrapper, collection)['mktDepthExchanges'] = occupied
+    key = SingletonKey('mktDepthExchanges')
+    request = client.ib.wrapper.requests.open(key, container=occupied)
     client.ib.reqMktDepthExchangesAsync = AsyncMock()
     with pytest.raises(TradingValidationError, match='already in progress'):
         await client.market_depth_venues()
-    assert getattr(client.ib.wrapper, collection)['mktDepthExchanges'] is occupied
+    assert client.ib.wrapper.requests.get(key).container is occupied
     client.ib.reqMktDepthExchangesAsync.assert_not_called()
+    request.future.cancel()
 
 
 async def test_broker_exception_is_not_exposed_in_traceback():

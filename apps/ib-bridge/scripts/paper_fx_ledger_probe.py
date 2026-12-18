@@ -10,6 +10,7 @@ import os
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
+from ib_async._requests import ReqIdKey
 from app.services.ib_client import IBGatewayClient
 from scripts.paper_ledger_observation_smoke import _validate_settings
 
@@ -64,7 +65,10 @@ async def inspect_paper_fx_ledger(settings: Settings, *, explicit_client_id: str
         ib.wrapper.accountSummary = capture
         ib.errorEvent.connect(listener)
         request_id = ib.client.getReqId()
-        future = ib.wrapper.startReq(request_id)
+        request_key = ReqIdKey(request_id)
+        if ib.wrapper.requests.answering(request_key):
+            raise TradingValidationError('Ledger request ID is already active')
+        future = ib.wrapper.requests.open(request_key).future
         sent = True
         ib.client.reqAccountSummary(request_id, 'All', '$LEDGER:ALL')
         await asyncio.wait_for(future, timeout=settings.ib_request_timeout_seconds)
@@ -85,6 +89,8 @@ async def inspect_paper_fx_ledger(settings: Settings, *, explicit_client_id: str
         try:
             if sent and request_id is not None and client.is_connected():
                 ib.client.cancelAccountSummary(request_id)
+            if request_id is not None:
+                ib.wrapper.requests.withdraw(ReqIdKey(request_id))
         finally:
             try:
                 if listener is not None:

@@ -38,7 +38,8 @@ def _bool(value: str | None) -> bool | None:
 _RELEVANT_ENV = frozenset({
     "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
     "ALLOW_LIVE_ORDERS", "ENABLE_PAPER_MARGIN_PREVIEW", "AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN",
-    "ENV", "IB_TARGET_MODE", "IB_CLIENT_ID", "IB_PAPER_ACCOUNT", "IB_READ_ONLY",
+    "ENV", "IB_TARGET_MODE", "IB_CLIENT_ID", "IB_EXECUTION_OBSERVER_CLIENT_ID",
+    "IB_PAPER_ACCOUNT", "IB_READ_ONLY",
     "ALLOW_PAPER_ORDERS", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
     "RISK_BLOCK_DELAYED_MARKET_ORDERS", "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD",
     "RISK_LIVE_REQUIRE_APPROVAL", "READ_ONLY_API", "TWS_READ_ONLY_API",
@@ -355,6 +356,11 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
             or int(client_id) > 2147483647):
         add("blocker", "client_id_unknown",
             "IB_CLIENT_ID must be an explicit positive numeric API client ID.")
+    observer_id = values.get("IB_EXECUTION_OBSERVER_CLIENT_ID", "")
+    if (not isinstance(observer_id, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", observer_id)
+            or int(observer_id) > 2147483647 or observer_id == client_id):
+        add("blocker", "execution_observer_client_id_invalid",
+            "IB_EXECUTION_OBSERVER_CLIENT_ID must be a positive numeric ID distinct from IB_CLIENT_ID.")
     return {"blocker_count": sum(item["severity"] == "blocker" for item in findings),
             "findings": findings,
             "notice": "Configuration inspection only; the image revision label is self-reported metadata, not cryptographic provenance. Broker read-only is checked from the container environment, not independently from the TWS/Gateway UI or broker behavior. This does not verify firewall rules, access from container networks, token strength, broker identity, host journal retention/access, order safety, artifact signatures, or production readiness."}
@@ -658,6 +664,12 @@ def _deployment_config_findings(env_file: str, broker_profile: str,
         add("deployment_paper_account_unknown", "Resolved Paper account must be set to the expected DU account ID.")
     if not re.fullmatch(r"[1-9][0-9]{0,9}", bridge_env.get("IB_CLIENT_ID", "")):
         add("deployment_client_id_unknown", "Resolved API client ID must be a positive numeric value.")
+    observer_id = bridge_env.get("IB_EXECUTION_OBSERVER_CLIENT_ID", "")
+    client_id = bridge_env.get("IB_CLIENT_ID", "")
+    if (not re.fullmatch(r"[1-9][0-9]{0,9}", observer_id) or int(observer_id) > 2147483647
+            or observer_id == client_id):
+        add("deployment_execution_observer_client_id_invalid",
+            "Resolved execution observer ID must be positive, numeric, and distinct from IB_CLIENT_ID.")
 
     expected_read_only = "READ_ONLY_API" if broker_profile == "tws" else "TWS_READ_ONLY_API"
     other_read_only = "TWS_READ_ONLY_API" if broker_profile == "tws" else "READ_ONLY_API"

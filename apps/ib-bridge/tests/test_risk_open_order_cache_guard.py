@@ -27,8 +27,10 @@ def make_client():
 @pytest.mark.parametrize("method", ["open_trades", "open_orders"])
 async def test_malformed_persistent_open_order_callback_invalidates_cache_reads(method, caplog):
     client, broker, guard = make_client()
-
-    broker.client.decoder.interpret(["5", "PRIVATE_MALFORMED_OPEN_ORDER_ROW"])
+    decoder = broker.client.decoder
+    proto = decoder._protoDispatch[5].protoClass()
+    proto.contract.symbol = "PRIVATE_MALFORMED_OPEN_ORDER_ROW"
+    decoder.processProtoBuf(5, proto.SerializeToString())
 
     with pytest.raises(TradingConnectionError, match="open-order cache is invalid"):
         await getattr(client, method)()
@@ -39,10 +41,14 @@ async def test_malformed_persistent_open_order_callback_invalidates_cache_reads(
 @pytest.mark.parametrize("message_id", [3, 5])
 async def test_malformed_order_status_or_open_order_invalidates_cache_reads(message_id, caplog):
     client, broker, guard = make_client()
-    fields = (["3", "1", "PRIVATE_MALFORMED_ORDER_STATUS_ROW"] if message_id == 3
-              else ["5", "PRIVATE_MALFORMED_OPEN_ORDER_ROW"])
-
-    broker.client.decoder.interpret(fields)
+    decoder = broker.client.decoder
+    proto = decoder._protoDispatch[message_id].protoClass()
+    if message_id == 3:
+        proto.orderId = 1
+        proto.status = "PRIVATE_MALFORMED_ORDER_STATUS_ROW"
+    else:
+        proto.contract.symbol = "PRIVATE_MALFORMED_OPEN_ORDER_ROW"
+    decoder.processProtoBuf(message_id, proto.SerializeToString())
 
     with pytest.raises(TradingConnectionError, match="open-order cache is invalid"):
         await client.open_trades()
@@ -54,19 +60,20 @@ async def test_malformed_open_order_invalidates_snapshot_even_when_end_follows(c
     client, broker, guard = make_client()
     decoder = broker.client.decoder
 
-    def request():
-        decoder.interpret(["5", "PRIVATE_MALFORMED_OPEN_ORDER_ROW"])
-        decoder.interpret(["53", "1"])
+    async def request():
+        proto = decoder._protoDispatch[5].protoClass()
+        proto.contract.symbol = "PRIVATE_MALFORMED_OPEN_ORDER_ROW"
+        decoder.processProtoBuf(5, proto.SerializeToString())
+        return []
 
-    broker.client.reqAllOpenOrders = request
+    broker.reqAllOpenOrdersAsync = request
 
     with pytest.raises(TradingValidationError, match="order snapshot failed; reconnect"):
         await client.risk_open_trades()
     assert "PRIVATE_MALFORMED" not in caplog.text
-    assert decoder.handlers[5] is guard.guards[5]
+    assert decoder._protoDispatch[5] is guard.protobuf_guard.guards[5]
     guard.restore()
-    assert decoder.logger is guard.original_logger
-    assert decoder.interpret == guard.original_interpret
+    assert decoder.logger is guard.protobuf_guard.original_logger
 
 
 def test_restore_preserves_callbacks_replaced_by_another_owner():
@@ -75,13 +82,13 @@ def test_restore_preserves_callbacks_replaced_by_another_owner():
     client._ib = broker
     guard = RiskOpenOrderCacheDecoderGuard(client, broker, generation=1)
 
-    def replacement(fields):
-        return None
-
-    broker.client.decoder.handlers[5] = replacement
+    decoder = broker.client.decoder
+    original = decoder._protoDispatch[5]
+    replacement = type(original)(original.protoClass, lambda _proto: None)
+    decoder._protoDispatch[5] = replacement
     guard.restore()
 
-    assert broker.client.decoder.handlers[5] is replacement
+    assert decoder._protoDispatch[5] is replacement
 
 
 def test_restore_preserves_decoder_hooks_replaced_by_another_owner():
@@ -90,13 +97,13 @@ def test_restore_preserves_decoder_hooks_replaced_by_another_owner():
     client._ib = broker
     guard = RiskOpenOrderCacheDecoderGuard(client, broker, generation=1)
 
-    def replacement_interpret(fields):
-        return None
-
+    decoder = broker.client.decoder
+    original = decoder._protoDispatch[5]
+    replacement_dispatch = type(original)(original.protoClass, lambda _proto: None)
+    decoder._protoDispatch[5] = replacement_dispatch
     replacement_logger = object()
-    broker.client.decoder.interpret = replacement_interpret
-    broker.client.decoder.logger = replacement_logger
+    decoder.logger = replacement_logger
     guard.restore()
 
-    assert broker.client.decoder.interpret is replacement_interpret
-    assert broker.client.decoder.logger is replacement_logger
+    assert decoder._protoDispatch[5] is replacement_dispatch
+    assert decoder.logger is replacement_logger

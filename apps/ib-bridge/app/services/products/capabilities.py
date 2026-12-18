@@ -16,17 +16,14 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
         ("WAR", "Warrant"), ("IOPT", "Warrant or structured option"),
         ("BAG", "Combination"), ("CRYPTO", "Cryptocurrency"),
         ("NEWS", "News provider selector"),
-        ("EVENT", "ib_async event-contract alias (TWS API uses OPT or FOP)"),
-        ("EC", "ib_async event-contract alias (TWS API uses OPT or FOP)"),
+        ("EVENT", "Unsupported constructor selector, not a TWS security type"),
+        ("EC", "CME event contract returned by the broker; request through FOP or conId"),
     ]
     result = []
     for product_sec_type, description in products:
         item = ContractCapability(sec_type=product_sec_type, description=description)
-        if product_sec_type in {"EVENT", "EC"}:
-            # These aliases are accepted by the SDK factory but are not the
-            # TWS API representation. IBKR documents event products through
-            # OPT and, for some CME contracts, FOP.
-            item.discovery = "unsupported"
+        if product_sec_type == "EVENT":
+            item.discovery = "conditional"
             item.generic_quote = "unsupported"
             item.generic_history = "unsupported"
             item.generic_position_pnl = "unsupported"
@@ -35,12 +32,22 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.risk_preview = "unsupported"
             item.paper_margin_preview = "unsupported"
             item.notes.append(
-                "ib_async.Contract.create accepts this library alias; it is not a TWS API SecType. "
-                "Use OPT or FOP with the event contract's broker-returned identity and venue."
+                "EVENT is an ib_async discovery alias, not a TWS security type. It maps to OPT on ForecastEx "
+                "or Kalshi and FOP on CME venues, then filters broker results to identified event contracts. "
+                "Discovery is conditional on a supported exchange, specific identity, and broker metadata. "
+                "Generic data paths and execution remain unsupported."
             )
+            result.append(item)
+            continue
+        if product_sec_type == "EC":
+            item.risk_preview = "conditional"
+            item.paper_margin_preview = "experimental_paper_opt_in"
             item.notes.append(
-                "Event-specific payout, settlement and maximum-loss semantics are not modeled. "
-                "Generic option risk is not an event-contract risk bound; Paper and LIVE execution remain blocked."
+                "EC is an ib_async discovery alias for CME event contracts and maps to TWS FOP. Generic discovery "
+                "by conId, quotes, history, portfolio, open-order and position-PnL reads are conditional on "
+                "a unique broker match and entitlement. Request discovery with canonical FOP fields, including "
+                "an EC-prefixed tradingClass when needed. Event risk remains conditional on verified payout "
+                "metadata; Paper margin preview is opt-in, and order execution remains blocked."
             )
             result.append(item)
             continue

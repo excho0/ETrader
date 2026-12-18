@@ -324,6 +324,39 @@ preflight before switching the systemd unit. For an existing installation,
 retain its active data paths until a data-copy check and preflight prove the
 migration; do not replace them with the fresh-install paths in this example.
 
+### Broker version gate for the ib_async 3 migration
+
+The `ib_async` 3.x client uses IBKR's protobuf protocol and requires TWS or
+IB Gateway 10.51 or later (server version 226). The last recorded Paper
+compatibility check in [issue #208](https://github.com/excho0/ETrader/issues/208)
+reported server version 203, which rejects the 3.x client. The migration
+candidate is tracked in [PR #721](https://github.com/excho0/ETrader/pull/721);
+keep it unmerged and undeployed until the actual Paper gateway version is
+rechecked and the steps below pass. A passing source build or CI run does not
+prove broker compatibility.
+
+Upgrade and verify Paper first, during an approved maintenance window:
+
+1. Record the current Paper TWS image/version and bridge image/revision so the
+   broker and client can be rolled back together. The operator waived an
+   off-host backup as a rollout blocker; it remains optional.
+2. Verify the Paper TWS/Gateway version supports server version 226 or later.
+   Upgrade the Paper gateway only, then confirm its API is listening on the
+   intended loopback port.
+3. With `IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false`, and
+   `ALLOW_LIVE_ORDERS=false`, start the candidate against Paper and verify the
+   exact expected managed Paper account, stable read-only connectivity,
+   contract lookup, and the required broker data callbacks. Reconcile the
+   broker UI state with the bridge observations; do not submit a test order.
+4. If any check fails, stop the candidate and roll the Paper gateway back using
+   the planned procedure. Record the gateway version, server version and
+   observed checks in issue #208 before considering the application migration
+   for merge.
+
+This migration does not authorize LIVE order submission. Keep the separate
+live-readiness gates below open; the live read-only overlay is only for
+observation after its own operational prerequisites pass.
+
 ### Standard Linux systemd service
 
 For Ubuntu, Debian, Fedora or another distribution with systemd and Docker
@@ -395,7 +428,13 @@ The private template must contain the exact expected Paper account ID in
 `IB_PAPER_ACCOUNT` before bootstrap; the preflight never prints the value. The
 production overlay requires it, and the Paper order binding accepts only the
 sole managed account that matches it. `IB_CLIENT_ID` defaults to `11`; keep it
-unique from any other client connected to the same TWS/Gateway.
+unique from any other client connected to the same TWS/Gateway. The bounded
+broker-execution observer opens a second connection and requires
+`IB_EXECUTION_OBSERVER_CLIENT_ID`. Reserve a positive numeric ID exclusively
+for that observer, confirm no other TWS/Gateway client uses it, and keep it
+distinct from `IB_CLIENT_ID`. Production Compose requires a value, and the
+preflight rejects missing, non-numeric, or matching IDs. Neither can verify
+that another external client is not already using the reserved ID.
 
 ### Recreate only the bridge for authenticated Paper reads
 
