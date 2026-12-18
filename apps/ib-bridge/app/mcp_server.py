@@ -791,9 +791,10 @@ async def news_article(
     name="trading_connectivity_probe",
     title="Connectivity Probe",
     description=(
-        "Run a connectivity probe that distinguishes raw TCP reachability from successful "
-        "IB API handshake readiness. Use this to diagnose whether failures come from "
-        "networking, API policy, or session-level handshake issues."
+        "Report TCP reachability for every configured broker endpoint and whether the existing "
+        "IB API session is connected. This is observational: it does not initiate or retry a "
+        "broker session, submit orders, or change account state. Use it to distinguish network "
+        "reachability from the current session handshake state."
     ),
     annotations=DIAGNOSTIC,
     structured_output=True,

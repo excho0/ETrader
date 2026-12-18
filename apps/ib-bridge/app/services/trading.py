@@ -63,6 +63,7 @@ from app.models.trading import (
     ObservedSubmissionOrder,
     ObservedSubmissionFill,
     ConnectivityProbeResponse,
+    ConnectivityProbeTargetResponse,
     ContractDiscoveryRequest,
     ContractDiscoveryResponse,
     ContractVenueMarketRuleRequest,
@@ -1002,7 +1003,6 @@ class TradingService:
         await self._client.disconnect()
 
     async def probe(self) -> ConnectivityProbeResponse:
-        tcp_reachable = False
         ib_connected = self._client.is_connected()
         handshake_error: str | None = None
         candidates = self._client.connection_candidates()
@@ -1012,28 +1012,32 @@ class TradingService:
         probe_host = self._client.connected_host or probe_target["host"]
         probe_port = self._client.connected_port or probe_target["port"]
 
-        try:
-            await self._client.probe_socket(
-                host=probe_host,
-                port=probe_port,
-            )
-            tcp_reachable = True
-        except Exception as exc:
-            handshake_error = f"tcp_probe_failed: {self._format_exception_detail(exc)}"
-            return ConnectivityProbeResponse(
-                host=probe_host,
-                port=probe_port,
-                client_id=self._settings.ib_client_id,
-                tcp_reachable=tcp_reachable,
-                ib_connected=ib_connected,
-                handshake_error=handshake_error,
-            )
+        targets: list[ConnectivityProbeTargetResponse] = []
+        for candidate in candidates:
+            try:
+                await self._client.probe_socket(
+                    host=candidate["host"],
+                    port=candidate["port"],
+                )
+                target_error = None
+                target_reachable = True
+            except Exception as exc:
+                target_error = self._format_exception_detail(exc)
+                target_reachable = False
+            targets.append(ConnectivityProbeTargetResponse(
+                backend=candidate["backend"],
+                mode=candidate["mode"],
+                host=candidate["host"],
+                port=candidate["port"],
+                tcp_reachable=target_reachable,
+                error=target_error,
+            ))
 
-        try:
-            await self._client.connect()
-            ib_connected = self._client.is_connected()
-        except Exception as exc:
-            handshake_error = self._format_exception_detail(exc)
+        tcp_reachable = any(target.tcp_reachable for target in targets)
+        if not tcp_reachable:
+            handshake_error = "tcp_probe_failed: no configured broker endpoint is reachable"
+        elif not ib_connected:
+            handshake_error = "api_handshake_not_established"
 
         return ConnectivityProbeResponse(
             host=probe_host,
@@ -1042,6 +1046,7 @@ class TradingService:
             tcp_reachable=tcp_reachable,
             ib_connected=ib_connected,
             handshake_error=handshake_error,
+            targets=targets,
         )
 
     def public_health(self) -> PublicHealthResponse:
