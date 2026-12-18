@@ -13,15 +13,18 @@ verified. Configuration flags in isolation are not a live-readiness test.
 
 ## Current candidate and rollout status — 2026-12-18
 
-The current CI-published candidate is OCI index
-`ghcr.io/excho0/etrader/ib-bridge@sha256:ecf13e14c956d4343fcf36f4d3ef0bcb7aa0bb4ce6183f3dae05887c1d471630`,
-built from merged `dev` revision [`641ab94b67da2808a283bd55072273eea7f4d118`](https://github.com/excho0/ETrader/commit/641ab94b67da2808a283bd55072273eea7f4d118).
-The rootless deployment preflight confirmed the exact image revision and user
-`10001:10001`, and found zero candidate image/data-directory blockers. It did
-not start the candidate. The same check found two active-runtime blockers, one
-unresolved protected Compose configuration, and four loaded-systemd-unit
-blockers. The protected Compose model could not be resolved without reading
-`/etc/etrader/production.env` as root.
+The current CI-published candidate is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3`,
+built from merged `dev` revision [`8c9ecda0adce1b36e9a54ecd545793d9393d8392`](https://github.com/excho0/ETrader/commit/8c9ecda0adce1b36e9a54ecd545793d9393d8392).
+Bridge CI [#50194463307](https://github.com/excho0/ETrader/actions/runs/50194463307)
+and CodeQL [#50194463341](https://github.com/excho0/ETrader/actions/runs/50194463341)
+passed, and CI published provenance and SBOM attestations for this digest. A
+fresh rootless preflight verified the image revision and user `10001:10001`,
+with zero candidate image/data blockers. It did not start the candidate. The
+same check found two active-runtime blockers, one unresolved protected Compose
+configuration, and four loaded-systemd-unit blockers. The protected Compose
+model could not be resolved without reading `/etc/etrader/production.env` as
+root.
 
 The loaded NixOS-generated unit is still the development launch configuration.
 It points at `/home/void/projects/etrader/etrader-compose.env`; I did not read
@@ -29,11 +32,13 @@ that file. It does not yet enforce the Production overlay, protected
 interpolation file, digest-pinned pull policy, or published-image-only startup.
 The active bridge still reports an unknown image revision and `ENV` other than
 `prod`. A fresh read-only MCP recheck found bridge health degraded and
-disconnected, with `retry_failed` and no managed accounts. Account-risk and
-reconciliation calls failed to establish an IB API session to the configured
-Gateway/TWS endpoints. A TCP connection to the TWS port succeeded from inside
-the bridge container, but that did not establish an IB API session. The
-application policy blocks Paper and LIVE order submission. A privileged,
+disconnected, with `retry_failed` and no managed accounts. The application
+policy blocks Paper and LIVE order submission. From inside the existing bridge
+container, `ib-gateway:4002` does not resolve, while `ib-tws:7499` accepts TCP.
+This is network reachability evidence only; an IB API handshake, account
+identity, and account-risk data remain unverified. PR [#898](https://github.com/excho0/ETrader/pull/898)
+adds per-endpoint probe results without initiating a broker session; that code
+is in the published candidate but has not been deployed. A privileged,
 read-only preflight is still needed to resolve the protected Compose model. The
 candidate is not deployed, and no service or TWS session was restarted. A local
 disposable canary of the `ib_async` 3.1 branch was attempted against the active
@@ -248,8 +253,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 641ab94b67da2808a283bd55072273eea7f4d118 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:ecf13e14c956d4343fcf36f4d3ef0bcb7aa0bb4ce6183f3dae05887c1d471630 \
+  --expected-revision 8c9ecda0adce1b36e9a54ecd545793d9393d8392 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
