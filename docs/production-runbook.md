@@ -28,11 +28,16 @@ It points at `/home/void/projects/etrader/etrader-compose.env`; I did not read
 that file. It does not yet enforce the Production overlay, protected
 interpolation file, digest-pinned pull policy, or published-image-only startup.
 The active bridge still reports an unknown image revision and `ENV` other than
-`prod`. A privileged, read-only preflight is still needed to resolve the
-protected Compose model. The candidate is not deployed, and no service or TWS
-session was restarted. A local disposable canary of the `ib_async` 3.1 branch
-was attempted against the active TWS and failed its API version check, as
-recorded below.
+`prod`. A fresh read-only MCP recheck found bridge health degraded and
+disconnected, with `retry_failed` and no managed accounts. Account-risk and
+reconciliation calls failed to establish an IB API session to the configured
+Gateway/TWS endpoints. A TCP connection to the TWS port succeeded from inside
+the bridge container, but that did not establish an IB API session. The
+application policy blocks Paper and LIVE order submission. A privileged,
+read-only preflight is still needed to resolve the protected Compose model. The
+candidate is not deployed, and no service or TWS session was restarted. A local
+disposable canary of the `ib_async` 3.1 branch was attempted against the active
+TWS and failed its API version check, as recorded below.
 
 A historical disposable canary of the preceding candidate
 (`sha256:9c3d1d68a73747a33f40c6884feee1bc8f5ea0d07abbcce918ea3da360667898`)
