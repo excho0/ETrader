@@ -34,6 +34,7 @@ def _resolved_config(broker_profile: str) -> dict:
         gateway_env = Path(temp_dir) / "ib-gateway.env"
         runtime_env.write_text("ENV=prod\n", encoding="utf-8")
         environment = os.environ.copy()
+        environment["IB_BROKER_BACKEND"] = "tws" if broker_profile == "tws" else "gateway"
         environment["IB_BRIDGE_ENV_FILE"] = str(runtime_env)
         if broker_profile == "tws":
             tws_env.write_text("TRADING_MODE=paper\nTWS_ENV_FILE_SENTINEL=tws-only\n", encoding="utf-8")
@@ -143,15 +144,16 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     }
 
     environment = bridge["environment"]
+    assert environment["IB_BROKER_BACKEND"] == "tws"
     assert {key: environment[key] for key in (
         "ENV", "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
-        "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "ALLOW_LIVE_ORDERS",
+        "IB_BROKER_BACKEND", "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "ALLOW_LIVE_ORDERS",
         "ENABLE_PAPER_MARGIN_PREVIEW", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
         "RISK_BLOCK_DELAYED_MARKET_ORDERS", "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD",
         "RISK_LIVE_REQUIRE_APPROVAL", "IB_CLIENT_ID", "IB_PAPER_ACCOUNT",
     )} == {
         "ENV": "prod", "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false",
-        "MCP_STDIO_AUTH_BYPASS": "false", "IB_TARGET_MODE": "paper", "IB_READ_ONLY": "true",
+        "MCP_STDIO_AUTH_BYPASS": "false", "IB_BROKER_BACKEND": "tws", "IB_TARGET_MODE": "paper", "IB_READ_ONLY": "true",
         "IB_CLIENT_ID": "11",
         "IB_PAPER_ACCOUNT": interpolation["IB_PAPER_ACCOUNT"],
         "ALLOW_PAPER_ORDERS": "false", "ALLOW_LIVE_ORDERS": "false",
@@ -174,6 +176,8 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
 def test_gateway_production_ports_are_also_loopback_only():
     config = _resolved_config("gw")
     gateway = config["services"]["ib-gateway"]
+    bridge = config["services"]["ib-bridge"]
+    assert bridge["environment"]["IB_BROKER_BACKEND"] == "gateway"
     assert all(port["host_ip"] == "127.0.0.1" for port in gateway["ports"])
     assert gateway["environment"]["TWS_READ_ONLY_API"] == "yes"
     assert gateway["environment"]["GATEWAY_ENV_FILE_SENTINEL"] == "gateway-only"
