@@ -44,7 +44,7 @@ def test_rejects_invalid_or_obviously_weak_values(token):
     'replace-with-a-different-random-execution-token',
 ])
 def test_production_validation_preflight_and_runtime_fail_closed(field, bad):
-    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper',
+    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper', ib_broker_backend='tws',
                   auth_agent_token=AGENT_SECRET, auth_execute_token=EXEC_SECRET)
     with pytest.raises(ValidationError) as captured:
         Settings(_env_file=None, **(config | {field: bad}))
@@ -67,7 +67,7 @@ def test_development_token_format_remains_compatible():
 
 
 def test_production_rejects_order_without_quote_and_preflight_flags_it():
-    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper',
+    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper', ib_broker_backend='tws',
                   auth_agent_token=AGENT_SECRET, auth_execute_token=EXEC_SECRET)
     assert Settings(_env_file=None, **config).risk_allow_orders_without_quote is False
     with pytest.raises(ValidationError, match='does not permit orders without a usable quote'):
@@ -83,14 +83,14 @@ def test_production_rejects_order_without_quote_and_preflight_flags_it():
     ('enable_paper_margin_preview', True, 'disables Paper margin preview'),
 ])
 def test_production_requires_read_only_broker_and_disables_order_paths(field, bad, message):
-    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper',
+    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper', ib_broker_backend='tws',
                   auth_agent_token=AGENT_SECRET, auth_execute_token=EXEC_SECRET)
     with pytest.raises(ValidationError, match=message):
         Settings(_env_file=None, **(config | {field: bad}))
 
 
 def test_production_allows_explicit_paper_execution_only():
-    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper',
+    config = dict(env='prod', auth_enabled=True, ib_target_mode='paper', ib_broker_backend='tws',
                   ib_read_only=False, allow_paper_orders=True,
                   auth_agent_token=AGENT_SECRET, auth_execute_token=EXEC_SECRET)
     assert Settings(_env_file=None, **config).allow_paper_orders is True

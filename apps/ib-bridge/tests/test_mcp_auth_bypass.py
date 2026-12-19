@@ -33,6 +33,7 @@ async def test_agent_bypass_never_falls_back_to_execute_token(monkeypatch):
 def test_production_rejects_unsafe_configuration():
     valid = dict(env="prod", auth_enabled=True, auth_agent_token="dummy-agent-token-0123456789abcdef",
                  auth_execute_token="dummy-execute-token-0123456789abcd", ib_target_mode="paper",
+                 ib_broker_backend="tws",
                  mcp_http_localhost_auth_bypass=False, mcp_stdio_auth_bypass=False)
     assert Settings(_env_file=None, **valid).env == "prod"
     for override in ({"auth_enabled": False}, {"mcp_http_localhost_auth_bypass": True},

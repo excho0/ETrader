@@ -38,7 +38,7 @@ def _bool(value: str | None) -> bool | None:
 _RELEVANT_ENV = frozenset({
     "AUTH_ENABLED", "MCP_HTTP_LOCALHOST_AUTH_BYPASS", "MCP_STDIO_AUTH_BYPASS",
     "ALLOW_LIVE_ORDERS", "ENABLE_PAPER_MARGIN_PREVIEW", "AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN",
-    "ENV", "IB_TARGET_MODE", "IB_CLIENT_ID", "IB_PAPER_ACCOUNT", "IB_READ_ONLY",
+    "ENV", "IB_TARGET_MODE", "IB_BROKER_BACKEND", "IB_CLIENT_ID", "IB_PAPER_ACCOUNT", "IB_READ_ONLY",
     "ALLOW_PAPER_ORDERS", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
     "RISK_BLOCK_DELAYED_MARKET_ORDERS", "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD",
     "RISK_LIVE_REQUIRE_APPROVAL", "READ_ONLY_API", "TWS_READ_ONLY_API",
@@ -250,7 +250,7 @@ def _broker_api_read_only(container: dict[str, Any], add: Callable[[str, str, st
 
 
 def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
-           expected_revision: str | None = None) -> dict[str, Any]:
+           expected_revision: str | None = None, expected_backend: str | None = None) -> dict[str, Any]:
     findings: list[dict[str, str]] = []
     def add(severity: str, code: str, message: str) -> None:
         findings.append({"severity": severity, "code": code, "message": message})
@@ -350,6 +350,10 @@ def assess(bridge: dict[str, Any], broker: dict[str, Any] | None,
         if not isinstance(account, str) or not _PAPER_ACCOUNT.fullmatch(account):
             add("blocker", "paper_account_unknown",
                 "IB_PAPER_ACCOUNT must contain the expected Paper account ID; its value is never reported.")
+    if values.get("IB_BROKER_BACKEND") not in {"gateway", "tws"}:
+        add("blocker", "broker_backend_unknown", "IB_BROKER_BACKEND must explicitly select TWS or Gateway.")
+    elif expected_backend in {"gateway", "tws"} and values["IB_BROKER_BACKEND"] != expected_backend:
+        add("blocker", "broker_backend_mismatch", "Running bridge backend does not match the selected broker profile.")
     client_id = values.get("IB_CLIENT_ID", "")
     if (not isinstance(client_id, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", client_id)
             or int(client_id) > 2147483647):
@@ -608,6 +612,11 @@ def _deployment_config_findings(env_file: str, broker_profile: str,
     ):
         if bridge_env.get(key, "").lower() != wanted:
             add(f"deployment_{code}_unsafe", f"Resolved Compose setting {key} does not meet the production policy.")
+
+    expected_backend = "gateway" if broker_profile == "gw" else "tws"
+    if bridge_env.get("IB_BROKER_BACKEND") != expected_backend:
+        add("deployment_broker_backend_mismatch",
+            "Resolved bridge backend must match the selected TWS or Gateway Compose profile.")
 
     paper_orders = _bool(bridge_env.get("ALLOW_PAPER_ORDERS"))
     bridge_read_only = _bool(bridge_env.get("IB_READ_ONLY"))
@@ -895,7 +904,8 @@ def main() -> int:
     try:
         bridge = _inspect(args.bridge)
         broker = _inspect(args.broker) if args.broker else None
-        report = assess(bridge, broker, args.expected_revision)
+        expected_backend = "gateway" if args.broker_profile == "gw" else "tws"
+        report = assess(bridge, broker, args.expected_revision, expected_backend=expected_backend)
         runtime_findings = report["findings"]
         active_data_dir = _active_data_mount(bridge)
         candidate_findings = _candidate_findings(args.candidate_image, args.candidate_data_dir,
