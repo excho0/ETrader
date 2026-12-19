@@ -8,49 +8,47 @@ paper account's balances or positions describe a live account.
 
 For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
-runtime gate. The bridge now uses the protected Production overlay, but its
-post-deployment Paper API handshake failed. Configuration flags in isolation
-are not a live-readiness test.
+runtime gate. The deployed bridge still uses the preceding candidate, and its
+post-deployment Paper API handshake failed. A newer, CI-tested candidate with
+explicit TWS selection is available but has not been deployed. Configuration
+flags in isolation are not a live-readiness test.
 
 ## Current candidate and rollout status — 2026-12-20 (Asia/Jerusalem)
 
-The current candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3`,
-built from source revision
-[`8c9ecda0adce1b36e9a54ecd545793d9393d8392`](https://github.com/excho0/ETrader/commit/8c9ecda0adce1b36e9a54ecd545793d9393d8392).
-The current `dev` head is `1e7e40ca65335d14c33b1d0812c3a25c6835b67e` and
-contains documentation-only changes after that source revision. Bridge CI and
-CodeQL passed for the candidate, which has provenance and an SPDX SBOM.
+The latest CI-tested candidate is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`,
+built from `dev` source revision
+[`af0e863ddc4724c1e3174d070b42b09f8b09616b`](https://github.com/excho0/ETrader/commit/af0e863ddc4724c1e3174d070b42b09f8b09616b).
+[Bridge CI](https://github.com/excho0/ETrader/actions/runs/50553271515) and
+[CodeQL](https://github.com/excho0/ETrader/actions/runs/50553271474) passed.
+The published image has provenance and an SPDX SBOM. The candidate makes the
+broker backend explicit and selects TWS for the Production TWS profile.
 
-After the operator-approved update of only `IB_BRIDGE_IMAGE` and
-`APPROVED_BRIDGE_REVISION`, the protected
-`/etc/etrader/production.env` remains root-owned with mode `0600`. A privileged
-preflight from the active checkout resolved Production Compose. Candidate
-image/data, deployment configuration, and loaded systemd launch checks each
-reported zero blockers. The bridge was subsequently recreated by itself from
-the approved digest with
+The preceding candidate
+`sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3`
+was deployed to the host on 2026-12-20 with
 `IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false`, and
-`ALLOW_LIVE_ORDERS=false`. The running container image and application build
-revision match the approved digest and source. TWS was not restarted and kept
-its previous start time and image.
+`ALLOW_LIVE_ORDERS=false`. The running container used source revision
+`8c9ecda0adce1b36e9a54ecd545793d9393d8392`. The newer candidate above has not
+been deployed, and no privileged preflight has yet been run for its new
+backend-selection requirements.
 
-The post-deployment MCP health observation remains disconnected with
-`retry_failed` and no managed account visible. The bridge can open TCP to
-`ib-tws:7499`, but its IB API handshake does not complete. Account risk reads
-time out. The TWS container reports `READ_ONLY_API=no`, so the broker-side API
-is not read-only even though application submission is blocked. The execution
-guard is clear and no local unresolved intents are present. No order or
-cancellation was sent. Broker identity, account-value freshness, FX coverage,
-and reconciliation remain unverified. Production and LIVE readiness are not
-established.
+The latest MCP health observation is disconnected with `retry_failed` and no
+managed account visible. The deployed bridge still tries `ib-gateway:4002`
+first; that host is unreachable. TCP to `ib-tws:7499` succeeds, but the IB API
+handshake does not complete. The TWS container reports `READ_ONLY_API=no`, so
+the broker-side API is writable even though application order submission is
+blocked. The execution guard is clear and no local unresolved intents are
+present. No order or cancellation was sent. Broker identity, account-value
+freshness, FX coverage, and reconciliation remain unverified. The candidate is
+not deployed, and Production and LIVE readiness are not established.
 
-The TWS 10.53.1c candidate remains unstarted. Keep PRs #721 and #725 Draft
-until the exact bridge/TWS pair passes a supervised read-only Paper canary and
-independent account/data comparison during an approved maintenance window.
-Review rollback and client-token migration before any further cutover. The
-bridge will also need an explicit backend setting matching the selected
-Compose profile. The current source tries Gateway before TWS, and the
-backend-selection fix is under review in its own PR.
+The TWS 10.53.1c candidate remains unstarted. PRs #721 and #725 remain Draft
+while their updated CI runs and the exact bridge/TWS pair await a supervised
+read-only Paper canary and independent account/data comparison. Review rollback
+and client-token migration before any further cutover. The new bridge candidate
+contains the explicit backend selection fix, but still needs a protected-host
+preflight and a successful canary before deployment.
 
 ### Historical snapshot — 2026-12-18
 
@@ -297,8 +295,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 8c9ecda0adce1b36e9a54ecd545793d9393d8392 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3 \
+  --expected-revision af0e863ddc4724c1e3174d070b42b09f8b09616b \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
