@@ -63,6 +63,20 @@ is not readable by the current user. This rootless check did not verify the
 loaded systemd launch configuration. A privileged preflight is still required
 before any deployment.
 
+### Systemd launch recheck — 2026-12-20
+
+After aligning the service checkout with merged `dev` revision
+`4811bb2666c3b0446163b6be7e7b262e161d73ef`, a second rootless preflight ran
+from the configured repository path and checked the loaded systemd wrapper.
+Systemd launch validation reported zero blockers. The candidate image metadata
+and active data-directory access also reported zero blockers, and the candidate
+was not started. Four blockers remain elsewhere: three in the current runtime
+(image revision mismatch, writable broker API, and unknown backend selection)
+and one because the protected Production environment file could not be read to
+resolve Compose. This validates the launch command and repository path only. It
+does not validate protected settings or broker behavior. No service was
+restarted.
+
 ### Historical snapshot — 2026-12-18
 
 The snapshot below records the earlier rootless checks and is superseded by the
