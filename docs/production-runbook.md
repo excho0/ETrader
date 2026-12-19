@@ -50,6 +50,19 @@ and client-token migration before any further cutover. The new bridge candidate
 contains the explicit backend selection fix, but still needs a protected-host
 preflight and a successful canary before deployment.
 
+### Rootless candidate preflight — 2026-12-20
+
+The latest candidate was pulled by digest and checked from a non-root shell
+using the candidate's preflight code. Image metadata and access to the active
+bridge data directory passed with zero candidate blockers. The check did not
+start the candidate. It reported three current-runtime blockers: the running
+bridge revision differs from the approved candidate, the broker API is not
+read-only, and the old bridge does not select an explicit backend. Production
+Compose could not be resolved because the protected `/etc/etrader/production.env`
+is not readable by the current user. This rootless check did not verify the
+loaded systemd launch configuration. A privileged preflight is still required
+before any deployment.
+
 ### Historical snapshot — 2026-12-18
 
 The snapshot below records the earlier rootless checks and is superseded by the
