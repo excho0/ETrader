@@ -345,16 +345,16 @@ class IBGatewayClient:
             if target not in targets:
                 targets.append(target)
 
-        add_target(
-            "gateway",
-            self._settings.ib_gateway_host,
-            self._settings.ib_gateway_paper_port if mode == "paper" else self._settings.ib_gateway_live_port,
-        )
-        add_target(
-            "tws",
-            self._settings.ib_tws_host,
-            self._settings.ib_tws_paper_port if mode == "paper" else self._settings.ib_tws_live_port,
-        )
+        backends = (("gateway", "tws") if self._settings.ib_broker_backend == "auto"
+                    else (self._settings.ib_broker_backend,))
+        for backend in backends:
+            if backend == "gateway":
+                host = self._settings.ib_gateway_host
+                port = self._settings.ib_gateway_paper_port if mode == "paper" else self._settings.ib_gateway_live_port
+            else:
+                host = self._settings.ib_tws_host
+                port = self._settings.ib_tws_paper_port if mode == "paper" else self._settings.ib_tws_live_port
+            add_target(backend, host, port)
         return targets
 
     def connection_candidates(self) -> list[ConnectionTarget]:

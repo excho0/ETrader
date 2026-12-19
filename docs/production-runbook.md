@@ -6,18 +6,19 @@ until the open execution-risk and deployment-security issues are resolved, the
 changes are reviewed, and the checks below have been completed. Never assume a
 paper account's balances or positions describe a live account.
 
-For the currently exposed Paper installation, use the staged
-[Paper hardening migration](paper-security-migration.md). These are proposed
-changes; the running deployment does not become safe until it is migrated and
-verified. Configuration flags in isolation are not a live-readiness test.
+For the current Paper installation, use the staged
+[Paper hardening migration](paper-security-migration.md) and verify every
+runtime gate. The bridge now uses the protected Production overlay, but its
+post-deployment Paper API handshake failed. Configuration flags in isolation
+are not a live-readiness test.
 
-## Current candidate and rollout status — 2026-12-19
+## Current candidate and rollout status — 2026-12-20 (Asia/Jerusalem)
 
 The current candidate is
 `ghcr.io/excho0/etrader/ib-bridge@sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3`,
 built from source revision
 [`8c9ecda0adce1b36e9a54ecd545793d9393d8392`](https://github.com/excho0/ETrader/commit/8c9ecda0adce1b36e9a54ecd545793d9393d8392).
-The current `dev` head is `ed19f115419cf94283f5076aac7335fbeda9f7ad` and
+The current `dev` head is `1e7e40ca65335d14c33b1d0812c3a25c6835b67e` and
 contains documentation-only changes after that source revision. Bridge CI and
 CodeQL passed for the candidate, which has provenance and an SPDX SBOM.
 
@@ -26,20 +27,30 @@ After the operator-approved update of only `IB_BRIDGE_IMAGE` and
 `/etc/etrader/production.env` remains root-owned with mode `0600`. A privileged
 preflight from the active checkout resolved Production Compose. Candidate
 image/data, deployment configuration, and loaded systemd launch checks each
-reported zero blockers. The current runtime has one blocker because its bridge
-image revision differs from the approved candidate. The candidate has not been
-started.
+reported zero blockers. The bridge was subsequently recreated by itself from
+the approved digest with
+`IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false`, and
+`ALLOW_LIVE_ORDERS=false`. The running container image and application build
+revision match the approved digest and source. TWS was not restarted and kept
+its previous start time and image.
 
-A fresh authenticated MCP health observation reports the Paper bridge
-disconnected with reconnect state `retry_failed` and no managed account visible.
-Broker identity, account-value freshness, FX completeness, and reconciliation
-remain unverified. Paper and LIVE execution are not ready. No service was
-restarted, no data was migrated, and no broker order or cancellation was sent.
+The post-deployment MCP health observation remains disconnected with
+`retry_failed` and no managed account visible. The bridge can open TCP to
+`ib-tws:7499`, but its IB API handshake does not complete. Account risk reads
+time out. The TWS container reports `READ_ONLY_API=no`, so the broker-side API
+is not read-only even though application submission is blocked. The execution
+guard is clear and no local unresolved intents are present. No order or
+cancellation was sent. Broker identity, account-value freshness, FX coverage,
+and reconciliation remain unverified. Production and LIVE readiness are not
+established.
 
 The TWS 10.53.1c candidate remains unstarted. Keep PRs #721 and #725 Draft
 until the exact bridge/TWS pair passes a supervised read-only Paper canary and
 independent account/data comparison during an approved maintenance window.
-Review rollback and client-token migration before any cutover.
+Review rollback and client-token migration before any further cutover. The
+bridge will also need an explicit backend setting matching the selected
+Compose profile. The current source tries Gateway before TWS, and the
+backend-selection fix is under review in its own PR.
 
 ### Historical snapshot — 2026-12-18
 
@@ -388,8 +399,11 @@ For Gateway instead of TWS, change both `--profile tws` arguments to
 `/etc/etrader/ib-gateway.env` by default; if `IB_GATEWAY_ENV_FILE` is overridden,
 keep the selected credentials file root-owned and mode `0600`. Confirm the
 selected broker endpoint and read-only API setting in the protected Compose
-configuration. The unit's `ExecStop` runs `docker compose down`, so stopping or
-disabling it takes the selected ETrader containers down.
+configuration. Set `IB_BROKER_BACKEND=gateway` for this profile. TWS uses
+`IB_BROKER_BACKEND=tws`. Production rejects `auto` and the preflight verifies
+that the configured bridge backend matches the selected Compose profile. The
+unit's `ExecStop` runs `docker compose down`, so stopping or disabling it takes
+the selected ETrader containers down.
 
 ## Secure the deployment
 

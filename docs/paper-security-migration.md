@@ -73,14 +73,18 @@ readable and writable by the candidate UID/GID before starting the bridge.
 Do not point the option at the existing live directory: tmpfiles changes that
 directory's owner and mode, and does not recursively change its contents.
 
-1. Set the bridge to the explicit Paper target with `IB_TARGET_MODE=paper`,
+1. Set the bridge to the explicit Paper target and selected broker with
+   `IB_TARGET_MODE=paper`, `IB_BROKER_BACKEND=tws` for TWS or
+   `IB_BROKER_BACKEND=gateway` for Gateway,
    `IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false`, `ALLOW_LIVE_ORDERS=false`,
    and `ENABLE_PAPER_MARGIN_PREVIEW=false`. Enable authentication and use the
    staged tokens;
    set both MCP bypass flags to `false`. Apply the reviewed loopback port
    bindings. For Compose-managed TWS, verify the bridge targets `ib-tws:7499`
    inside the private Compose network; for an external broker, verify its
-   actual host, port and firewall separately.
+   actual host, port and firewall separately. Production rejects the `auto`
+   backend because it can connect to a different broker service than the one
+   selected for the deployment.
 2. Set `IB_BRIDGE_IMAGE` to the immutable CI-published image reference
    `ghcr.io/excho0/etrader/ib-bridge@sha256:<approved-digest>` and
    `IB_BRIDGE_ENV_FILE` to the protected runtime environment file. From the

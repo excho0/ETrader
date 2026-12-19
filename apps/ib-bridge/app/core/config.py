@@ -14,6 +14,7 @@ _SAFE_POLICY_ERRORS = frozenset({
     "Production does not permit MCP authentication bypasses",
     "Production requires separate agent and execute tokens of at least 24 characters",
     "Production requires an explicit paper or live broker target",
+    "Production requires an explicit TWS or Gateway backend",
     "Production does not permit orders without a usable quote",
     "Production requires broker API read-only mode unless Paper submissions are explicitly enabled",
     "Production Paper order submissions require an explicit Paper target",
@@ -100,6 +101,7 @@ class Settings(BaseSettings):
     mcp_http_resource_server_url: str = "http://127.0.0.1:8041/mcp/"
 
     ib_target_mode: Literal["paper", "live", "auto"] = "paper"
+    ib_broker_backend: Literal["auto", "gateway", "tws"] = "auto"
     ib_preferred_mode: Literal["paper", "live"] = "paper"
     ib_gateway_host: str = "127.0.0.1"
     ib_gateway_paper_port: int = 4002
@@ -229,6 +231,8 @@ class Settings(BaseSettings):
             raise ValueError("Production tokens must be bearer-compatible and not trivially repetitive")
         if self.ib_target_mode == "auto":
             raise ValueError("Production requires an explicit paper or live broker target")
+        if self.ib_broker_backend == "auto":
+            raise ValueError("Production requires an explicit TWS or Gateway backend")
         if self.risk_allow_orders_without_quote:
             raise ValueError("Production does not permit orders without a usable quote")
         if self.allow_paper_orders:

@@ -106,6 +106,7 @@ def test_valid_settings_repr_hides_tokens_without_affecting_authentication_value
         auth_agent_token=AGENT,
         auth_execute_token=EXECUTE,
         ib_target_mode="paper",
+        ib_broker_backend="tws",
     )
     assert AGENT not in repr(config) and EXECUTE not in repr(config)
     assert config.auth_agent_token == AGENT and config.auth_execute_token == EXECUTE
@@ -173,6 +174,7 @@ def test_custom_error_cannot_smuggle_secret_through_builtin_context(error_type, 
         ({"mcp_stdio_auth_bypass": True}, "Production does not permit MCP authentication bypasses"),
         ({"auth_execute_token": "short"}, "Production requires separate agent and execute tokens"),
         ({"ib_target_mode": "auto"}, "Production requires an explicit paper or live broker target"),
+        ({"ib_broker_backend": "auto"}, "Production requires an explicit TWS or Gateway backend"),
     ],
 )
 def test_production_policy_reason_remains_actionable_without_values(override, message):
@@ -183,6 +185,7 @@ def test_production_policy_reason_remains_actionable_without_values(override, me
             auth_agent_token=AGENT,
             auth_execute_token=EXECUTE,
             ib_target_mode="paper",
+            ib_broker_backend="tws",
         )
         | override
     )

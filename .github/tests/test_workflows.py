@@ -98,6 +98,14 @@ def test_only_image_steps_are_gated_and_publish_uses_tested_decision() -> None:
             assert step['if'] == expected
 
 
+def test_production_container_smoke_selects_explicit_broker_backend() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
+    step = next(step for step in workflow['jobs']['test']['steps']
+                if step.get('name') == 'Test isolated non-root container')
+    assert '-e ENV=prod' in step['run']
+    assert '-e IB_BROKER_BACKEND=tws' in step['run']
+
+
 def test_published_image_and_sbom_are_attested_by_registry_digest() -> None:
     workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
     steps = workflow['jobs']['publish']['steps']
