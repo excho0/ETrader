@@ -11,7 +11,40 @@ For the currently exposed Paper installation, use the staged
 changes; the running deployment does not become safe until it is migrated and
 verified. Configuration flags in isolation are not a live-readiness test.
 
-## Current candidate and rollout status — 2026-12-18
+## Current candidate and rollout status — 2026-12-19
+
+The current candidate is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3`,
+built from source revision
+[`8c9ecda0adce1b36e9a54ecd545793d9393d8392`](https://github.com/excho0/ETrader/commit/8c9ecda0adce1b36e9a54ecd545793d9393d8392).
+The current `dev` head is `ed19f115419cf94283f5076aac7335fbeda9f7ad` and
+contains documentation-only changes after that source revision. Bridge CI and
+CodeQL passed for the candidate, which has provenance and an SPDX SBOM.
+
+After the operator-approved update of only `IB_BRIDGE_IMAGE` and
+`APPROVED_BRIDGE_REVISION`, the protected
+`/etc/etrader/production.env` remains root-owned with mode `0600`. A privileged
+preflight from the active checkout resolved Production Compose. Candidate
+image/data, deployment configuration, and loaded systemd launch checks each
+reported zero blockers. The current runtime has one blocker because its bridge
+image revision differs from the approved candidate. The candidate has not been
+started.
+
+A fresh authenticated MCP health observation reports the Paper bridge
+disconnected with reconnect state `retry_failed` and no managed account visible.
+Broker identity, account-value freshness, FX completeness, and reconciliation
+remain unverified. Paper and LIVE execution are not ready. No service was
+restarted, no data was migrated, and no broker order or cancellation was sent.
+
+The TWS 10.53.1c candidate remains unstarted. Keep PRs #721 and #725 Draft
+until the exact bridge/TWS pair passes a supervised read-only Paper canary and
+independent account/data comparison during an approved maintenance window.
+Review rollback and client-token migration before any cutover.
+
+### Historical snapshot — 2026-12-18
+
+The snapshot below records the earlier rootless checks and is superseded by the
+privileged preflight above.
 
 The current CI-published candidate is
 `ghcr.io/excho0/etrader/ib-bridge@sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3`,
