@@ -19,16 +19,16 @@ EXEC_SECRET = "execute-private-token-0123456789abcd"
 EXPECTED_REVISION = "a" * 40
 
 
-def assess(bridge, broker, expected_revision=EXPECTED_REVISION):
-    return _assess(bridge, broker, expected_revision)
+def assess(bridge, broker, expected_revision=EXPECTED_REVISION, expected_backend=None):
+    return _assess(bridge, broker, expected_revision, expected_backend=expected_backend)
 
 
 def container(environment=None, host="127.0.0.1", mode="bridge"):
     env = {
         "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false", "MCP_STDIO_AUTH_BYPASS": "false",
         "ALLOW_LIVE_ORDERS": "false", "ALLOW_PAPER_ORDERS": "false", "ENABLE_PAPER_MARGIN_PREVIEW": "false", "IB_READ_ONLY": "true", "ENV": "prod",
-        "IB_TARGET_MODE": "paper", "IB_CLIENT_ID": "11", "IB_EXECUTION_OBSERVER_CLIENT_ID": "12",
-        "IB_PAPER_ACCOUNT": "DU123456",
+        "IB_TARGET_MODE": "paper", "IB_BROKER_BACKEND": "tws", "IB_CLIENT_ID": "11",
+        "IB_EXECUTION_OBSERVER_CLIENT_ID": "12", "IB_PAPER_ACCOUNT": "DU123456",
         "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
         "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
         "RISK_BLOCK_DELAYED_MARKET_ORDERS": "true",
@@ -554,6 +554,8 @@ def test_invalid_container_environment_is_blocked(env):
         ("ENV", "PROD", "environment_not_prod"),
         ("IB_TARGET_MODE", "PAPER", "target_not_explicit"),
         ("IB_TARGET_MODE", "LIVE", "target_not_explicit"),
+        ("IB_BROKER_BACKEND", "auto", "broker_backend_unknown"),
+        ("IB_BROKER_BACKEND", "invalid", "broker_backend_unknown"),
         ("IB_CLIENT_ID", "0", "client_id_unknown"),
         ("IB_CLIENT_ID", "not-numeric", "client_id_unknown"),
         ("IB_PAPER_ACCOUNT", "", "paper_account_unknown"),
@@ -627,6 +629,7 @@ def test_preflight_accepts_coherent_paper_execution_and_rejects_live_target():
 @pytest.mark.parametrize(('key', 'expected'), [
     ('IB_READ_ONLY', 'broker_read_only_unknown'),
     ('ALLOW_PAPER_ORDERS', 'paper_orders_unknown'),
+    ('IB_BROKER_BACKEND', 'broker_backend_unknown'),
 ])
 def test_missing_paper_safety_setting_is_a_blocker(key, expected):
     bridge = container()
@@ -764,7 +767,7 @@ def _production_compose_model():
     bridge_env = {
         'ENV': 'prod', 'AUTH_ENABLED': 'true',
         'MCP_HTTP_LOCALHOST_AUTH_BYPASS': 'false', 'MCP_STDIO_AUTH_BYPASS': 'false',
-        'IB_TARGET_MODE': 'paper', 'IB_READ_ONLY': 'true',
+        'IB_TARGET_MODE': 'paper', 'IB_BROKER_BACKEND': 'tws', 'IB_READ_ONLY': 'true',
         'ALLOW_PAPER_ORDERS': 'false', 'ALLOW_LIVE_ORDERS': 'false',
         'ENABLE_PAPER_MARGIN_PREVIEW': 'false', 'RISK_ALLOW_ORDERS_WITHOUT_QUOTE': 'false',
         'RISK_BLOCK_DELAYED_MARKET_ORDERS': 'true',
@@ -1029,6 +1032,7 @@ def test_deployment_compose_model_checks_gateway_read_only_setting(monkeypatch, 
     )
     monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file', lambda _path: True)
     config = _production_compose_model()
+    config['services']['ib-bridge']['environment']['IB_BROKER_BACKEND'] = 'gateway'
     monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
                         SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
 
@@ -1063,6 +1067,33 @@ def test_deployment_compose_model_fails_closed_and_never_echoes_secrets(monkeypa
             'deployment_broker_read_only_unsafe'} <= codes
     serialized = json.dumps(findings)
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
+
+
+def test_deployment_compose_model_requires_backend_to_match_selected_profile(monkeypatch, tmp_path):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n'
+        'IB_BRIDGE_ENV_FILE=/etc/etrader/ib-bridge.env\n'
+        'IB_TWS_ENV_FILE=/etc/etrader/ib-tws.env\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file', lambda _path: True)
+    config = _production_compose_model()
+    config['services']['ib-bridge']['environment']['IB_BROKER_BACKEND'] = 'gateway'
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
+
+    assert 'deployment_broker_backend_mismatch' in {item['code'] for item in findings}
+
+
+def test_runtime_preflight_requires_backend_to_match_selected_profile():
+    result = assess(container({'IB_BROKER_BACKEND': 'gateway'}), container(),
+                    expected_backend='tws')
+    assert 'broker_backend_mismatch' in {item['code'] for item in result['findings']}
 
 
 def test_deployment_compose_model_rejects_example_token_placeholders(monkeypatch, tmp_path):

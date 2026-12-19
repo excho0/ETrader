@@ -60,6 +60,7 @@ services:
       AUTH_EXECUTE_TOKEN: ${AUTH_EXECUTE_TOKEN:?Set a distinct execution token in the protected Compose environment file}
       MCP_HTTP_LOCALHOST_AUTH_BYPASS: "false"
       MCP_STDIO_AUTH_BYPASS: "false"
+      IB_BROKER_BACKEND: ${IB_BROKER_BACKEND:-tws}
       IB_TARGET_MODE: "paper"
       IB_CLIENT_ID: ${IB_CLIENT_ID:-11}
       IB_EXECUTION_OBSERVER_CLIENT_ID: ${IB_EXECUTION_OBSERVER_CLIENT_ID:?Set a reserved observer client ID distinct from IB_CLIENT_ID}
