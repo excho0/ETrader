@@ -1,17 +1,18 @@
 # Production readiness and broker connection runbook
 
-ETrader is under active development. A healthy connection does not establish that
-the trading controls are correct. **Do not enable real-money order submission**
-until the open execution-risk and deployment-security issues are resolved, the
-changes are reviewed, and the checks below have been completed. Never assume a
-paper account's balances or positions describe a live account.
+ETrader remains under active development. A healthy connection does not
+establish that the trading controls are correct. **LIVE order submission stays
+disabled** until the open execution-risk and deployment-security issues are
+resolved, the changes are reviewed, and the checks below have been completed.
+Never assume a Paper account's balances or positions describe a live account.
 
 For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
-runtime gate. The deployed bridge still uses the preceding candidate, and its
-post-deployment Paper API handshake failed. A newer, CI-tested candidate with
-explicit TWS selection is available but has not been deployed. Configuration
-flags in isolation are not a live-readiness test.
+runtime gate. The current bridge candidate is deployed in read-only canary mode,
+but its IB API handshake does not complete. The bridge and TWS containers are
+running, and the protected preflight passes. This does not establish account
+identity, account-value freshness, FX coverage, reconciliation, or production
+readiness.
 
 ## Current candidate and rollout status — 2026-12-20 (Asia/Jerusalem)
 
@@ -24,35 +25,36 @@ built from `dev` source revision
 The published image has provenance and an SPDX SBOM. The candidate makes the
 broker backend explicit and selects TWS for the Production TWS profile.
 
-The preceding candidate
-`sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3`
-was deployed to the host on 2026-12-20 with
-`IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false`, and
-`ALLOW_LIVE_ORDERS=false`. The running container used source revision
-`8c9ecda0adce1b36e9a54ecd545793d9393d8392`. The newer candidate above has not
-been deployed, and no privileged preflight has yet been run for its new
-backend-selection requirements.
+The candidate above is now deployed. The protected Production file is
+`root:root` mode `0600` and selects `tws`, with `IB_READ_ONLY=true`,
+`ALLOW_PAPER_ORDERS=false`, `ALLOW_LIVE_ORDERS=false`, and
+`TWS_API_READ_ONLY=yes`. These settings are for a read-only canary. The
+previous Paper-enabled settings have not been restored.
 
-The latest MCP health observation is disconnected with `retry_failed` and no
-managed account visible. The deployed bridge still tries `ib-gateway:4002`
-first; that host is unreachable. TCP to `ib-tws:7499` succeeds, but the IB API
-handshake does not complete. The TWS container reports `READ_ONLY_API=no`, so
-the broker-side API is writable even though application order submission is
-blocked. The execution guard is clear and no local unresolved intents are
-present. No order or cancellation was sent. Broker identity, account-value
-freshness, FX coverage, and reconciliation remain unverified. The candidate is
-not deployed, and Production and LIVE readiness are not established.
+The TWS container was restarted once with the broker API set to read-only, then
+the bridge alone was restarted on the candidate. Post-deployment privileged
+preflight reports zero blockers in the running containers, candidate image,
+resolved Production Compose model, and loaded systemd launch configuration.
+Both containers are running and TWS reports healthy. TCP from the bridge to
+`ib-tws:7499` succeeds, but a sanitized direct IB API probe times out waiting
+for the API start handshake. Authenticated MCP health remains
+`degraded/disconnected` with `retry_failed` and no managed account visible.
 
-The active TWS container is still on the stable image
+The execution guard is clear and the local unresolved-submissions list is
+empty. No order or cancellation was sent. No raw broker/container logs were
+read. The TWS login/API-ready state has not been confirmed. Paper execution,
+broker-backed account identity, account-value freshness, FX coverage, and
+reconciliation remain unverified. Production and LIVE readiness are not
+established.
+
+The active TWS container remains on the stable image
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
 which reports version 10.50. This is below the 10.51+ server requirement for
 the `ib_async` 3.1 candidate. The separate signed TWS 10.53.1c candidate
-remains unstarted. PRs #721 and #725 remain Draft
-while their updated CI runs and the exact bridge/TWS pair await a supervised
-read-only Paper canary and independent account/data comparison. Review rollback
-and client-token migration before any further cutover. The new bridge candidate
-contains the explicit backend selection fix, but still needs a protected-host
-preflight and a successful canary before deployment.
+remains unstarted. PRs #721 and #725 remain Draft after their CI passed and
+their branches were synchronized with `dev`. Keep them Draft until the
+connected read-only Paper checks, account/data comparison, and migration
+review pass on the exact bridge/TWS pair. A preflight pass is not a canary pass.
 
 ### Rootless candidate preflight — 2026-12-20 (Asia/Jerusalem)
 
