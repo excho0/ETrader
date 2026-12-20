@@ -1554,7 +1554,7 @@ class OrderStatusResponse(BaseModel):
 
 
 class OrderLifecycleEventResponse(InstrumentTypeAwareModel):
-    instrument_type: InstrumentType = InstrumentType.STOCK
+    instrument_type: InstrumentType | None = InstrumentType.STOCK
     event_id: str
     order_id: str
     symbol: str | None = None
@@ -1569,6 +1569,7 @@ class OrderLifecycleEventResponse(InstrumentTypeAwareModel):
     source_event_type: str
     updated_at: str
     payload: dict[str, object]
+    notice: str | None = None
 
 
 class MarketSessionStatusResponse(BaseModel):
