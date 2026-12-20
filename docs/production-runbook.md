@@ -118,22 +118,24 @@ broker data, and do not authorize a restart or migration.
 
 ### Protected Production preflight — 2026-12-20
 
-A privileged, read-only preflight resolved the protected Production Compose
-model for the exact CI-published candidate above. Candidate image and data
-checks had zero findings, and the candidate was not started. Six blockers
-remain across the active deployment:
+A privileged, read-only preflight from the configured host checkout resolved
+the protected Production Compose model for the exact CI-published candidate
+above. Candidate image and data checks had zero findings, the loaded systemd
+launch checks had zero findings, and the candidate was not started. Three
+blockers remain:
 
 - The running bridge revision does not match the candidate revision.
 - The protected Compose model selects a different bridge image and source
   revision than the approved candidate.
-- The loaded systemd unit has a working-directory mismatch, a Compose project
-  directory mismatch, and does not launch the required Production overlay.
 
-The preflight did not print protected environment values. It did not verify
-broker identity or behavior. The Paper API handshake remains unestablished and
-no managed account is visible. No service was restarted or changed, and no
-order or cancellation was sent. Do not treat the candidate image/data pass as
-deployment readiness.
+The preflight did not print protected environment values. A prior preflight
+invoked from a temporary worktree compared the loaded systemd unit against that
+temporary path and reported three path/overlay findings. Those were invalid for
+the configured host checkout and are superseded by this zero-finding systemd
+check. The current Paper API handshake remains unestablished and no managed
+account is visible. No service was restarted or changed, and no order or
+cancellation was sent. Do not treat the candidate image/data pass as deployment
+readiness.
 
 ### Isolated current-candidate connectivity attempt — 2026-12-20
 
