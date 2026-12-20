@@ -1713,23 +1713,34 @@ class TradingService:
         rows: list[OrderLifecycleRecord] = list(query)
         for row in reversed(rows):
             payload = _json_object(row.payload_json)
+            legacy_fill_event = row.source_event_type == "broker_fill"
             events.append(
                 OrderLifecycleEventResponse(
-                    instrument_type=str(payload.get("instrument_type", "stock")),
+                    instrument_type=(None if legacy_fill_event
+                                     else str(payload.get("instrument_type", "stock"))),
                     event_id=row.event_id,
                     order_id=row.order_id,
                     symbol=row.symbol,
                     action=row.action,
                     order_type=row.order_type,
-                    quantity=self._deserialize_optional_float(row.quantity),
+                    # Older releases wrote each observed execution as a Filled
+                    # lifecycle event. A single cached fill does not establish
+                    # the order's final status or its total quantity. Preserve
+                    # stored evidence in payload, but do not project it into
+                    # authoritative lifecycle fields on read.
+                    quantity=(None if legacy_fill_event
+                              else self._deserialize_optional_float(row.quantity)),
                     limit_price=self._deserialize_optional_float(row.limit_price),
                     stop_price=self._deserialize_optional_float(row.stop_price),
                     time_in_force=row.time_in_force,
-                    latest_status=row.latest_status,
+                    latest_status=("UNKNOWN" if legacy_fill_event else row.latest_status),
                     client_request_id=row.client_request_id,
                     source_event_type=row.source_event_type,
                     updated_at=cast(datetime, row.updated_at).isoformat(),
                     payload=payload,
+                    notice=("Legacy broker_fill event is an observation only; its historical status and quantity "
+                            "do not establish final order status or total order quantity."
+                            if legacy_fill_event else None),
                 )
             )
         return events
