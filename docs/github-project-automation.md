@@ -4,8 +4,8 @@ The project at `github.com/users/excho0/projects/4` already auto-adds open ETrad
 issues and pull requests. This workflow keeps the Status field aligned with the
 item's lifecycle:
 
-- A ready pull request targeting `dev` is `In Progress`.
-- A draft pull request is `Todo`; converting it to draft moves it back to `Todo`.
+- Every open pull request targeting `dev`, including drafts, is `In Progress`.
+- Reopening an open pull request keeps it `In Progress`.
 - Reopening an issue resets it to `Todo`.
 - The existing project workflows continue to mark closed or merged items `Done`.
 
