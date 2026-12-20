@@ -2,15 +2,15 @@
 
 ETrader is a self-hosted Interactive Brokers bridge with REST and MCP interfaces. This roadmap separates source-code delivery from broker verification and deployment. A merged PR, passing CI, or published image does not establish that the running service is ready to trade.
 
-## Current readiness — 2026-12-19
+## Current readiness — 2026-12-20
 
-> **Production and LIVE trading are not ready.** `dev` is at [`ed19f115419cf94283f5076aac7335fbeda9f7ad`](https://github.com/excho0/ETrader/commit/ed19f115419cf94283f5076aac7335fbeda9f7ad). The digest-pinned bridge candidate [`13b26f9`](https://github.com/excho0/ETrader/commit/8c9ecda0adce1b36e9a54ecd545793d9393d8392) uses source revision `8c9ecda0adce1b36e9a54ecd545793d9393d8392`, the last application-code commit before documentation-only changes on `dev`. CI published provenance and an SPDX SBOM for the image.
+> **Production and LIVE trading are not ready.** `dev` is at [`d793185`](https://github.com/excho0/ETrader/commit/d7931851ac2611a6f5bbe1144c688e1dc37e134e). The digest-pinned bridge candidate `a4fe47d` uses source revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`; candidate image and data checks pass. CI published provenance and an SPDX SBOM for the image.
 
-After an operator-approved update of only `IB_BRIDGE_IMAGE` and `APPROVED_BRIDGE_REVISION`, `/etc/etrader/production.env` remains root-owned with mode `0600`. The privileged preflight from the active checkout resolved Production Compose and reported zero findings for the candidate image/data checks, deployment configuration, and loaded systemd launch. The candidate was not started.
+The latest rootless preflight reports zero candidate image/data blockers and zero loaded-systemd launch blockers. Production Compose cannot be resolved without reading `/etc/etrader/production.env` as root, so the privileged configuration check remains outstanding. The candidate was not started.
 
-The active bridge still has one preflight blocker because its image revision differs from the candidate. A fresh authenticated MCP health observation reports the Paper bridge disconnected, reconnect state `retry_failed`, and no managed account visible. Account identity, current account values, FX completeness, and broker reconciliation are unverified. Keep Paper and LIVE order submission gated.
+The active runtime has three blockers. Its image revision differs from the candidate, broker-side API read-only is unsafe, and the bridge does not explicitly select TWS or Gateway. MCP health reports Paper mode targeting `ib-gateway:4002`, disconnected with `retry_failed`, and no managed account visible. Account identity, current account values, FX completeness, and broker reconciliation are unverified. Keep Paper and LIVE order submission gated.
 
-The candidate and unit are configuration-ready. The service has not been migrated or restarted, and the TWS 10.53.1c candidate has not been started. The coordinated Paper canary, independent account comparison, risk review, maintenance window, and rollback rehearsal remain outstanding. No order, cancellation, or data migration occurred.
+The NixOS configuration now has a locally built candidate that passes Nix evaluation with an explicit protected Compose env-file path; it has not been activated. The service has not been migrated or restarted, and the TWS 10.53.1c candidate has not been started. The coordinated Paper canary, independent account comparison, risk review, maintenance window, and rollback rehearsal remain outstanding. No order, cancellation, or data migration occurred.
 
 Track deployment in [#12](https://github.com/excho0/ETrader/issues/12) and [#9](https://github.com/excho0/ETrader/issues/9), log verification in [#35](https://github.com/excho0/ETrader/issues/35), account freshness and FX in [#314](https://github.com/excho0/ETrader/issues/314) and [#311](https://github.com/excho0/ETrader/issues/311), and broker compatibility in [#208](https://github.com/excho0/ETrader/issues/208). Keep Draft PRs [#721](https://github.com/excho0/ETrader/pull/721) and [#725](https://github.com/excho0/ETrader/pull/725) open until their supervised migration criteria are met.
 
