@@ -1069,6 +1069,8 @@ class TradingService:
             managed_accounts=accounts,
             reconnect_state=self._runtime.reconnect_state,
             reconnect_interval_seconds=self._settings.ib_reconnect_interval_seconds,
+            connection_failure_stage=getattr(self._client, "last_connection_failure_stage", None),
+            connection_failure_category=getattr(self._client, "last_connection_failure_category", None),
             approval_queue_count=self._approval_queue_count(),
             recent_policy_blocks=list(self._runtime.recent_policy_blocks),
         )

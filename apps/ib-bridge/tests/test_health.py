@@ -35,7 +35,9 @@ def test_sensitive_health_details_require_diagnostics_scope():
             self.readiness_calls += 1
             return ReadinessResponse(status='ready', connected=True, target_mode='paper',
                 connected_mode='paper', host='private-host', port=7497, client_id=9,
-                managed_accounts=['DU-SENSITIVE'], recent_policy_blocks=['SENSITIVE'])
+                managed_accounts=['DU-SENSITIVE'], recent_policy_blocks=['SENSITIVE'],
+                connection_failure_stage='broker_api_connect_or_startup_sync',
+                connection_failure_category='Connection timed out')
 
     app = FastAPI()
     app.include_router(router, prefix='/api/v1')
@@ -52,3 +54,5 @@ def test_sensitive_health_details_require_diagnostics_scope():
         assert client.get('/api/v1/health/details', headers={'Authorization': 'Bearer invalid'}).status_code == 401
         details = client.get('/api/v1/health/details', headers={'Authorization': 'Bearer agent-token'})
         assert details.status_code == 200 and details.json()['managed_accounts'] == ['DU-SENSITIVE']
+        assert details.json()['connection_failure_stage'] == 'broker_api_connect_or_startup_sync'
+        assert details.json()['connection_failure_category'] == 'Connection timed out'
