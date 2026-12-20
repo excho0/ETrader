@@ -17,10 +17,11 @@ and LIVE submission disabled. The TWS container environment currently reports
 inside the TWS session. Both containers are running, TCP is reachable, but the
 IB API handshake does not complete. The managed-account list is empty and the
 bridge remains degraded. The latest CI-published image for `dev` passed
-rootless image/data preflight, but it has not been deployed. The protected
-Production Compose model remains unresolved in the unprivileged preflight.
-Paper and LIVE submission are disabled. Account identity, account-value
-freshness, FX coverage, and reconciliation remain unverified.
+rootless image/data preflight, but it has not been deployed. The privileged
+Production preflight has resolved the protected Compose model and reports
+three blockers for the candidate pin and running revision. Paper and LIVE
+submission are disabled. Account identity, account-value freshness, FX
+coverage, and reconciliation remain unverified.
 
 ## Current candidate and rollout status — 2026-12-20 (Asia/Jerusalem)
 
@@ -33,14 +34,13 @@ and CodeQL [#50639659430](https://github.com/excho0/ETrader/actions/runs/5063965
 passed. CI scanned the image, ran it as a non-root container, completed its
 smoke test, and published provenance and SBOM attestations for the digest.
 
-A fresh unprivileged preflight checked this exact digest against the active
-bridge data directory. Candidate image/data checks had zero findings and the
-candidate was not started. Loaded-systemd launch checks also had zero findings.
-Two blockers remain outside those candidate checks: the running bridge image
-has a revision mismatch, and the protected Production Compose model could not
-be resolved because `/etc/etrader/production.env` is not readable in the
-unprivileged context. No protected values were printed. No privileged preflight
-for this latest candidate has completed.
+A privileged preflight checked this exact digest against the active bridge
+data directory and resolved the protected Production Compose model. Candidate
+image/data checks had zero findings and the candidate was not started. The
+loaded systemd launch check had zero findings. Three blockers remain: the
+running bridge image has a revision mismatch, and the protected Production
+configuration does not pin the candidate digest or its source revision. No
+protected values were printed and no file or service was changed.
 
 The active bridge still runs image digest
 `sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`
@@ -61,12 +61,13 @@ in-session server-version check, and it is below the 10.51+ requirement for the
 unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 
-PR #721 (head `e9a36537dae0d542fc8ce0d50924e730ed12c07b`) and PR #725 (head
-`e76bf5ef32f040174494298a5702eafabbb03f5e`) are synchronized with `dev` and
+PR #721 (head `ef3050cc7487333117114193ccb0a769be30c92f`) and PR #725 (head
+`bd2d0b48f9ca775d75a360a551e4fa56b4a8894e`) are synchronized with `dev` and
 pass Bridge CI, CodeQL, and triage. Both remain Draft pending supervised
 read-only Paper verification on the exact bridge/TWS pair, followed by
 independent account/data checks and protected preflight. A preflight pass is
-not a canary pass.
+not a canary pass. The protected Production file is not pinned to the latest
+`dev` candidate described above, so do not restart the service from this state.
 
 ### Earlier rootless candidate preflight — 2026-12-20 (Asia/Jerusalem)
 
@@ -418,8 +419,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision af0e863ddc4724c1e3174d070b42b09f8b09616b \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700 \
+  --expected-revision c7aeaf24366bf7ee9c344563c750b02b2c84885e \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:c9fb69a8401f809ee42ef1dc9a20c5260bf17ac71e95ccaeaf00f4b68a354ba5 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
