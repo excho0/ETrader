@@ -81,10 +81,14 @@ directory's owner and mode, and does not recursively change its contents.
    staged tokens;
    set both MCP bypass flags to `false`. Apply the reviewed loopback port
    bindings. For Compose-managed TWS, verify the bridge targets `ib-tws:7499`
-   inside the private Compose network; for an external broker, verify its
-   actual host, port and firewall separately. Production rejects the `auto`
-   backend because it can connect to a different broker service than the one
-   selected for the deployment.
+   inside the private Compose network. In TWS, open Global Configuration → API
+   → Settings, enable “ActiveX and Socket Clients”, verify the Paper socket
+   port is 7499, and keep “Read-Only API” checked. These broker-side controls
+   are separate from the bridge's `IB_READ_ONLY` and order-submission flags.
+   See [IBKR's TWS API settings guide](https://www.interactivebrokers.com/docs/tws-api/doc/api-settings).
+   For an external broker, verify its actual host, port and firewall
+   separately. Production rejects the `auto` backend because it can connect
+   to a different broker service than the one selected for the deployment.
 2. Set `IB_BRIDGE_IMAGE` to the immutable CI-published image reference
    `ghcr.io/excho0/etrader/ib-bridge@sha256:<approved-digest>` and
    `IB_BRIDGE_ENV_FILE` to the protected runtime environment file. From the
