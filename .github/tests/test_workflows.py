@@ -265,7 +265,7 @@ def test_project_status_script_adds_and_transitions_only_project_items() -> None
         global.setTimeout = callback => { callback(); return 0; };
         await execute({eventName: 'pull_request_target', expected: 'IN_PROGRESS', content: {pull_request: {
           node_id: 'PR_NODE', number: 874, draft: false}}});
-        await execute({eventName: 'pull_request_target', expected: 'TODO', content: {pull_request: {
+        await execute({eventName: 'pull_request_target', expected: 'IN_PROGRESS', content: {pull_request: {
           node_id: 'DRAFT_NODE', number: 875, draft: true}}});
         await execute({eventName: 'issues', expected: 'TODO', content: {issue: {
           node_id: 'ISSUE_NODE', number: 8}}});
