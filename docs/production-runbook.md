@@ -8,11 +8,19 @@ Never assume a Paper account's balances or positions describe a live account.
 
 For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
-runtime gate. The current bridge candidate is deployed in read-only canary mode,
-but its IB API handshake does not complete. The bridge and TWS containers are
-running, and the protected preflight passes. This does not establish account
-identity, account-value freshness, FX coverage, reconciliation, or production
-readiness.
+runtime gate. The running bridge is on image digest
+`sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`,
+revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`. Its sanitized container
+configuration selects Paper, TWS, and application read-only mode, with Paper
+and LIVE submission disabled. The TWS container environment currently reports
+`READ_ONLY_API=yes`; this does not independently confirm the effective setting
+inside the TWS session. Both containers are running, TCP is reachable, but the
+IB API handshake does not complete. The managed-account list is empty and the
+bridge remains degraded. The latest CI-published image for `dev` passed
+rootless image/data preflight, but it has not been deployed. The protected
+Production Compose model remains unresolved in the unprivileged preflight.
+Paper and LIVE submission are disabled. Account identity, account-value
+freshness, FX coverage, and reconciliation remain unverified.
 
 ## Current candidate and rollout status — 2026-12-20 (Asia/Jerusalem)
 
