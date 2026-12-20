@@ -344,12 +344,14 @@ configuration now reuses this same path for the candidate, so the database
 does not need to be copied or moved for the planned migration. Do not change
 ownership or switch the bind path without a reviewed migration plan.
 
-The active bridge uses Docker's `local` log driver with `max-size=10m`,
-`max-file=5`, and compression. TWS uses `journald` with no per-container
-retention bound. A metadata-only host check reports 4 GiB of persistent journal
-data; effective journald configuration has no explicit size or age cap, so
-systemd defaults apply. No journal, SQLite, or application-log contents were
-read. A fresh privileged deployment preflight resolved the protected Compose
+This paragraph records the 2026-12-14 snapshot and is superseded by the
+2026-12-20 metadata audit below. At that time, notes reported TWS using
+`journald` and no explicit journal caps. The current metadata check finds both
+bridge and TWS on Docker's compressed `local` log driver with `max-size=10m`
+and `max-file=5`. The currently effective persistent journal policy is
+`SystemMaxUse=4G`, `SystemKeepFree=10G`, `SystemMaxFiles=100`, and
+`MaxRetentionSec=90day`; usage is 3.9 GiB. No journal, SQLite, or application-log
+contents were read. A fresh privileged deployment preflight resolved the protected Compose
 configuration and checked the candidate image/data against the configured
 active path `/home/void/.local/share/etrader/ib-bridge`: candidate image/data
 and deployment configuration each had zero findings. The active runtime was
@@ -357,9 +359,10 @@ then reported with 14 findings; the newer 2026-12-15 privileged preflight above
 reports two. Use the newest preflight before rollout.
 
 The host is running NixOS `26.11.20260626.e73de5b`; its generated
-`etrader-compose.service` is active. `systemd-analyze cat-config` shows
-`Storage=persistent` and the rate-limit defaults, but no explicit journal size,
-file-count, or age caps. The host NixOS flake still pins ETrader to an older
+`etrader-compose.service` is active. The 2026-12-14 configuration snapshot
+showed `Storage=persistent` and rate-limit defaults without explicit journal
+caps. The effective configuration checked on 2026-12-20 now includes the
+limits recorded above. The host NixOS flake still pins ETrader to an older
 local-path snapshot; evaluating it without an override fails with a NAR hash
 mismatch. A read-only evaluation using the current ETrader checkout as an
 input override generated `SystemMaxUse=4G`, `SystemKeepFree=10G`,
@@ -636,11 +639,11 @@ the current deployment's journal may contain sensitive broker data.
 The NixOS Compose module sets explicit defaults of `SystemMaxUse=4G`,
 `SystemKeepFree=10G`, `SystemMaxFiles=100`, and `MaxRetentionSec=90day` when
 enabled. A host configuration may override these defaults to match its approved
-retention policy. However, the effective host configuration inspected on
-2026-12-14 contained only `Storage=persistent`; it had no explicit
-`SystemMaxUse`, `SystemKeepFree`, `SystemMaxFiles`, or `MaxRetentionSec` values,
-and `journalctl --disk-usage` reported about 4 GiB. Do not assume the module
-defaults are active on a host until they appear in `systemd-analyze cat-config`.
+retention policy. The effective host configuration inspected on 2026-12-14 contained only
+`Storage=persistent`, with no explicit size, free-space, file-count, or age
+limits. A fresh check on 2026-12-20 confirms the four limits above are now
+effective and journal usage is 3.9 GiB. Do not assume module defaults are active
+on another host until they appear in `systemd-analyze cat-config`.
 On NixOS 26.11 these values are generated from
 `services.journald.settings.Journal`; verify the effective merged file with
 `systemd-analyze cat-config systemd/journald.conf` after a separately approved
