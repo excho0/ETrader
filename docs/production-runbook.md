@@ -50,18 +50,46 @@ and client-token migration before any further cutover. The new bridge candidate
 contains the explicit backend selection fix, but still needs a protected-host
 preflight and a successful canary before deployment.
 
-### Rootless candidate preflight — 2026-12-20
+### Rootless candidate preflight — 2026-12-20 (Asia/Jerusalem)
 
-The latest candidate was pulled by digest and checked from a non-root shell
-using the candidate's preflight code. Image metadata and access to the active
-bridge data directory passed with zero candidate blockers. The check did not
-start the candidate. It reported three current-runtime blockers: the running
-bridge revision differs from the approved candidate, the broker API is not
-read-only, and the old bridge does not select an explicit backend. Production
-Compose could not be resolved because the protected `/etc/etrader/production.env`
-is not readable by the current user. This rootless check did not verify the
-loaded systemd launch configuration. A privileged preflight is still required
-before any deployment.
+A fresh non-root preflight checked the latest CI-published candidate,
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`,
+revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`, against the TWS profile.
+Candidate image metadata and active data-directory access passed with zero
+candidate blockers. The candidate was not started. Current-runtime,
+deployment-configuration, and loaded-systemd findings are recorded in the
+following section.
+
+### Systemd launch recheck — 2026-12-20
+
+After aligning the service checkout with merged `dev` revision
+`4811bb2666c3b0446163b6be7e7b262e161d73ef`, a second rootless preflight ran
+from the configured repository path and checked the loaded systemd wrapper.
+Systemd launch validation reported zero blockers. The candidate image metadata
+and active data-directory access also reported zero blockers, and the candidate
+was not started. Four blockers remain elsewhere: three in the current runtime
+(image revision mismatch, writable broker API, and unknown backend selection)
+and one because the protected Production environment file could not be read to
+resolve Compose. This validates the launch command and repository path only. It
+does not validate protected settings or broker behavior. No service was
+restarted.
+
+### Isolated current-candidate connectivity attempt — 2026-12-20
+
+The current digest-pinned candidate was started as a disposable TWS-targeted
+container with explicit `IB_BROKER_BACKEND=tws`, application-level read-only
+enabled, Paper and LIVE order submission disabled, temporary authentication
+tokens, a read-only root filesystem, tmpfs-only state, no published ports, and
+container logging disabled. Authenticated readiness remained
+`degraded/disconnected` with `retry_failed` and no managed account visible. The
+candidate did not establish the IB API handshake. This does not validate the
+TWS 10.53.1c candidate or the #721/#725 migration pair.
+
+The broker-side TWS API read-only setting remains unsafe, so this was an
+application-gated connectivity attempt, not proof of broker-enforced read-only
+behavior. The temporary container was removed. Metadata checks confirmed the
+active bridge and TWS remained running with zero restarts and unchanged images.
+No order or cancellation was sent.
 
 ### Historical snapshot — 2026-12-18
 
@@ -350,18 +378,19 @@ services.etrader.compose = {
   runtime = "docker";
   repoPath = "/srv/etrader";
   composeFiles = [ "docker-compose.yml" "docker-compose.production.yml" ];
+  composeEnvFile = "/etc/etrader/production.env";
   profiles = [ "tws" "mcp" ];
   dataRoot = "/var/lib/etrader";
   bridgeDataDir = "/var/lib/etrader-ib-bridge";
   pullOnStart = true;
   buildOnStart = false;
-  environmentFiles = [ "/etc/etrader/production.env" ];
 };
 ```
 
 Keep `/etc/etrader/production.env` root-owned and mode `0600`; reference it as
-a runtime string path so its contents are not copied into the Nix store. It
-supplies Compose interpolation values, including the approved image and source
+a runtime string path through `composeEnvFile`, which passes it to Compose with
+`--env-file` and keeps its contents out of the Nix store. It supplies
+interpolation values, including the approved image and source
 revision, the distinct agent and execute tokens, the expected Paper account ID,
 and the selected bridge and broker env-file paths. To avoid an extra file,
 `IB_BRIDGE_ENV_FILE` may point back to `/etc/etrader/production.env`; this host
