@@ -289,40 +289,40 @@ The last recorded anonymous probes of `/api/v1/health/details`,
 `/api/v1/trading/contracts/capabilities`, and MCP `initialize` each returned
 HTTP 401. Current container configuration has authentication enabled and both
 localhost bypasses disabled, but those probes were not repeated in this check.
-Through the authenticated MCP connection, the bridge reports connected Paper
-mode and one managed account; the active policy reports Paper submission
-disabled, LIVE disabled, and daily exposure accounting unavailable. The contract
-capability tool reports 18 security-type rows: discovery is conditional for 16
-and unsupported for the `EVENT` and `EC` aliases. Quote and risk paths vary by
-product; Paper and LIVE execution are blocked for every row, and the generic
-supported instrument adapters are stock and forex. This does not establish
-broker entitlements, complete product risk, or execution support. No account
-identifier or balance was copied here, and no order was sent.
+Fresh authenticated MCP health reports Paper target, disconnected with
+`retry_failed`, and no managed account. TCP to TWS is reachable, but the API
+handshake is not established. The active policy reports Paper and LIVE
+submission disabled and unconfigured, and daily exposure accounting
+unavailable. The contract-capability endpoint returns 18 rows, while the
+generic supported instrument adapters remain stock and forex. Capability
+metadata does not establish account entitlements, complete product risk, or
+execution support. No account identifier or balance was copied here, and no
+order was sent.
 
 ### Current host-log access metadata — 2026-12-20
 
-The active NixOS system is
-`/nix/store/3j4659z0vjlcl0szdijyh0nxng7k36px-nixos-system-CyberNode-26.11.20260626.e73de5b`.
-The effective persistent-journal settings are `SystemMaxUse=4G`,
-`SystemKeepFree=10G`, `SystemMaxFiles=100`, and `MaxRetentionSec=90day`.
-`journalctl --disk-usage` reports 4 GiB in use. Metadata inspection found 81
-persistent journal files owned by `root:systemd-journal` with mode `0640`.
-The journal directory has default ACL entries for `wheel` and `adm`, and its
-journal files have corresponding ACL entries whose effective file access is
-read-only. The current login belongs to `wheel`, so it can read host journal
-records directly. No journal contents were opened. This is an access finding,
-not a review of historical record contents or an approval to retain them.
+The active NixOS host has effective persistent-journal settings
+`SystemMaxUse=4G`, `SystemKeepFree=10G`, `SystemMaxFiles=100`, and
+`MaxRetentionSec=90day`. `journalctl --disk-usage` reports 3.9 GiB in use.
+Metadata inspection found 73 persistent journal files. All 73 are readable by
+the current login because `/var/log/journal` grants traversal to `wheel` and
+`void` belongs to that group. No journal contents were opened. This is an
+access finding, not a review of historical record contents or an approval to
+retain them.
 
 Both broker and bridge containers use Docker's compressed `local` logging
-driver with `max-size=10m` and `max-file=5`. Docker management access is
-available to the current login through its `docker` group membership. The
-bridge data mount maps `/home/void/.local/share/etrader/ib-bridge` to
+driver with `max-size=10m` and `max-file=5`. Docker log-stream access is
+available to the current login through its `docker` group membership. A
+zero-line `docker logs --tail 0` request succeeded for both containers without
+returning log entries.
+
+The bridge data mount maps `/home/void/.local/share/etrader/ib-bridge` to
 `/data/ib-bridge`; the host directory is mode `0700` and owned by UID:GID
-`10001:10001` from the host's perspective. A metadata-only inspection as the
-bridge service identity found 12 regular files in that mount, all mode `0600`
-and owned by UID:GID `10001:10001`; it reported no metadata errors. File names
-were not printed, and no database files or container log records were opened.
-No permissions or retention settings were changed.
+`10001:10001`, so host user `void` cannot traverse or list it. A metadata-only
+inspection inside the service container found seven data entries, including
+two SQLite files; all are readable and writable by service UID:GID
+`10001:10001`, with modes `0600`/`0700`. No file names or database contents
+were printed. No permissions or retention settings were changed.
 
 The remaining risk evidence is insufficient: account-value freshness,
 account-wide FX coverage, and broker reconciliation are unverified. An
@@ -330,16 +330,15 @@ independently confirmed Paper account comparison and the full read-only smoke
 test remain outstanding. These checks are separate from authentication and a
 connected health result.
 
-The TWS container remains on the base Compose file, in Paper mode with
-`READ_ONLY_API=no`. The running image metadata reports version `10.37`, and the
-`ib_async` 3.1 canary received server version 203, below the client's minimum
-226. Draft PR [#721](https://github.com/excho0/ETrader/pull/721) updates the
-client library. Draft PR [#725](https://github.com/excho0/ETrader/pull/725)
-pins the TWS 10.53.1c image whose OCI metadata was checked above. Both passed
-required source CI on their latest sync; image publication was skipped because
-they remain Draft. The migrated TWS has not been started or logged into. Do not
-restart TWS until its Paper upgrade and interactive login are scheduled and
-verified.
+The TWS container's Docker environment reports `READ_ONLY_API=yes`, which does
+not independently confirm the setting inside the TWS session. Its image
+metadata reports version 10.50; because the API handshake is not established,
+there is no authenticated current-session server-version observation. Draft PR
+[#721](https://github.com/excho0/ETrader/pull/721) and
+[#725](https://github.com/excho0/ETrader/pull/725) are synced to current `dev`
+and pass Bridge CI, CodeQL and triage. The signed TWS 10.53.1c candidate in
+#725 has not been started or logged into. Do not restart TWS until its Paper
+upgrade and interactive login are scheduled and verified.
 
 ### Historical host metadata — 2026-12-14 (superseded by the snapshot above)
 
