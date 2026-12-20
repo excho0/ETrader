@@ -12,18 +12,21 @@ item's lifecycle:
 ## Credential and access scope
 
 GitHub's [Projects Actions guidance](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/automating-projects-using-actions)
-recommends a personal access token for user-owned projects. Its Actions example
-uses a classic personal access token with the `project` and `repo` scopes. The
-`repo` scope can access private repositories available to the token owner, so
-this credential has broader access than the project alone. Do not reuse the
-general-purpose GitHub CLI token or add scopes beyond those documented by
-GitHub.
+recommends a personal access token for user-owned projects and a GitHub App for
+organization-owned projects. GitHub documents that fine-grained PATs do not
+support projects owned by a user account in its [PAT limitations](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
+The documented user-project Actions example uses a classic PAT with `project`
+and `repo` scopes. The `repo` scope can access private repositories available
+to the token owner, so it is broader than this workflow's single repository.
 
-Create a dedicated token with an expiration date and add it to the ETrader
-repository as the Actions secret `PROJECTS_AUTOMATION_TOKEN`. Never commit the
-token or put it in an application environment file. Rotate it by replacing the
-repository secret. Without the secret, the workflow emits a warning and skips
-the project update; other CI remains unaffected.
+The ETrader repository currently has no Actions secrets. Consequently,
+`PROJECTS_AUTOMATION_TOKEN` is absent, and the workflow emits a warning and
+skips the Projects API call. A successful workflow status does not prove that
+the project item was updated. No general-purpose GitHub CLI token or other
+credential should be copied into this secret. The owner must choose and
+authorize a supported credential path before live project synchronization can
+be enabled. Until then, update project statuses manually. Never commit a token
+or put it in an application environment file.
 
 ## Fork safety
 
