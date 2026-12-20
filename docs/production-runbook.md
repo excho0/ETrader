@@ -1,17 +1,26 @@
 # Production readiness and broker connection runbook
 
-ETrader is under active development. A healthy connection does not establish that
-the trading controls are correct. **Do not enable real-money order submission**
-until the open execution-risk and deployment-security issues are resolved, the
-changes are reviewed, and the checks below have been completed. Never assume a
-paper account's balances or positions describe a live account.
+ETrader remains under active development. A healthy connection does not
+establish that the trading controls are correct. **LIVE order submission stays
+disabled** until the open execution-risk and deployment-security issues are
+resolved, the changes are reviewed, and the checks below have been completed.
+Never assume a Paper account's balances or positions describe a live account.
 
 For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
-runtime gate. The deployed bridge still uses the preceding candidate, and its
-post-deployment Paper API handshake failed. A newer, CI-tested candidate with
-explicit TWS selection is available but has not been deployed. Configuration
-flags in isolation are not a live-readiness test.
+runtime gate. The running bridge is on image digest
+`sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`,
+revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`. Its sanitized container
+configuration selects Paper, TWS, and application read-only mode, with Paper
+and LIVE submission disabled. The TWS container environment currently reports
+`READ_ONLY_API=yes`; this does not independently confirm the effective setting
+inside the TWS session. Both containers are running, TCP is reachable, but the
+IB API handshake does not complete. The managed-account list is empty and the
+bridge remains degraded. The latest CI-published image for `dev` passed
+rootless image/data preflight, but it has not been deployed. The protected
+Production Compose model remains unresolved in the unprivileged preflight.
+Paper and LIVE submission are disabled. Account identity, account-value
+freshness, FX coverage, and reconciliation remain unverified.
 
 ## Current candidate and rollout status — 2026-12-20 (Asia/Jerusalem)
 
@@ -24,35 +33,46 @@ built from `dev` source revision
 The published image has provenance and an SPDX SBOM. The candidate makes the
 broker backend explicit and selects TWS for the Production TWS profile.
 
-The preceding candidate
-`sha256:13b26f9bec159df39ec2e6c9a95b8d5289c0228b84cc5431f35af41ca08ee5d3`
-was deployed to the host on 2026-12-20 with
-`IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false`, and
-`ALLOW_LIVE_ORDERS=false`. The running container used source revision
-`8c9ecda0adce1b36e9a54ecd545793d9393d8392`. The newer candidate above has not
-been deployed, and no privileged preflight has yet been run for its new
-backend-selection requirements.
+The candidate above is now deployed. The protected Production file is
+`root:root` mode `0600` and selects `tws`, with `IB_READ_ONLY=true`,
+`ALLOW_PAPER_ORDERS=false`, `ALLOW_LIVE_ORDERS=false`, and
+`TWS_API_READ_ONLY=yes`. These settings are for a read-only canary. The
+previous Paper-enabled settings have not been restored.
 
-The latest MCP health observation is disconnected with `retry_failed` and no
-managed account visible. The deployed bridge still tries `ib-gateway:4002`
-first; that host is unreachable. TCP to `ib-tws:7499` succeeds, but the IB API
-handshake does not complete. The TWS container reports `READ_ONLY_API=no`, so
-the broker-side API is writable even though application order submission is
-blocked. The execution guard is clear and no local unresolved intents are
-present. No order or cancellation was sent. Broker identity, account-value
-freshness, FX coverage, and reconciliation remain unverified. The candidate is
-not deployed, and Production and LIVE readiness are not established.
+The TWS container was restarted once with the broker API set to read-only, then
+the bridge alone was restarted on the candidate. Post-deployment privileged
+preflight reports zero blockers in the running containers, candidate image,
+resolved Production Compose model, and loaded systemd launch configuration.
+Both containers are running and TWS reports healthy. TCP from the bridge to
+`ib-tws:7499` succeeds, but a sanitized direct IB API probe times out waiting
+for the API start handshake. Authenticated MCP health remains
+`degraded/disconnected` with `retry_failed` and no managed account visible.
 
-The active TWS container is still on the stable image
+The execution guard is clear and the local unresolved-submissions list is
+empty. No order or cancellation was sent. No raw broker/container logs were
+read. The TWS login/API-ready state has not been confirmed. Paper execution,
+broker-backed account identity, account-value freshness, FX coverage, and
+reconciliation remain unverified. Production and LIVE readiness are not
+established.
+
+At 2026-12-20 07:57 UTC, an authenticated MCP readiness recheck still reported
+the candidate disconnected from the Paper TWS endpoint, with reconnect state
+`retry_failed` and no managed account visible. This was an observation only.
+It did not read account values or identifiers, change configuration, restart a
+service, or send an order or cancellation. The same disconnected state was
+recorded after a sanitized direct API handshake probe timed out. The available
+evidence does not distinguish an unauthenticated TWS session from other
+TWS-side API readiness or handshake causes. Keep execution disabled until the
+TWS login/API state is confirmed and a supervised read-only canary succeeds.
+
+The active TWS container remains on the stable image
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
 which reports version 10.50. This is below the 10.51+ server requirement for
 the `ib_async` 3.1 candidate. The separate signed TWS 10.53.1c candidate
-remains unstarted. PRs #721 and #725 remain Draft
-while their updated CI runs and the exact bridge/TWS pair await a supervised
-read-only Paper canary and independent account/data comparison. Review rollback
-and client-token migration before any further cutover. The new bridge candidate
-contains the explicit backend selection fix, but still needs a protected-host
-preflight and a successful canary before deployment.
+remains unstarted. PRs #721 and #725 remain Draft after their CI passed and
+their branches were synchronized with `dev`. Keep them Draft until the
+connected read-only Paper checks, account/data comparison, and migration
+review pass on the exact bridge/TWS pair. A preflight pass is not a canary pass.
 
 ### Rootless candidate preflight — 2026-12-20 (Asia/Jerusalem)
 
@@ -77,6 +97,24 @@ and one because the protected Production environment file could not be read to
 resolve Compose. This validates the launch command and repository path only. It
 does not validate protected settings or broker behavior. No service was
 restarted.
+
+### Latest CI image and rootless preflight — 2026-12-20
+
+Bridge CI run [#50602246282](https://github.com/excho0/ETrader/actions/runs/50602246282)
+passed and published the image for source revision
+`56377a026f7f581ff692669e15164afe0b6db82f`. The published multi-platform
+image index is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a59201a35fee286d5c81b949ac4c63a2554be1c125336056cd2231c4a2d7f865`.
+GitHub artifact attestation verification succeeded for that exact digest.
+
+A fresh rootless deployment preflight checked the exact image against the
+existing bridge data directory. Candidate image and data checks had zero
+findings, and the candidate was not started. The running bridge still has a
+source revision mismatch. Production Compose remains unresolved because the
+protected interpolation file is not readable by the unprivileged preflight.
+Loaded systemd launch checks had zero findings. These results do not validate
+the protected production environment, TWS API behavior, account identity, or
+broker data, and do not authorize a restart or migration.
 
 ### Isolated current-candidate connectivity attempt — 2026-12-20
 
@@ -244,6 +282,31 @@ product; Paper and LIVE execution are blocked for every row, and the generic
 supported instrument adapters are stock and forex. This does not establish
 broker entitlements, complete product risk, or execution support. No account
 identifier or balance was copied here, and no order was sent.
+
+### Current host-log access metadata — 2026-12-20
+
+The active NixOS system is
+`/nix/store/3j4659z0vjlcl0szdijyh0nxng7k36px-nixos-system-CyberNode-26.11.20260626.e73de5b`.
+The effective persistent-journal settings are `SystemMaxUse=4G`,
+`SystemKeepFree=10G`, `SystemMaxFiles=100`, and `MaxRetentionSec=90day`.
+`journalctl --disk-usage` reports 4 GiB in use. Metadata inspection found 81
+persistent journal files owned by `root:systemd-journal` with mode `0640`.
+The journal directory has default ACL entries for `wheel` and `adm`, and its
+journal files have corresponding ACL entries whose effective file access is
+read-only. The current login belongs to `wheel`, so it can read host journal
+records directly. No journal contents were opened. This is an access finding,
+not a review of historical record contents or an approval to retain them.
+
+Both broker and bridge containers use Docker's compressed `local` logging
+driver with `max-size=10m` and `max-file=5`. Docker management access is
+available to the current login through its `docker` group membership. The
+bridge data mount maps `/home/void/.local/share/etrader/ib-bridge` to
+`/data/ib-bridge`; the host directory is mode `0700` and owned by UID:GID
+`10001:10001` from the host's perspective. A metadata-only inspection as the
+bridge service identity found 12 regular files in that mount, all mode `0600`
+and owned by UID:GID `10001:10001`; it reported no metadata errors. File names
+were not printed, and no database files or container log records were opened.
+No permissions or retention settings were changed.
 
 The remaining risk evidence is insufficient: account-value freshness,
 account-wide FX coverage, and broker reconciliation are unverified. An
