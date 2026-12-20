@@ -60,7 +60,12 @@ jobs:
             const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: issue.number, per_page: 100});
             if (!comments.some(comment => comment.body?.includes('<!-- etrader-triage-v1 -->'))) {
               const hebrew = /[\u0590-\u05ff]/.test(text);
-              const checklist = [hebrew ? '- [ ] לתאר התנהגות רצויה וקריטריוני השלמה' : '- [ ] Describe expected behavior and acceptance criteria'];
+              const criteriaSection = (issue.body || '').match(/(?:^|\n)\s{0,3}#{1,6}\s*(?:acceptance criteria|קריטריוני קבלה|קריטריוני השלמה)[^\n]*\n([\s\S]*?)(?=\n\s{0,3}#{1,6}\s|$)/i);
+              const hasAcceptanceCriteria = Boolean(criteriaSection && criteriaSection[1].split(/\r?\n/).some(line =>
+                /^\s*(?:[-*+]\s+(?:\[[ xX]\]\s*)?|[0-9]+\.\s+)\S/.test(line)));
+              const checklist = [hebrew
+                ? `- [${hasAcceptanceCriteria ? 'x' : ' '}] להוסיף קריטריוני קבלה כרשימה`
+                : `- [${hasAcceptanceCriteria ? 'x' : ' '}] Include acceptance criteria as a list`];
               if (labels.includes('area:risk') || labels.includes('area:contracts'))
                 checklist.push(hebrew ? '- [ ] לציין מצב חשבון, מכשיר, מטבע ומצב הברוקר הרלוונטי' : '- [ ] Specify account mode, instrument, currency and relevant broker state',
                   hebrew ? '- [ ] לכסות כשלי מערכת ובדיקות בחשבון דמו' : '- [ ] Cover failure cases and paper-account verification');
