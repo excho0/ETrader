@@ -43,7 +43,11 @@ present. No order or cancellation was sent. Broker identity, account-value
 freshness, FX coverage, and reconciliation remain unverified. The candidate is
 not deployed, and Production and LIVE readiness are not established.
 
-The TWS 10.53.1c candidate remains unstarted. PRs #721 and #725 remain Draft
+The active TWS container is still on the stable image
+`ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
+which reports version 10.50. This is below the 10.51+ server requirement for
+the `ib_async` 3.1 candidate. The separate signed TWS 10.53.1c candidate
+remains unstarted. PRs #721 and #725 remain Draft
 while their updated CI runs and the exact bridge/TWS pair await a supervised
 read-only Paper canary and independent account/data comparison. Review rollback
 and client-token migration before any further cutover. The new bridge candidate
