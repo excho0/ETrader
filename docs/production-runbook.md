@@ -47,6 +47,16 @@ broker-backed account identity, account-value freshness, FX coverage, and
 reconciliation remain unverified. Production and LIVE readiness are not
 established.
 
+At 2026-12-20 07:57 UTC, an authenticated MCP readiness recheck still reported
+the candidate disconnected from the Paper TWS endpoint, with reconnect state
+`retry_failed` and no managed account visible. This was an observation only.
+It did not read account values or identifiers, change configuration, restart a
+service, or send an order or cancellation. The same disconnected state was
+recorded after a sanitized direct API handshake probe timed out. The available
+evidence does not distinguish an unauthenticated TWS session from other
+TWS-side API readiness or handshake causes. Keep execution disabled until the
+TWS login/API state is confirmed and a supervised read-only canary succeeds.
+
 The active TWS container remains on the stable image
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
 which reports version 10.50. This is below the 10.51+ server requirement for
