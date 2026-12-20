@@ -254,6 +254,8 @@ class IBGatewayClient:
         self._connected_mode: Literal["paper", "live"] | None = None
         self._connected_host: str | None = None
         self._connected_port: int | None = None
+        self._last_connection_failure_stage: str | None = None
+        self._last_connection_failure_category: str | None = None
         self._connect_task: asyncio.Task[None] | None = None
         self._session_generation = 0
         self._risk_position_cache_guard = None
@@ -332,6 +334,14 @@ class IBGatewayClient:
     def connected_port(self) -> int | None:
         return self._connected_port
 
+    @property
+    def last_connection_failure_stage(self) -> str | None:
+        return self._last_connection_failure_stage
+
+    @property
+    def last_connection_failure_category(self) -> str | None:
+        return self._last_connection_failure_category
+
     def _iter_backend_targets(self, mode: Literal["paper", "live"]) -> list[ConnectionTarget]:
         targets: list[ConnectionTarget] = []
 
@@ -406,11 +416,13 @@ class IBGatewayClient:
         primary_mode = candidates[0]["mode"] if candidates else None
         for candidate in candidates:
             broker = self._ib
+            stage = "tcp_probe"
             try:
                 await self.probe_socket(
                     host=candidate["host"],
                     port=candidate["port"],
                 )
+                stage = "local_client_prepare"
                 self._logger.info(
                     "Connecting to IB target backend=%s mode=%s host=%s port=%s client_id=%s",
                     candidate["backend"],
@@ -436,6 +448,7 @@ class IBGatewayClient:
                 if self._risk_market_data_decoder_guard is not None:
                     self._risk_market_data_decoder_guard.restore()
                     self._risk_market_data_decoder_guard = None
+                stage = "broker_api_connect_or_startup_sync"
                 with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
                     await broker.connectAsync(
                         candidate["host"],
@@ -475,6 +488,8 @@ class IBGatewayClient:
                 self._connected_host = candidate["host"]
                 self._connected_mode = candidate["mode"]
                 self._connected_port = candidate["port"]
+                self._last_connection_failure_stage = None
+                self._last_connection_failure_category = None
                 self._session_generation += 1
                 self._logger.info(
                     "Connected to IB target backend=%s mode=%s host=%s port=%s",
@@ -488,6 +503,8 @@ class IBGatewayClient:
                 self._connected_host = None
                 self._connected_mode = None
                 self._connected_port = None
+                self._last_connection_failure_stage = stage
+                self._last_connection_failure_category = connection_failure_category(exc)
                 detail = (
                     f"{candidate['backend']}:{candidate['mode']}"
                     f"@{candidate['host']}:{candidate['port']} -> {connection_failure_category(exc)}"
