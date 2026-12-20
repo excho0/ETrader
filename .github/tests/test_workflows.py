@@ -387,13 +387,32 @@ def test_issue_triage_is_idempotent_and_selects_milestone() -> None:
         const core = {info: () => {}};
         await run(github, context, core); await run(github, context, core);
         if (!labels.includes('area:risk') || !labels.includes('area:security') || milestones[0] !== 2 ||
-            assignees[0] !== 'owner' || comments.length !== 1) throw Error('triage failed');
+            assignees[0] !== 'owner' || comments.length !== 1 ||
+            !comments[0]?.body.includes('- [ ] Include acceptance criteria as a list')) throw Error('triage failed');
         context.payload.issue.title = 'בעיית סיכון ואבטחה בחוזים';
         comments = [];
         await run(github, context, core);
         if (!labels.includes('area:risk') || !labels.includes('area:security') || !labels.includes('area:contracts'))
           throw Error('Hebrew triage failed');
-        if (!comments[0]?.body.includes('רשימת בדיקה ראשונית')) throw Error('Hebrew checklist missing');
+        if (!comments[0]?.body.includes('רשימת בדיקה ראשונית') ||
+            !comments[0]?.body.includes('- [ ] להוסיף קריטריוני קבלה כרשימה')) throw Error('Hebrew checklist missing');
+        context.payload.issue.title = 'Risk review';
+        context.payload.issue.body = '## Acceptance criteria\nDetails still need to be written';
+        comments = [];
+        await run(github, context, core);
+        if (!comments[0]?.body.includes('- [ ] Include acceptance criteria as a list'))
+          throw Error('an empty English acceptance criteria section was marked complete');
+        context.payload.issue.body = '## Acceptance criteria\n- [x] Keep order submission disabled';
+        comments = [];
+        await run(github, context, core);
+        if (!comments[0]?.body.includes('- [x] Include acceptance criteria as a list'))
+          throw Error('documented English acceptance criteria were not recognized');
+        context.payload.issue.title = 'תמיכה בחוזים';
+        context.payload.issue.body = '## קריטריוני קבלה\n- [ ] לבדוק כשלי ברוקר';
+        comments = [];
+        await run(github, context, core);
+        if (!comments[0]?.body.includes('- [x] להוסיף קריטריוני קבלה כרשימה'))
+          throw Error('documented Hebrew acceptance criteria were not recognized');
       })().catch(e => { console.error(e); process.exit(1); });
     """)
 
