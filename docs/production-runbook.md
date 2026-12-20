@@ -50,18 +50,15 @@ and client-token migration before any further cutover. The new bridge candidate
 contains the explicit backend selection fix, but still needs a protected-host
 preflight and a successful canary before deployment.
 
-### Rootless candidate preflight — 2026-12-20
+### Rootless candidate preflight — 2026-12-20 (Asia/Jerusalem)
 
-The latest candidate was pulled by digest and checked from a non-root shell
-using the candidate's preflight code. Image metadata and access to the active
-bridge data directory passed with zero candidate blockers. The check did not
-start the candidate. It reported three current-runtime blockers: the running
-bridge revision differs from the approved candidate, the broker API is not
-read-only, and the old bridge does not select an explicit backend. Production
-Compose could not be resolved because the protected `/etc/etrader/production.env`
-is not readable by the current user. This rootless check did not verify the
-loaded systemd launch configuration. A privileged preflight is still required
-before any deployment.
+A fresh non-root preflight checked the latest CI-published candidate,
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`,
+revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`, against the TWS profile.
+Candidate image metadata and active data-directory access passed with zero
+candidate blockers. The candidate was not started. Current-runtime,
+deployment-configuration, and loaded-systemd findings are recorded in the
+following section.
 
 ### Systemd launch recheck — 2026-12-20
 
