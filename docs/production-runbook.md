@@ -25,45 +25,32 @@ freshness, FX coverage, and reconciliation remain unverified.
 ## Current candidate and rollout status — 2026-12-20 (Asia/Jerusalem)
 
 The latest CI-tested candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`,
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a59201a35fee286d5c81b949ac4c63a2554be1c125336056cd2231c4a2d7f865`,
 built from `dev` source revision
-[`af0e863ddc4724c1e3174d070b42b09f8b09616b`](https://github.com/excho0/ETrader/commit/af0e863ddc4724c1e3174d070b42b09f8b09616b).
-[Bridge CI](https://github.com/excho0/ETrader/actions/runs/50553271515) and
-[CodeQL](https://github.com/excho0/ETrader/actions/runs/50553271474) passed.
-The published image has provenance and an SPDX SBOM. The candidate makes the
-broker backend explicit and selects TWS for the Production TWS profile.
+[`56377a026f7f581ff692669e15164afe0b6db82f`](https://github.com/excho0/ETrader/commit/56377a026f7f581ff692669e15164afe0b6db82f).
+Its Bridge CI and CodeQL passed, and its candidate image/data preflight found
+zero issues. The candidate was not started during the preflight.
 
-The candidate above is now deployed. The protected Production file is
-`root:root` mode `0600` and selects `tws`, with `IB_READ_ONLY=true`,
-`ALLOW_PAPER_ORDERS=false`, `ALLOW_LIVE_ORDERS=false`, and
-`TWS_API_READ_ONLY=yes`. These settings are for a read-only canary. The
-previous Paper-enabled settings have not been restored.
+The active bridge still runs image digest
+`sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`
+from revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`. The corrected
+privileged preflight from the configured host checkout found three blockers:
+the active bridge revision mismatch and protected Compose image and source
+revision mismatches. Loaded systemd launch checks reported zero blockers. The
+protected Compose model resolved, and no protected values were printed. The
+candidate was not started; no service or broker state was changed. See the
+corrected [Issue #12](https://github.com/excho0/ETrader/issues/12) and
+[PR #918](https://github.com/excho0/ETrader/pull/918).
 
-The TWS container was restarted once with the broker API set to read-only, then
-the bridge alone was restarted on the candidate. Post-deployment privileged
-preflight reports zero blockers in the running containers, candidate image,
-resolved Production Compose model, and loaded systemd launch configuration.
-Both containers are running and TWS reports healthy. TCP from the bridge to
-`ib-tws:7499` succeeds, but a sanitized direct IB API probe times out waiting
-for the API start handshake. Authenticated MCP health remains
-`degraded/disconnected` with `retry_failed` and no managed account visible.
-
-The execution guard is clear and the local unresolved-submissions list is
-empty. No order or cancellation was sent. No raw broker/container logs were
-read. The TWS login/API-ready state has not been confirmed. Paper execution,
-broker-backed account identity, account-value freshness, FX coverage, and
-reconciliation remain unverified. Production and LIVE readiness are not
-established.
-
-At 2026-12-20 07:57 UTC, an authenticated MCP readiness recheck still reported
-the candidate disconnected from the Paper TWS endpoint, with reconnect state
-`retry_failed` and no managed account visible. This was an observation only.
-It did not read account values or identifiers, change configuration, restart a
-service, or send an order or cancellation. The same disconnected state was
-recorded after a sanitized direct API handshake probe timed out. The available
-evidence does not distinguish an unauthenticated TWS session from other
-TWS-side API readiness or handshake causes. Keep execution disabled until the
-TWS login/API state is confirmed and a supervised read-only canary succeeds.
+The authenticated MCP readiness endpoint still reports `degraded`, disconnected
+from Paper TWS, with `retry_failed` and no managed account visible. The policy
+endpoint reports Paper and LIVE order submission disabled and unconfigured.
+Daily exposure accounting is unavailable, and the configured daily threshold
+currently limits estimated gross exposure rather than cumulative daily
+exposure. No order or cancellation was sent during these observations.
+Production and LIVE readiness are not established. Keep execution disabled
+until the candidate rollout is reviewed, the TWS API handshake succeeds, and
+account identity, risk inputs, and reconciliation are verified.
 
 The active TWS container remains on the stable image
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
