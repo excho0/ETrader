@@ -74,6 +74,23 @@ resolve Compose. This validates the launch command and repository path only. It
 does not validate protected settings or broker behavior. No service was
 restarted.
 
+### Isolated current-candidate connectivity attempt — 2026-12-20
+
+The current digest-pinned candidate was started as a disposable TWS-targeted
+container with explicit `IB_BROKER_BACKEND=tws`, application-level read-only
+enabled, Paper and LIVE order submission disabled, temporary authentication
+tokens, a read-only root filesystem, tmpfs-only state, no published ports, and
+container logging disabled. Authenticated readiness remained
+`degraded/disconnected` with `retry_failed` and no managed account visible. The
+candidate did not establish the IB API handshake. This does not validate the
+TWS 10.53.1c candidate or the #721/#725 migration pair.
+
+The broker-side TWS API read-only setting remains unsafe, so this was an
+application-gated connectivity attempt, not proof of broker-enforced read-only
+behavior. The temporary container was removed. Metadata checks confirmed the
+active bridge and TWS remained running with zero restarts and unchanged images.
+No order or cancellation was sent.
+
 ### Historical snapshot — 2026-12-18
 
 The snapshot below records the earlier rootless checks and is superseded by the
