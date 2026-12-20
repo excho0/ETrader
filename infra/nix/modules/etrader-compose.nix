@@ -7,6 +7,8 @@ let
 
   resolvedComposeFiles = map resolveComposeFile cfg.composeFiles;
   composeFileArgs = lib.concatMapStringsSep " " (f: "-f ${lib.escapeShellArg f}") resolvedComposeFiles;
+  composeEnvFileArg = lib.optionalString (cfg.composeEnvFile != null)
+    "--env-file ${lib.escapeShellArg cfg.composeEnvFile}";
   projectArg = lib.optionalString (cfg.projectName != null)
     "--project-name ${lib.escapeShellArg cfg.projectName}";
   profileArgs = lib.concatMapStringsSep " " (profile: "--profile ${lib.escapeShellArg profile}") cfg.profiles;
@@ -16,6 +18,7 @@ let
     lib.concatStringsSep " " ([
       composeFileArgs
       projectArg
+      composeEnvFileArg
       profileArgs
       "up -d"
     ]
@@ -28,6 +31,7 @@ let
     lib.concatStringsSep " " ([
       composeFileArgs
       projectArg
+      composeEnvFileArg
       profileArgs
       "down"
       "--remove-orphans"
@@ -110,6 +114,16 @@ in
       default = [ "docker-compose.yml" ];
       example = [ "docker-compose.yml" ];
       description = "Compose files in merge order. Relative values are resolved from `repoPath`.";
+    };
+
+    composeEnvFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/etc/etrader/production.env";
+      description = ''
+        Protected Compose interpolation file passed directly to Docker Compose.
+        Use a string path so Nix does not copy secret contents into the store.
+      '';
     };
 
     dataRoot = lib.mkOption {
@@ -213,6 +227,10 @@ in
       {
         assertion = lib.hasPrefix "/" cfg.repoPath;
         message = "services.etrader.compose.repoPath must be an absolute path.";
+      }
+      {
+        assertion = cfg.composeEnvFile == null || lib.hasPrefix "/" cfg.composeEnvFile;
+        message = "services.etrader.compose.composeEnvFile must be an absolute path.";
       }
       {
         assertion = lib.hasPrefix "/" cfg.dataRoot;
