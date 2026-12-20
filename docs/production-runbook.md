@@ -276,8 +276,11 @@ driver with `max-size=10m` and `max-file=5`. Docker management access is
 available to the current login through its `docker` group membership. The
 bridge data mount maps `/home/void/.local/share/etrader/ib-bridge` to
 `/data/ib-bridge`; the host directory is mode `0700` and owned by UID:GID
-`10001:10001` from the host's perspective. No database files or container log
-records were opened, and no permissions or retention settings were changed.
+`10001:10001` from the host's perspective. A metadata-only inspection as the
+bridge service identity found 12 regular files in that mount, all mode `0600`
+and owned by UID:GID `10001:10001`; it reported no metadata errors. File names
+were not printed, and no database files or container log records were opened.
+No permissions or retention settings were changed.
 
 The remaining risk evidence is insufficient: account-value freshness,
 account-wide FX coverage, and broker reconciliation are unverified. An
