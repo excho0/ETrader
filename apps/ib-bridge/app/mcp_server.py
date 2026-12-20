@@ -482,7 +482,8 @@ EXECUTION = ToolAnnotations(
     title="Trading Bridge Readiness",
     description=(
         "Return detailed readiness for the trading bridge, including current IB Gateway "
-        "connectivity state, source build revision, configured host and port, client ID, and managed accounts "
+        "connectivity state, the sanitized stage and category of the last connection failure, "
+        "source build revision, configured host and port, client ID, and managed accounts "
         "visible through the current API session."
     ),
     annotations=DIAGNOSTIC,

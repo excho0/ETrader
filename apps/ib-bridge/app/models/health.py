@@ -20,6 +20,8 @@ class ReadinessResponse(BaseModel):
     managed_accounts: list[str] = []
     reconnect_state: str | None = None
     reconnect_interval_seconds: float | None = None
+    connection_failure_stage: str | None = None
+    connection_failure_category: str | None = None
     approval_queue_count: int = 0
     recent_policy_blocks: list[str] = []
     notice: str = "Connectivity observation only; this does not establish account reconciliation, order safety or production readiness."
