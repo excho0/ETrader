@@ -85,3 +85,34 @@ async def test_single_cached_fill_does_not_prove_final_order_status(service):
     result = await service.get_order_status('10')
     assert result.status == 'UNKNOWN' and result.quantity is None and result.source == 'broker_fill'
     assert 'does not establish final order status' in result.message
+
+
+@pytest.mark.asyncio
+async def test_legacy_broker_fill_history_is_not_projected_as_final_order_status(service):
+    service._record_order_lifecycle(
+        order_id='10', source_event_type='broker_fill', symbol='ABC', quantity=2,
+        latest_status='Filled', payload={'status': 'Filled', 'quantity': 2},
+    )
+    before = list(OrderLifecycleRecord.select().dicts())
+
+    result = (await service.get_order_history())[0]
+
+    assert result.source_event_type == 'broker_fill'
+    assert result.instrument_type is None
+    assert result.latest_status == 'UNKNOWN' and result.quantity is None
+    assert result.payload == {'status': 'Filled', 'quantity': 2}
+    assert 'observation only' in result.notice
+    assert list(OrderLifecycleRecord.select().dicts()) == before
+
+
+@pytest.mark.asyncio
+async def test_order_history_retains_submitted_status_and_quantity(service):
+    service._record_order_lifecycle(
+        order_id='11', source_event_type='submission', symbol='ABC', quantity=3,
+        latest_status='Submitted', payload={'status': 'Submitted', 'quantity': 3},
+    )
+
+    result = (await service.get_order_history())[0]
+
+    assert result.latest_status == 'Submitted' and result.quantity == 3
+    assert result.notice is None

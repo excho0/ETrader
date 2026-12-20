@@ -696,8 +696,13 @@ Recent execution reads are account-scoped, limited to the last 25 cached fills,
 and do not mutate order history. A fill may be partial or later corrected; even
 an empty response does not prove the broker has no other executions. In a
 multi-account session specify the account. Previous bridge versions may have
-written `broker_fill` lifecycle events labeled `Filled` for partial fills;
-verify those historical entries against broker order status and executions.
+written `broker_fill` lifecycle events labeled `Filled` for partial fills. The
+order-history response now projects those legacy events with `latest_status`
+set to `UNKNOWN`, omits their quantity from the order-level quantity field,
+sets `instrument_type` to `null` when the security type cannot be verified, and
+includes a warning. The original payload is preserved as historical
+evidence and may still contain the old `Filled` value; it is not verified final
+broker status. Verify those entries against broker order status and executions.
 Order-status lookup now reports a cached fill as `UNKNOWN` when no open trade is
 visible, because the fill alone does not establish final order status. Lookup
 requires a numeric broker order ID and one selected account; provide the
