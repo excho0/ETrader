@@ -378,18 +378,19 @@ services.etrader.compose = {
   runtime = "docker";
   repoPath = "/srv/etrader";
   composeFiles = [ "docker-compose.yml" "docker-compose.production.yml" ];
+  composeEnvFile = "/etc/etrader/production.env";
   profiles = [ "tws" "mcp" ];
   dataRoot = "/var/lib/etrader";
   bridgeDataDir = "/var/lib/etrader-ib-bridge";
   pullOnStart = true;
   buildOnStart = false;
-  environmentFiles = [ "/etc/etrader/production.env" ];
 };
 ```
 
 Keep `/etc/etrader/production.env` root-owned and mode `0600`; reference it as
-a runtime string path so its contents are not copied into the Nix store. It
-supplies Compose interpolation values, including the approved image and source
+a runtime string path through `composeEnvFile`, which passes it to Compose with
+`--env-file` and keeps its contents out of the Nix store. It supplies
+interpolation values, including the approved image and source
 revision, the distinct agent and execute tokens, the expected Paper account ID,
 and the selected bridge and broker env-file paths. To avoid an extra file,
 `IB_BRIDGE_ENV_FILE` may point back to `/etc/etrader/production.env`; this host
