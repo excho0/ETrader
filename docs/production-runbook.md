@@ -257,6 +257,28 @@ supported instrument adapters are stock and forex. This does not establish
 broker entitlements, complete product risk, or execution support. No account
 identifier or balance was copied here, and no order was sent.
 
+### Current host-log access metadata — 2026-12-20
+
+The active NixOS system is
+`/nix/store/3j4659z0vjlcl0szdijyh0nxng7k36px-nixos-system-CyberNode-26.11.20260626.e73de5b`.
+The effective persistent-journal settings are `SystemMaxUse=4G`,
+`SystemKeepFree=10G`, `SystemMaxFiles=100`, and `MaxRetentionSec=90day`.
+`journalctl --disk-usage` reports 4 GiB in use. Metadata inspection found 81
+persistent journal files owned by `root:systemd-journal` with mode `0640`.
+The journal directory has default ACL entries for `wheel` and `adm`, and its
+journal files have corresponding ACL entries whose effective file access is
+read-only. The current login belongs to `wheel`, so it can read host journal
+records directly. No journal contents were opened. This is an access finding,
+not a review of historical record contents or an approval to retain them.
+
+Both broker and bridge containers use Docker's compressed `local` logging
+driver with `max-size=10m` and `max-file=5`. Docker management access is
+available to the current login through its `docker` group membership. The
+bridge data mount maps `/home/void/.local/share/etrader/ib-bridge` to
+`/data/ib-bridge`; the host directory is mode `0700` and owned by UID:GID
+`10001:10001` from the host's perspective. No database files or container log
+records were opened, and no permissions or retention settings were changed.
+
 The remaining risk evidence is insufficient: account-value freshness,
 account-wide FX coverage, and broker reconciliation are unverified. An
 independently confirmed Paper account comparison and the full read-only smoke
