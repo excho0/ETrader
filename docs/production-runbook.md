@@ -24,46 +24,53 @@ freshness, FX coverage, and reconciliation remain unverified.
 
 ## Current candidate and rollout status — 2026-12-20 (Asia/Jerusalem)
 
-The latest CI-tested candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:a59201a35fee286d5c81b949ac4c63a2554be1c125336056cd2231c4a2d7f865`,
+The latest CI-tested and published candidate is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:c9fb69a8401f809ee42ef1dc9a20c5260bf17ac71e95ccaeaf00f4b68a354ba5`,
 built from `dev` source revision
-[`56377a026f7f581ff692669e15164afe0b6db82f`](https://github.com/excho0/ETrader/commit/56377a026f7f581ff692669e15164afe0b6db82f).
-Its Bridge CI and CodeQL passed, and its candidate image/data preflight found
-zero issues. The candidate was not started during the preflight.
+[`c7aeaf24366bf7ee9c344563c750b02b2c84885e`](https://github.com/excho0/ETrader/commit/c7aeaf24366bf7ee9c344563c750b02b2c84885e).
+Bridge CI [#50639659424](https://github.com/excho0/ETrader/actions/runs/50639659424)
+and CodeQL [#50639659430](https://github.com/excho0/ETrader/actions/runs/50639659430)
+passed. CI scanned the image, ran it as a non-root container, completed its
+smoke test, and published provenance and SBOM attestations for the digest.
+
+A fresh unprivileged preflight checked this exact digest against the active
+bridge data directory. Candidate image/data checks had zero findings and the
+candidate was not started. Loaded-systemd launch checks also had zero findings.
+Two blockers remain outside those candidate checks: the running bridge image
+has a revision mismatch, and the protected Production Compose model could not
+be resolved because `/etc/etrader/production.env` is not readable in the
+unprivileged context. No protected values were printed. No privileged preflight
+for this latest candidate has completed.
 
 The active bridge still runs image digest
 `sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`
-from revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`. The corrected
-privileged preflight from the configured host checkout found three blockers:
-the active bridge revision mismatch and protected Compose image and source
-revision mismatches. Loaded systemd launch checks reported zero blockers. The
-protected Compose model resolved, and no protected values were printed. The
-candidate was not started; no service or broker state was changed. See the
-corrected [Issue #12](https://github.com/excho0/ETrader/issues/12) and
-[PR #918](https://github.com/excho0/ETrader/pull/918).
+from source revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`. Authenticated
+health reports target Paper, disconnected, no managed accounts, and
+`retry_failed`. TCP to TWS is reachable, but the IB API handshake is not
+established. The policy endpoint reports Paper and LIVE order submission
+disabled and unconfigured. Daily exposure accounting is unavailable, and the
+configured daily threshold limits estimated gross exposure rather than
+cumulative daily exposure. No order or cancellation was sent during these
+observations. Production and LIVE readiness are not established.
 
-The authenticated MCP readiness endpoint still reports `degraded`, disconnected
-from Paper TWS, with `retry_failed` and no managed account visible. The policy
-endpoint reports Paper and LIVE order submission disabled and unconfigured.
-Daily exposure accounting is unavailable, and the configured daily threshold
-currently limits estimated gross exposure rather than cumulative daily
-exposure. No order or cancellation was sent during these observations.
-Production and LIVE readiness are not established. Keep execution disabled
-until the candidate rollout is reviewed, the TWS API handshake succeeds, and
-account identity, risk inputs, and reconciliation are verified.
-
-The active TWS container remains on the stable image
+Read-only Docker metadata identifies the active TWS image as
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
-which reports version 10.50. This is below the 10.51+ server requirement for
-the `ib_async` 3.1 candidate. The separate signed TWS 10.53.1c candidate
-remains unstarted. PRs #721 and #725 remain Draft after their CI passed and
-their branches were synchronized with `dev`. Keep them Draft until the
-connected read-only Paper checks, account/data comparison, and migration
-review pass on the exact bridge/TWS pair. A preflight pass is not a canary pass.
+with OCI version label 10.50. This is image metadata, not an authenticated
+in-session server-version check, and it is below the 10.51+ requirement for the
+`ib_async` 3.1 candidate. The separate signed TWS 10.53.1c candidate remains
+unstarted at digest
+`sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 
-### Rootless candidate preflight — 2026-12-20 (Asia/Jerusalem)
+PR #721 (head `e9a36537dae0d542fc8ce0d50924e730ed12c07b`) and PR #725 (head
+`e76bf5ef32f040174494298a5702eafabbb03f5e`) are synchronized with `dev` and
+pass Bridge CI, CodeQL, and triage. Both remain Draft pending supervised
+read-only Paper verification on the exact bridge/TWS pair, followed by
+independent account/data checks and protected preflight. A preflight pass is
+not a canary pass.
 
-A fresh non-root preflight checked the latest CI-published candidate,
+### Earlier rootless candidate preflight — 2026-12-20 (Asia/Jerusalem)
+
+An earlier non-root preflight checked the image that was current at the time,
 `ghcr.io/excho0/etrader/ib-bridge@sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`,
 revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`, against the TWS profile.
 Candidate image metadata and active data-directory access passed with zero
@@ -71,7 +78,7 @@ candidate blockers. The candidate was not started. Current-runtime,
 deployment-configuration, and loaded-systemd findings are recorded in the
 following section.
 
-### Systemd launch recheck — 2026-12-20
+### Earlier systemd launch recheck — 2026-12-20
 
 After aligning the service checkout with merged `dev` revision
 `4811bb2666c3b0446163b6be7e7b262e161d73ef`, a second rootless preflight ran
@@ -85,7 +92,7 @@ resolve Compose. This validates the launch command and repository path only. It
 does not validate protected settings or broker behavior. No service was
 restarted.
 
-### Latest CI image and rootless preflight — 2026-12-20
+### Earlier CI image and rootless preflight — 2026-12-20
 
 Bridge CI run [#50602246282](https://github.com/excho0/ETrader/actions/runs/50602246282)
 passed and published the image for source revision
@@ -103,7 +110,7 @@ Loaded systemd launch checks had zero findings. These results do not validate
 the protected production environment, TWS API behavior, account identity, or
 broker data, and do not authorize a restart or migration.
 
-### Protected Production preflight — 2026-12-20
+### Earlier protected Production preflight for the a592 candidate — 2026-12-20
 
 A privileged, read-only preflight from the configured host checkout resolved
 the protected Production Compose model for the exact CI-published candidate
@@ -112,8 +119,8 @@ launch checks had zero findings, and the candidate was not started. Three
 blockers remain:
 
 - The running bridge revision does not match the candidate revision.
-- The protected Compose model selects a different bridge image and source
-  revision than the approved candidate.
+- The protected Compose model selects a different bridge image.
+- The protected Compose model selects a different source revision.
 
 The preflight did not print protected environment values. A prior preflight
 invoked from a temporary worktree compared the loaded systemd unit against that
@@ -124,9 +131,9 @@ account is visible. No service was restarted or changed, and no order or
 cancellation was sent. Do not treat the candidate image/data pass as deployment
 readiness.
 
-### Isolated current-candidate connectivity attempt — 2026-12-20
+### Earlier isolated connectivity attempt using the then-active image — 2026-12-20
 
-The current digest-pinned candidate was started as a disposable TWS-targeted
+The then-active digest-pinned bridge image was started as a disposable TWS-targeted
 container with explicit `IB_BROKER_BACKEND=tws`, application-level read-only
 enabled, Paper and LIVE order submission disabled, temporary authentication
 tokens, a read-only root filesystem, tmpfs-only state, no published ports, and
