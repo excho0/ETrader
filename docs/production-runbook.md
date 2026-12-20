@@ -90,6 +90,24 @@ resolve Compose. This validates the launch command and repository path only. It
 does not validate protected settings or broker behavior. No service was
 restarted.
 
+### Latest CI image and rootless preflight — 2026-12-20
+
+Bridge CI run [#50602246282](https://github.com/excho0/ETrader/actions/runs/50602246282)
+passed and published the image for source revision
+`56377a026f7f581ff692669e15164afe0b6db82f`. The published multi-platform
+image index is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a59201a35fee286d5c81b949ac4c63a2554be1c125336056cd2231c4a2d7f865`.
+GitHub artifact attestation verification succeeded for that exact digest.
+
+A fresh rootless deployment preflight checked the exact image against the
+existing bridge data directory. Candidate image and data checks had zero
+findings, and the candidate was not started. The running bridge still has a
+source revision mismatch. Production Compose remains unresolved because the
+protected interpolation file is not readable by the unprivileged preflight.
+Loaded systemd launch checks had zero findings. These results do not validate
+the protected production environment, TWS API behavior, account identity, or
+broker data, and do not authorize a restart or migration.
+
 ### Isolated current-candidate connectivity attempt — 2026-12-20
 
 The current digest-pinned candidate was started as a disposable TWS-targeted
