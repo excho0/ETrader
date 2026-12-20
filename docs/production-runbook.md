@@ -116,6 +116,25 @@ Loaded systemd launch checks had zero findings. These results do not validate
 the protected production environment, TWS API behavior, account identity, or
 broker data, and do not authorize a restart or migration.
 
+### Protected Production preflight — 2026-12-20
+
+A privileged, read-only preflight resolved the protected Production Compose
+model for the exact CI-published candidate above. Candidate image and data
+checks had zero findings, and the candidate was not started. Six blockers
+remain across the active deployment:
+
+- The running bridge revision does not match the candidate revision.
+- The protected Compose model selects a different bridge image and source
+  revision than the approved candidate.
+- The loaded systemd unit has a working-directory mismatch, a Compose project
+  directory mismatch, and does not launch the required Production overlay.
+
+The preflight did not print protected environment values. It did not verify
+broker identity or behavior. The Paper API handshake remains unestablished and
+no managed account is visible. No service was restarted or changed, and no
+order or cancellation was sent. Do not treat the candidate image/data pass as
+deployment readiness.
+
 ### Isolated current-candidate connectivity attempt — 2026-12-20
 
 The current digest-pinned candidate was started as a disposable TWS-targeted
