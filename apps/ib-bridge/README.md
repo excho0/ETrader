@@ -523,6 +523,13 @@ clients consuming those fields from `/health` must migrate. If authentication
 is deliberately disabled, the details endpoint is also unauthenticated, so do
 not expose that configuration outside a trusted isolated environment.
 
+The details endpoint also reports the last sanitized connection failure stage
+(`tcp_probe`, `local_client_prepare`, or
+`broker_api_connect_or_startup_sync`) and category (for example,
+`Connection refused` or `Connection timed out`). The category is a bounded
+classification, not a broker error message. Both fields are cleared after a
+successful connection and remain `null` until a failed attempt is recorded.
+
 The HTTP app and its process-wide MCP server must use identical authentication
 and MCP transport settings. App startup rejects mismatched settings instead of
 silently using different credentials or bypass policies. Configure these values
