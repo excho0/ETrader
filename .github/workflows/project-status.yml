@@ -98,7 +98,7 @@ jobs:
               field.__typename === 'ProjectV2SingleSelectField' && field.name === 'Status');
             const statusName = context.eventName === 'issues'
               ? 'Todo'
-              : (context.payload.pull_request.draft ? 'Todo' : 'In Progress');
+              : 'In Progress';
             const statusOption = statusField?.options.find(option => option.name === statusName);
             if (!item?.id || !statusField?.id || !statusOption?.id) {
               core.setFailed(`Roadmap project item or Status option not found for ${statusName}.`);
