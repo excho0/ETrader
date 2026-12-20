@@ -61,14 +61,7 @@ in-session server-version check, and it is below the 10.51+ requirement for the
 unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 
-PR #721 (head `930fcfe0fbe4d2b3845978c614d852f4708a26f4`) and PR #725 (head
-`55ea75a722f07c011679e6e7d75d382a20003975`) are synchronized with `dev`
-`7780d4146fa97c713cbe03fbc475a8eac7c01a23`. Bridge CI, CodeQL, and triage pass
-for both current heads. Both remain Draft pending supervised read-only Paper
-verification on the exact bridge/TWS pair, followed by independent account/data
-checks and protected preflight. A preflight pass is not a canary pass. The
-protected Production file is not pinned to the latest `dev` candidate described
-above, so do not restart the service from this state.
+The current head revisions and CI results for [PR #721](https://github.com/excho0/ETrader/pull/721) and [PR #725](https://github.com/excho0/ETrader/pull/725) are maintained on the PR pages. Keep both in Draft until supervised read-only Paper verification succeeds on the exact bridge/TWS pair, followed by independent account/data checks and protected preflight. A preflight pass is not a canary pass. The protected Production file is not pinned to the latest `dev` candidate described above, so do not restart the service from this state.
 
 ### Earlier rootless candidate preflight — 2026-12-20 (Asia/Jerusalem)
 
