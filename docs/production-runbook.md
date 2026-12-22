@@ -59,6 +59,44 @@ in-session server-version check, and it is below the 10.51+ requirement for the
 unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 
+### Check the TWS API listener before restarting the bridge
+
+The `tws-rdesktop` container health check probes RDP on port `3389`; a healthy
+container does not prove that TWS has opened its API socket. With this Compose
+mapping, the host's loopback port `7497` maps to container port `7499`, and the
+image forwards container port `7499` to TWS's local Paper socket on `127.0.0.1:7497`.
+If the bridge can reach `ib-tws:7499` but its API handshake fails, check the
+listener from inside TWS before restarting the bridge:
+
+```sh
+docker exec etrader-ib-tws awk '
+  NR > 1 {
+    split($2, address, ":")
+    port = toupper(address[2])
+    if ($4 == "0A" && port == "1D45") paper++
+    if ($4 == "0A" && port == "1D47") forwarder++
+  }
+  END {
+    printf "paper_api_7497_listeners=%d forwarder_7499_listeners=%d\n", paper, forwarder
+  }
+' /proc/net/tcp
+```
+
+In `/proc/net/tcp`, state `0A` means `LISTEN`. The local-address port is
+hexadecimal, so Paper port `7497` appears as `1D45` and the image forwarder on
+`7499` appears as `1D47`. The command prints counts only. Avoid dumping TWS
+launcher or API logs into terminals or issue comments because they may contain
+sensitive diagnostic fields.
+
+If TWS is not listening on `7497`, verify in TWS Global Configuration under
+**API → Settings** that socket clients are enabled and that the Paper socket
+port matches `7497`. Confirm the read-only API option remains enabled. IBKR's
+[TWS API setup guide](https://interactivebrokers.github.io/tws-api/initial_setup.html)
+documents the socket-client setting and default Paper port. A missing internal
+listener cannot be fixed by restarting only the bridge. Any settings change or
+TWS restart requires an approved maintenance window and post-start read-only
+verification before the Paper canary.
+
 Keep [PR #721](https://github.com/excho0/ETrader/pull/721) and
 [PR #725](https://github.com/excho0/ETrader/pull/725) in Draft until supervised
 read-only Paper verification succeeds on the exact bridge/TWS pair, followed

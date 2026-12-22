@@ -59,6 +59,14 @@ services:
         required: false
     volumes:
       - ${IB_TWS_DATA_DIR:-./data/ib-tws}:/config
+    healthcheck:
+      # The image health check only tests RDP. Opening the local Paper API
+      # socket detects a missing TWS listener without sending API payloads.
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/7497'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
     networks:
       etrader_net:
         ipv4_address: 172.30.0.3
