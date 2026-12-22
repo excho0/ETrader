@@ -136,6 +136,7 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     ]
     assert all(port["host_ip"] == "127.0.0.1" for port in tws["ports"])
     assert tws["environment"]["READ_ONLY_API"] == "yes"
+    assert tws["environment"]["TWS_ACCEPT_INCOMING"] == "accept"
     assert tws["environment"]["TWS_ENV_FILE_SENTINEL"] == "tws-only"
     assert "TWS_ENV_FILE_SENTINEL" not in bridge["environment"]
     assert tws["logging"] == {
