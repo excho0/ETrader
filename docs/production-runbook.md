@@ -109,6 +109,25 @@ listener cannot be fixed by restarting only the bridge. Any settings change or
 TWS restart requires an approved maintenance window and post-start read-only
 verification before the Paper canary.
 
+### Reach the TWS desktop remotely without publishing RDP
+
+The Compose configuration keeps the host-side RDP port bound to loopback. A
+remote device therefore cannot connect directly to the host's RDP port. When a
+device has a WireGuard route to the host and SSH is reachable over that route,
+open an SSH local-forwarding tunnel from the device:
+
+```sh
+ssh -N -L 13390:127.0.0.1:3370 <ssh-user>@<host-lan-address>
+```
+
+Keep that command running, then point the RDP client on the same device to
+`127.0.0.1:13390`. Close the SSH session when the TWS desktop is no longer
+needed. Use the host's existing SSH authentication. Do not publish the Docker
+RDP port on `0.0.0.0` or add a firewall rule that exposes RDP directly. If the
+WireGuard route or SSH forwarding is unavailable, resolve that access path
+before changing TWS settings or restarting the container. Never share IBKR
+passwords or authentication codes through chat or command arguments.
+
 Keep [PR #721](https://github.com/excho0/ETrader/pull/721) and
 [PR #725](https://github.com/excho0/ETrader/pull/725) in Draft until supervised
 read-only Paper verification succeeds on the exact bridge/TWS pair, followed
