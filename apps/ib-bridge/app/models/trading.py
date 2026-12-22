@@ -414,8 +414,9 @@ class ComboFillScenarioLeg(BaseModel):
 
 
 class ComboFillScenario(BaseModel):
-    scenario: Literal["all_legs_fill", "one_leg_fills_alone"]
+    scenario: Literal["all_legs_fill", "one_leg_fills_alone", "multiple_legs_fill_subset"]
     isolated_leg_con_id: int | None = None
+    filled_leg_con_ids: list[int]
     legs: list[ComboFillScenarioLeg]
 
 
@@ -425,7 +426,9 @@ class ComboFillRiskPreview(BaseModel):
     scenarios: list[ComboFillScenario]
     routing_guarantee: Literal["unverified"] = "unverified"
     authorizes_execution: Literal[False] = False
-    notice: str = ("Signed leg quantities are deterministic unit scenarios for the supplied BAG definition. "
+    notice: str = ("Signed leg quantities enumerate every non-empty subset of legs filling at the requested "
+                   "whole-combo quantity, with each selected leg filled at its full ratio. Intermediate partial "
+                   "quantities within a leg are not enumerated. "
                    "The broker routing guarantee, actual partial-fill sequence, product pricing, account exposure "
                    "and margin are not verified; this preview cannot authorize execution.")
 
