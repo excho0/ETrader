@@ -370,49 +370,29 @@ def test_git_lease_rejects_deletion_if_branch_advances(tmp_path: Path) -> None:
     assert git('--git-dir', str(remote), 'show-ref', '--verify', '--quiet', ref, check=False).returncode != 0
 
 
-def test_issue_triage_is_idempotent_and_selects_milestone() -> None:
+def test_issue_triage_is_idempotent_and_does_not_post_comments() -> None:
     run_script("issue-triage", r"""
       const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
       const run = new AsyncFunction('github', 'context', 'core', script);
       (async () => {
-        let labels = [], assignees = [], milestones = [], comments = [];
-        const listMilestones = () => {}, listComments = () => {};
-        const github = {paginate: async f => f === listMilestones ? [{number: 2, title: '01 - Secure foundation'}] : comments,
-          rest: {issues: {listMilestones, listComments,
+        let labels = [], assignees = [], milestones = [], commentCalls = 0;
+        const listMilestones = () => {};
+        const github = {paginate: async f => f === listMilestones ? [{number: 2, title: '01 - Secure foundation'}] : [],
+          rest: {issues: {listMilestones,
             addLabels: async x => labels = x.labels, update: async x => milestones.push(x.milestone),
             checkUserCanBeAssigned: async () => {}, addAssignees: async x => assignees = x.assignees,
-            createComment: async x => comments.push({body: x.body})}}};
+            createComment: async () => commentCalls++}}};
         const context = {repo: {owner: 'owner', repo: 'repo'}, payload: {issue: {
           number: 1, title: 'Risk and auth token', body: '', assignees: [], milestone: null, user: {login: 'owner'}}}};
         const core = {info: () => {}};
         await run(github, context, core); await run(github, context, core);
         if (!labels.includes('area:risk') || !labels.includes('area:security') || milestones[0] !== 2 ||
-            assignees[0] !== 'owner' || comments.length !== 1 ||
-            !comments[0]?.body.includes('- [ ] Include acceptance criteria as a list')) throw Error('triage failed');
+            assignees[0] !== 'owner' || commentCalls !== 0) throw Error('triage failed');
         context.payload.issue.title = 'בעיית סיכון ואבטחה בחוזים';
-        comments = [];
         await run(github, context, core);
         if (!labels.includes('area:risk') || !labels.includes('area:security') || !labels.includes('area:contracts'))
           throw Error('Hebrew triage failed');
-        if (!comments[0]?.body.includes('רשימת בדיקה ראשונית') ||
-            !comments[0]?.body.includes('- [ ] להוסיף קריטריוני קבלה כרשימה')) throw Error('Hebrew checklist missing');
-        context.payload.issue.title = 'Risk review';
-        context.payload.issue.body = '## Acceptance criteria\nDetails still need to be written';
-        comments = [];
-        await run(github, context, core);
-        if (!comments[0]?.body.includes('- [ ] Include acceptance criteria as a list'))
-          throw Error('an empty English acceptance criteria section was marked complete');
-        context.payload.issue.body = '## Acceptance criteria\n- [x] Keep order submission disabled';
-        comments = [];
-        await run(github, context, core);
-        if (!comments[0]?.body.includes('- [x] Include acceptance criteria as a list'))
-          throw Error('documented English acceptance criteria were not recognized');
-        context.payload.issue.title = 'תמיכה בחוזים';
-        context.payload.issue.body = '## קריטריוני קבלה\n- [ ] לבדוק כשלי ברוקר';
-        comments = [];
-        await run(github, context, core);
-        if (!comments[0]?.body.includes('- [x] להוסיף קריטריוני קבלה כרשימה'))
-          throw Error('documented Hebrew acceptance criteria were not recognized');
+        if (commentCalls !== 0) throw Error('issue triage posted a comment');
       })().catch(e => { console.error(e); process.exit(1); });
     """)
 
@@ -423,13 +403,13 @@ def test_triage_distinguishes_security_types_and_prioritizes_issue_title() -> No
       const run = new AsyncFunction('github', 'context', 'core', script);
       (async () => {
         let labels = [], assigned = null;
-        const listMilestones = () => {}, listComments = () => {};
+        const listMilestones = () => {};
         const github = {paginate: async f => f === listMilestones ? [
           {number: 1, title: '01 - Secure foundation'}, {number: 2, title: '02 - Verified execution risk'},
           {number: 3, title: '03 - Broker contract coverage'}, {number: 4, title: '04 - Live readiness'}] : [],
-          rest: {issues: {listMilestones, listComments, addLabels: async x => labels = x.labels,
+          rest: {issues: {listMilestones, addLabels: async x => labels = x.labels,
             update: async x => assigned = x.milestone, checkUserCanBeAssigned: async () => {},
-            addAssignees: async () => {}, createComment: async () => {}}}};
+            addAssignees: async () => {}}}};
         const issue = {number: 1, title: '', body: '', assignees: [], milestone: null, user: {login:'owner'}};
         const context = {repo:{owner:'owner',repo:'repo'},payload:{issue}};
         const core = {info:()=>{}};
