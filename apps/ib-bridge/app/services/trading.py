@@ -708,7 +708,7 @@ class TradingService:
                     raise TradingValidationError("Combo fill preview quantity exceeds the supported numeric range")
                 signed_quantities.append(signed_quantity)
 
-            def scenario_leg(index: int, *, isolated_index: int | None = None) -> ComboFillScenarioLeg:
+            def scenario_leg(index: int, *, filled_indices: set[int]) -> ComboFillScenarioLeg:
                 requested, resolved = query.legs[index], resolved_legs[index]
                 return ComboFillScenarioLeg(
                     con_id=requested.con_id,
@@ -716,18 +716,26 @@ class TradingService:
                     currency=str(resolved.currency or "").upper(),
                     ratio=requested.ratio,
                     combo_leg_action=requested.action,
-                    signed_quantity=signed_quantities[index] if isolated_index is None or index == isolated_index else 0.0,
+                    signed_quantity=signed_quantities[index] if index in filled_indices else 0.0,
                 )
 
-            scenarios = [ComboFillScenario(
-                scenario="all_legs_fill",
-                legs=[scenario_leg(index) for index in range(len(query.legs))],
-            )]
-            for isolated_index in range(len(query.legs)):
+            scenarios = []
+            leg_count = len(query.legs)
+            for mask in [((1 << leg_count) - 1), *range(1, (1 << leg_count) - 1)]:
+                filled_indices = {index for index in range(leg_count) if mask & (1 << index)}
+                if len(filled_indices) == leg_count:
+                    scenario = "all_legs_fill"
+                elif len(filled_indices) == 1:
+                    scenario = "one_leg_fills_alone"
+                else:
+                    scenario = "multiple_legs_fill_subset"
+                filled_leg_con_ids = [query.legs[index].con_id for index in range(leg_count)
+                                      if index in filled_indices]
                 scenarios.append(ComboFillScenario(
-                    scenario="one_leg_fills_alone",
-                    isolated_leg_con_id=query.legs[isolated_index].con_id,
-                    legs=[scenario_leg(index, isolated_index=isolated_index) for index in range(len(query.legs))],
+                    scenario=scenario,
+                    isolated_leg_con_id=filled_leg_con_ids[0] if len(filled_leg_con_ids) == 1 else None,
+                    filled_leg_con_ids=filled_leg_con_ids,
+                    legs=[scenario_leg(index, filled_indices=filled_indices) for index in range(leg_count)],
                 ))
             fill_risk_preview = ComboFillRiskPreview(
                 combo_action=query.preview_action,
