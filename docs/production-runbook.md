@@ -36,19 +36,23 @@ the loaded systemd launch configuration. This validates the deployed image and
 host configuration only. It does not verify broker identity, account data,
 entitlements, order safety, or production readiness.
 
-A fresh authenticated read-only check still reports Paper target, disconnected,
-no managed accounts, and `retry_failed`. The failure stage is broker API connect
-or startup sync, with a connection timeout. TCP to TWS is reachable, but the IB
-API handshake is not established. Paper and LIVE submission remain disabled.
+A fresh authenticated read-only check after the bridge-only restart still
+reports Paper target, disconnected, no managed accounts, and `retry_failed`.
+The failure stage is broker API connect or startup sync, with a connection
+timeout. TCP to TWS is reachable, but the IB API handshake is not established.
+An independent short-lived connection attempt from inside the bridge container,
+using a separate client ID and making no account or order requests, also timed
+out. Paper and LIVE submission remain disabled.
 The visible-order query also timed out, so open-order state and account identity
 remain unverified. Account-value freshness, FX coverage, and reconciliation are
 unverified. Do not describe the service as production-ready or enable LIVE.
 
 The active TWS container is still on image metadata version 10.50. Its current
-Docker environment reports `READ_ONLY_API=yes`; the effective setting inside
-the broker session is not independently confirmed because the API handshake
-fails. It was not restarted. The separate signed TWS 10.53.1c candidate remains
-unstarted at digest
+Docker environment reports `READ_ONLY_API=yes`. A sanitized startup-log check
+reports `ReadOnlyApi=yes` and that the Read-Only API checkbox was set to true.
+The saved `/config/config.ini` contains `ReadOnlyApi=no`, so the persisted file
+and startup evidence disagree. The setting was not changed. TWS was not
+restarted. The separate signed TWS 10.53.1c candidate remains unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 
 Read-only Docker metadata identifies the active TWS image as
