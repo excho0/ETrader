@@ -12,8 +12,9 @@ runtime gate. The active bridge now runs image digest
 `sha256:2af4df3e73ed8171cff3712019e567b388ad8e07c8eee86cc13994c25ac2981a`,
 revision `00a5f21f1353e74eaa119795104b7553b66b0d1a`. Its sanitized configuration
 selects Paper, TWS, application read-only mode, and disabled Paper/LIVE
-submission. TCP is reachable, but the IB API handshake does not complete. No
-managed account is visible, and the bridge remains degraded.
+submission. The Paper TCP proxy is reachable, but its backend TWS API port is
+closed and the handshake does not complete. No managed account is visible, and
+the bridge remains degraded.
 
 ## Current candidate and rollout status — 2026-12-22 (Asia/Jerusalem)
 
@@ -43,6 +44,13 @@ timeout. TCP to TWS is reachable, but the IB API handshake is not established.
 An independent short-lived connection attempt from inside the bridge container,
 using a separate client ID and making no account or order requests, also timed
 out. Paper and LIVE submission remain disabled.
+Inside the TWS container, a loopback probe found the Paper proxy port `7499`
+open and its backend port `7497` closed. The upstream TWS image maps container
+port `7499` through `socat` to the TWS API socket on `127.0.0.1:7497`
+([upstream port mapping](https://github.com/gnzsnz/ib-gateway-docker#ports)).
+The reachable TCP endpoint is therefore the proxy only. This explains the
+handshake timeout and does not establish that TWS is logged in or that a broker
+API session is ready. TWS was not restarted.
 The visible-order query also timed out, so open-order state and account identity
 remain unverified. Account-value freshness, FX coverage, and reconciliation are
 unverified. Do not describe the service as production-ready or enable LIVE.
