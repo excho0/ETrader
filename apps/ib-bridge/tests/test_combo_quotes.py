@@ -125,6 +125,45 @@ def test_combo_quote_requires_explicit_valid_legs():
         ComboQuoteRequest(symbol='SPY', currency='USD', exchange='SMART', legs=[
             {'con_id': 10, 'ratio': 1, 'action': 'BUY', 'exchange': 'SMART'},
             {'con_id': 20, 'ratio': 0, 'action': 'SELL', 'exchange': 'SMART'}])
+    with pytest.raises(ValidationError, match='supplied together'):
+        ComboQuoteRequest(**(request().model_dump() | {'preview_action': 'BUY'}))
+
+
+@pytest.mark.parametrize(('combo_action', 'expected'), [
+    ('BUY', [3, -6]),
+    ('SELL', [-3, 6]),
+])
+@pytest.mark.asyncio
+async def test_combo_fill_preview_models_full_and_single_leg_partial_fill_scenarios(combo_action, expected):
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    qualify(client)
+    async def data(contract, *, market_data_type, signed_quotes, require_sized_sides):
+        ticker = Ticker(marketDataType=market_data_type)
+        ticker.bid, ticker.bidSize, ticker.ask, ticker.askSize = 1, 10, 2, 10
+        return ticker
+    client.request_market_data = data
+    service = TradingService(Settings(env='test'))
+    service._client = client
+    query = request().model_copy(update={'preview_action': combo_action, 'preview_quantity': 3})
+
+    result = await service.get_combo_quote(query)
+
+    preview = result.fill_risk_preview
+    assert preview is not None and not preview.authorizes_execution
+    assert preview.routing_guarantee == 'unverified'
+    assert [leg.signed_quantity for leg in preview.scenarios[0].legs] == expected
+    assert [scenario.scenario for scenario in preview.scenarios] == [
+        'all_legs_fill', 'one_leg_fills_alone', 'one_leg_fills_alone']
+    assert [[leg.signed_quantity for leg in scenario.legs] for scenario in preview.scenarios[1:]] == [
+        [expected[0], 0], [0, expected[1]]]
+
+
+def test_combo_quote_rejects_non_finite_or_non_positive_preview_quantity():
+    with pytest.raises(ValidationError):
+        ComboQuoteRequest(**(request().model_dump() | {'preview_action': 'BUY', 'preview_quantity': 0}))
 
 
 @pytest.mark.asyncio
@@ -238,7 +277,7 @@ def test_combo_quote_api_requires_read_scope():
     app.dependency_overrides[get_trading_service] = lambda: service
     app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, env='test', auth_enabled=True,
                                                                auth_agent_token='read-only-test-token')
-    payload = request().model_dump()
+    payload = request().model_dump() | {'preview_action': 'BUY', 'preview_quantity': 3}
     with TestClient(app) as http:
         assert http.post('/trading/contracts/combo-quote', json=payload).status_code == 401
         response = http.post('/trading/contracts/combo-quote', json=payload,
@@ -246,3 +285,5 @@ def test_combo_quote_api_requires_read_scope():
     assert response.status_code == 200
     assert response.json()['bid'] == -1 and response.json()['bid_size'] == 2
     assert response.json()['data_mode'] == 'delayed'
+    assert response.json()['fill_risk_preview']['routing_guarantee'] == 'unverified'
+    assert [leg['signed_quantity'] for leg in response.json()['fill_risk_preview']['scenarios'][0]['legs']] == [3, -6]

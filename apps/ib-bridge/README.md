@@ -812,6 +812,12 @@ For combination market data, `POST /api/v1/trading/contracts/combo-quote` and
 `trading_combo_contract_quote` accept a symbol, currency, exchange and ordered
 list of explicit legs (contract ID, ratio, action and leg exchange). The bridge
 requests a read-only BAG quote and falls back to delayed data when necessary.
+Optional `preview_action` and `preview_quantity` inputs add deterministic signed
+leg-quantity scenarios for a full combo fill and each individual leg filling
+alone for the whole requested quantity. These scenarios make one-leg imbalance
+visible without implying that the broker will guarantee combo routing. The
+response marks routing guarantee as unverified and does not compute account
+notional, product pricing, margin, or execution permission.
 Signed bid/ask values, including zero and -1, are retained only when their
 reported size is positive; a missing size is not treated as a usable side.
 A previous close or last trade alone does not end the wait for a sized side.
