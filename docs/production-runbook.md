@@ -8,50 +8,48 @@ Never assume a Paper account's balances or positions describe a live account.
 
 For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
-runtime gate. The running bridge is on image digest
-`sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`,
-revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`. Its sanitized container
-configuration selects Paper, TWS, and application read-only mode, with Paper
-and LIVE submission disabled. The TWS container environment currently reports
-`READ_ONLY_API=yes`; this does not independently confirm the effective setting
-inside the TWS session. Both containers are running, TCP is reachable, but the
-IB API handshake does not complete. The managed-account list is empty and the
-bridge remains degraded. The latest CI-published image for `dev` passed
-rootless image/data preflight, but it has not been deployed. The privileged
-Production preflight has resolved the protected Compose model and reports
-three blockers for the candidate pin and running revision. Paper and LIVE
-submission are disabled. Account identity, account-value freshness, FX
-coverage, and reconciliation remain unverified.
+runtime gate. The active bridge now runs image digest
+`sha256:2af4df3e73ed8171cff3712019e567b388ad8e07c8eee86cc13994c25ac2981a`,
+revision `00a5f21f1353e74eaa119795104b7553b66b0d1a`. Its sanitized configuration
+selects Paper, TWS, application read-only mode, and disabled Paper/LIVE
+submission. TCP is reachable, but the IB API handshake does not complete. No
+managed account is visible, and the bridge remains degraded.
 
-## Current candidate and rollout status — 2026-12-20 (Asia/Jerusalem)
+## Current candidate and rollout status — 2026-12-22 (Asia/Jerusalem)
 
-The latest CI-tested and published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:c9fb69a8401f809ee42ef1dc9a20c5260bf17ac71e95ccaeaf00f4b68a354ba5`,
-built from `dev` source revision
-[`c7aeaf24366bf7ee9c344563c750b02b2c84885e`](https://github.com/excho0/ETrader/commit/c7aeaf24366bf7ee9c344563c750b02b2c84885e).
-Bridge CI [#50639659424](https://github.com/excho0/ETrader/actions/runs/50639659424)
-and CodeQL [#50639659430](https://github.com/excho0/ETrader/actions/runs/50639659430)
-passed. CI scanned the image, ran it as a non-root container, completed its
-smoke test, and published provenance and SBOM attestations for the digest.
+The latest CI-published `dev` source candidate is
+[`00a5f21f1353e74eaa119795104b7553b66b0d1a`](https://github.com/excho0/ETrader/commit/00a5f21f1353e74eaa119795104b7553b66b0d1a).
+Bridge CI [#51121627440](https://github.com/excho0/ETrader/actions/runs/51121627440)
+and CodeQL [#51121627286](https://github.com/excho0/ETrader/actions/runs/51121627286)
+passed. The runnable image index is pinned by digest
+`ghcr.io/excho0/etrader/ib-bridge@sha256:2af4df3e73ed8171cff3712019e567b388ad8e07c8eee86cc13994c25ac2981a`.
+The related `sha256:c9670093...` digest is a signed SBOM artifact whose subject
+is the image index. It is not a runnable image digest.
 
-A privileged preflight checked this exact digest against the active bridge
-data directory and resolved the protected Production Compose model. Candidate
-image/data checks had zero findings and the candidate was not started. The
-loaded systemd launch check had zero findings. Three blockers remain: the
-running bridge image has a revision mismatch, and the protected Production
-configuration does not pin the candidate digest or its source revision. No
-protected values were printed and no file or service was changed.
+On 2026-12-22, the protected Production file was updated to pin that image and
+source revision. The bridge alone was recreated with `--no-deps`, forced to
+`IB_READ_ONLY=true` and `ALLOW_PAPER_ORDERS=false`. Docker confirmed TWS remained
+running with its original start time and was not recreated. A privileged
+post-start preflight resolved the protected Compose model and returned zero
+blockers for current runtime, candidate image/data, proposed deployment, and
+the loaded systemd launch configuration. This validates the deployed image and
+host configuration only. It does not verify broker identity, account data,
+entitlements, order safety, or production readiness.
 
-The active bridge still runs image digest
-`sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`
-from source revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`. Authenticated
-health reports target Paper, disconnected, no managed accounts, and
-`retry_failed`. TCP to TWS is reachable, but the IB API handshake is not
-established. The policy endpoint reports Paper and LIVE order submission
-disabled and unconfigured. Daily exposure accounting is unavailable, and the
-configured daily threshold limits estimated gross exposure rather than
-cumulative daily exposure. No order or cancellation was sent during these
-observations. Production and LIVE readiness are not established.
+A fresh authenticated read-only check still reports Paper target, disconnected,
+no managed accounts, and `retry_failed`. The failure stage is broker API connect
+or startup sync, with a connection timeout. TCP to TWS is reachable, but the IB
+API handshake is not established. Paper and LIVE submission remain disabled.
+The visible-order query also timed out, so open-order state and account identity
+remain unverified. Account-value freshness, FX coverage, and reconciliation are
+unverified. Do not describe the service as production-ready or enable LIVE.
+
+The active TWS container is still on image metadata version 10.50. Its current
+Docker environment reports `READ_ONLY_API=yes`; the effective setting inside
+the broker session is not independently confirmed because the API handshake
+fails. It was not restarted. The separate signed TWS 10.53.1c candidate remains
+unstarted at digest
+`sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 
 Read-only Docker metadata identifies the active TWS image as
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
@@ -61,7 +59,12 @@ in-session server-version check, and it is below the 10.51+ requirement for the
 unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 
-The current head revisions and CI results for [PR #721](https://github.com/excho0/ETrader/pull/721) and [PR #725](https://github.com/excho0/ETrader/pull/725) are maintained on the PR pages. Keep both in Draft until supervised read-only Paper verification succeeds on the exact bridge/TWS pair, followed by independent account/data checks and protected preflight. A preflight pass is not a canary pass. The protected Production file is not pinned to the latest `dev` candidate described above, so do not restart the service from this state.
+Keep [PR #721](https://github.com/excho0/ETrader/pull/721) and
+[PR #725](https://github.com/excho0/ETrader/pull/725) in Draft until supervised
+read-only Paper verification succeeds on the exact bridge/TWS pair, followed
+by independent account/data checks. A preflight pass is not a canary pass.
+The current blocker and rollout evidence are tracked in
+[issue #12](https://github.com/excho0/ETrader/issues/12).
 
 ### Earlier rootless candidate preflight — 2026-12-20 (Asia/Jerusalem)
 
@@ -415,8 +418,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision c7aeaf24366bf7ee9c344563c750b02b2c84885e \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:c9fb69a8401f809ee42ef1dc9a20c5260bf17ac71e95ccaeaf00f4b68a354ba5 \
+  --expected-revision 00a5f21f1353e74eaa119795104b7553b66b0d1a \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:2af4df3e73ed8171cff3712019e567b388ad8e07c8eee86cc13994c25ac2981a \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
