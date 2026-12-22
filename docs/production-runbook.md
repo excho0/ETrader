@@ -678,6 +678,33 @@ Do not vacuum, delete or change permissions on existing records without an
 approved retention and maintenance plan;
 the current deployment's journal may contain sensitive broker data.
 
+### Host journal access baseline
+
+System journal files can contain broker account and position data. Keep access
+to system journals with `root` and the `systemd-journal` group. Avoid named
+ACL grants to broad groups such as `wheel` and `adm` or to Nix build users.
+Operators who need system-journal access can use `sudo journalctl`. Per-user
+journal files may retain user-specific ACLs for their owning user.
+
+Verify effective access as the service host user without printing journal
+contents. A count of zero means that user cannot read system-journal files
+directly:
+
+```sh
+sudo -u void find /var/log/journal -type f ! -name 'user-*' -readable -printf . | wc -c
+sudo getfacl -cp /var/log/journal
+sudo journalctl --disk-usage
+```
+
+On the production host, the `wheel`, `adm`, and `nixbld23` ACL grants were
+removed from existing journal files, and `wheel` and `adm` were removed from
+the journal directory's default ACL on 2026-12-22. Metadata verification found
+zero system-journal files readable by `void` without `sudo`; sixteen
+per-user-journal files remained readable under user-specific ACLs. Sudo access
+to `journalctl` remained available. No journal contents were read or removed,
+retention limits were unchanged, and no service was restarted. Recheck effective
+ACLs after host configuration changes.
+
 The NixOS Compose module sets explicit defaults of `SystemMaxUse=4G`,
 `SystemKeepFree=10G`, `SystemMaxFiles=100`, and `MaxRetentionSec=90day` when
 enabled. A host configuration may override these defaults to match its approved
