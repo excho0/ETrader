@@ -81,6 +81,9 @@ from app.models.trading import (
     ComboQuoteRequest,
     ComboQuoteResponse,
     ComboLegQuoteObservation,
+    ComboFillRiskPreview,
+    ComboFillScenario,
+    ComboFillScenarioLeg,
     QualifiedComboQuoteLeg,
     ComboHistoryRequest,
     ComboHistoryResponse,
@@ -720,6 +723,50 @@ class TradingService:
                 quote_available=leg_bid is not None or leg_ask is not None,
                 availability_note=leg_note,
             ))
+        fill_risk_preview = None
+        if query.preview_action is not None and query.preview_quantity is not None:
+            signed_quantities: list[float] = []
+            for requested in query.legs:
+                direction = 1.0 if requested.action == query.preview_action else -1.0
+                signed_quantity = query.preview_quantity * requested.ratio * direction
+                if not math.isfinite(signed_quantity):
+                    raise TradingValidationError("Combo fill preview quantity exceeds the supported numeric range")
+                signed_quantities.append(signed_quantity)
+
+            def scenario_leg(index: int, *, filled_indices: set[int]) -> ComboFillScenarioLeg:
+                requested, resolved = query.legs[index], resolved_legs[index]
+                return ComboFillScenarioLeg(
+                    con_id=requested.con_id,
+                    sec_type=str(resolved.secType or "").upper(),
+                    currency=str(resolved.currency or "").upper(),
+                    ratio=requested.ratio,
+                    combo_leg_action=requested.action,
+                    signed_quantity=signed_quantities[index] if index in filled_indices else 0.0,
+                )
+
+            scenarios = []
+            leg_count = len(query.legs)
+            for mask in [((1 << leg_count) - 1), *range(1, (1 << leg_count) - 1)]:
+                filled_indices = {index for index in range(leg_count) if mask & (1 << index)}
+                if len(filled_indices) == leg_count:
+                    scenario = "all_legs_fill"
+                elif len(filled_indices) == 1:
+                    scenario = "one_leg_fills_alone"
+                else:
+                    scenario = "multiple_legs_fill_subset"
+                filled_leg_con_ids = [query.legs[index].con_id for index in range(leg_count)
+                                      if index in filled_indices]
+                scenarios.append(ComboFillScenario(
+                    scenario=scenario,
+                    isolated_leg_con_id=filled_leg_con_ids[0] if len(filled_leg_con_ids) == 1 else None,
+                    filled_leg_con_ids=filled_leg_con_ids,
+                    legs=[scenario_leg(index, filled_indices=filled_indices) for index in range(leg_count)],
+                ))
+            fill_risk_preview = ComboFillRiskPreview(
+                combo_action=query.preview_action,
+                combo_quantity=query.preview_quantity,
+                scenarios=scenarios,
+            )
         return ComboQuoteResponse(
             symbol=contract.symbol, currency=contract.currency, exchange=contract.exchange,
             legs=legs,
@@ -728,6 +775,7 @@ class TradingService:
             quote_available=bid is not None or ask is not None, availability_note=note,
             representation="broker_combo" if not raw_leg_quotes else "independent_leg_quotes",
             leg_quotes=leg_quotes,
+            fill_risk_preview=fill_risk_preview,
             notice=("Independent per-leg broker observations only; no combo price is derived, and quote "
                     "freshness, leg entitlements, execution or risk support are not established."
                     if raw_leg_quotes else

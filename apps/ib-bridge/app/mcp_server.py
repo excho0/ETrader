@@ -262,7 +262,9 @@ async def generic_contract_quote(query: GenericContractQuoteRequest) -> GenericC
 @mcp.tool(
     name="trading_combo_contract_quote",
     title="Quote a combination contract",
-    description="Request a broker quote for explicitly specified combo legs. Read-only; no execution support is implied.",
+    description=("Request a broker quote for explicitly specified combo legs. Optional preview_action and "
+                 "preview_quantity return deterministic full-fill and isolated single-leg quantity scenarios. "
+                 "Routing guarantee, product pricing, margin and execution are not verified."),
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True),
     structured_output=True,
 )
