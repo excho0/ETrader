@@ -157,8 +157,52 @@ async def test_combo_fill_preview_models_full_and_single_leg_partial_fill_scenar
     assert [leg.signed_quantity for leg in preview.scenarios[0].legs] == expected
     assert [scenario.scenario for scenario in preview.scenarios] == [
         'all_legs_fill', 'one_leg_fills_alone', 'one_leg_fills_alone']
+    assert [scenario.filled_leg_con_ids for scenario in preview.scenarios] == [[10, 20], [10], [20]]
     assert [[leg.signed_quantity for leg in scenario.legs] for scenario in preview.scenarios[1:]] == [
         [expected[0], 0], [0, expected[1]]]
+
+
+@pytest.mark.asyncio
+async def test_combo_fill_preview_enumerates_every_non_empty_leg_subset():
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    qualify(client)
+    async def data(contract, *, market_data_type, signed_quotes, require_sized_sides):
+        ticker = Ticker(marketDataType=market_data_type)
+        ticker.bid, ticker.bidSize, ticker.ask, ticker.askSize = 1, 10, 2, 10
+        return ticker
+    client.request_market_data = data
+    service = TradingService(Settings(env='test'))
+    service._client = client
+    query = ComboQuoteRequest(**(request().model_dump() | {
+        'legs': [
+            {'con_id': 10, 'ratio': 1, 'action': 'BUY', 'exchange': 'SMART'},
+            {'con_id': 20, 'ratio': 1, 'action': 'SELL', 'exchange': 'SMART'},
+            {'con_id': 30, 'ratio': 1, 'action': 'BUY', 'exchange': 'SMART'},
+        ],
+        'preview_action': 'BUY',
+        'preview_quantity': 2,
+    }))
+
+    result = await service.get_combo_quote(query)
+
+    preview = result.fill_risk_preview
+    assert preview is not None
+    assert len(preview.scenarios) == 2 ** len(query.legs) - 1
+    assert [scenario.scenario for scenario in preview.scenarios] == [
+        'all_legs_fill', 'one_leg_fills_alone', 'one_leg_fills_alone',
+        'multiple_legs_fill_subset', 'one_leg_fills_alone',
+        'multiple_legs_fill_subset', 'multiple_legs_fill_subset',
+    ]
+    assert [scenario.filled_leg_con_ids for scenario in preview.scenarios] == [
+        [10, 20, 30], [10], [20], [10, 20], [30], [10, 30], [20, 30],
+    ]
+    assert [[leg.signed_quantity for leg in scenario.legs] for scenario in preview.scenarios] == [
+        [2, -2, 2], [2, 0, 0], [0, -2, 0], [2, -2, 0],
+        [0, 0, 2], [2, 0, 2], [0, -2, 2],
+    ]
 
 
 def test_combo_quote_rejects_non_finite_or_non_positive_preview_quantity():
