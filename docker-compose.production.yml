@@ -2,7 +2,7 @@ services:
   ib-gateway:
     # Registry digest observed for the current `latest` tag on 2026-12-10.
     # Gateway is an optional backend and has not been runtime-validated here.
-    image: ghcr.io/gnzsnz/ib-gateway:latest@sha256:d87c79dc1232803d409c65cb74da5c5696928d18bd95bad80598fbe6b86aa323
+    image: ghcr.io/gnzsnz/ib-gateway:latest@sha256:f06d8f2d2ae13b869fe3797fbecb4b79aa0f628969e1480e406da5d4f4484cc5
     env_file: !override
       - path: ${IB_GATEWAY_ENV_FILE:-/etc/etrader/ib-gateway.env}
         required: true
