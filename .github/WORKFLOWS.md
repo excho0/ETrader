@@ -24,14 +24,14 @@
   workflows inspect event metadata only and must never check out, build, or
   execute pull-request code.
 - Issue triage runs when an issue is opened or reopened. It adds conservative
-  keyword-based labels, attempts to assign an eligible author, and posts a
-  checklist once. It is deterministic, not an AI analysis of the report. The
-  title guides the primary milestone, while the body can add area labels; an
-  existing milestone is preserved. Reopening can restore missing labels,
-  milestone, or assignee without duplicating the checklist. Financial security
-  types do not by themselves imply application security. Review the
-  classification manually when it is ambiguous. Never put secrets or account
-  details in issues.
+  keyword-based labels and milestones, and attempts to assign an eligible
+  author. It does not post checklist comments. It is deterministic, not an AI
+  analysis of the report. The title guides the primary milestone, while the
+  body can add area labels; an existing milestone is preserved. Reopening can
+  restore missing labels, milestone, or assignee. Financial security types do
+  not by themselves imply application security. Review the classification
+  manually when it is ambiguous. Never put secrets or account details in
+  issues.
 - Dependabot proposes grouped weekly updates for GitHub Actions and Python.
 - On a successful `Bridge CI` push to `dev`, the publisher transfers the same
   image that CI built and smoke-tested and publishes a commit-SHA tag to GHCR.
