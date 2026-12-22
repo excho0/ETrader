@@ -57,24 +57,3 @@ jobs:
                 core.info(`Author cannot be assigned: ${error.message}`);
               }
             }
-            const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: issue.number, per_page: 100});
-            if (!comments.some(comment => comment.body?.includes('<!-- etrader-triage-v1 -->'))) {
-              const hebrew = /[\u0590-\u05ff]/.test(text);
-              const criteriaSection = (issue.body || '').match(/(?:^|\n)\s{0,3}#{1,6}\s*(?:acceptance criteria|קריטריוני קבלה|קריטריוני השלמה)[^\n]*\n([\s\S]*?)(?=\n\s{0,3}#{1,6}\s|$)/i);
-              const hasAcceptanceCriteria = Boolean(criteriaSection && criteriaSection[1].split(/\r?\n/).some(line =>
-                /^\s*(?:[-*+]\s+(?:\[[ xX]\]\s*)?|[0-9]+\.\s+)\S/.test(line)));
-              const checklist = [hebrew
-                ? `- [${hasAcceptanceCriteria ? 'x' : ' '}] להוסיף קריטריוני קבלה כרשימה`
-                : `- [${hasAcceptanceCriteria ? 'x' : ' '}] Include acceptance criteria as a list`];
-              if (labels.includes('area:risk') || labels.includes('area:contracts'))
-                checklist.push(hebrew ? '- [ ] לציין מצב חשבון, מכשיר, מטבע ומצב הברוקר הרלוונטי' : '- [ ] Specify account mode, instrument, currency and relevant broker state',
-                  hebrew ? '- [ ] לכסות כשלי מערכת ובדיקות בחשבון דמו' : '- [ ] Cover failure cases and paper-account verification');
-              if (labels.includes('area:security'))
-                checklist.push(hebrew ? '- [ ] לזהות גבולות גישה ולבדוק דחיית גישה לא מורשית' : '- [ ] Identify affected access boundaries and verify authorization failures');
-              if (labels.includes('area:operations') || labels.includes('area:ci'))
-                checklist.push(hebrew ? '- [ ] לתעד השפעה על פריסה, בדיקות ואפשרות שחזור' : '- [ ] Document deployment impact, verification and rollback');
-              const checklistTitle = hebrew ? 'רשימת בדיקה ראשונית' : 'Triage checklist';
-              const reminder = hebrew ? 'יש להסיר מספרי חשבון, סיסמאות וטוקנים מהדיווח.' : 'Please remove account numbers, credentials and tokens from reports.';
-              await github.rest.issues.createComment({owner, repo, issue_number: issue.number,
-                body: `<!-- etrader-triage-v1 -->\n### ${checklistTitle}\n${checklist.join('\n')}\n\n[Roadmap](https://github.com/${owner}/${repo}/blob/dev/ROADMAP.md). ${reminder}`});
-            }
