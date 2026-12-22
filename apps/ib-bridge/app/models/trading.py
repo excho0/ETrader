@@ -347,6 +347,14 @@ class ComboQuoteRequest(BaseModel):
     currency: str = Field(min_length=1, max_length=12)
     exchange: str = Field(min_length=1, max_length=64)
     legs: list[ContractComboLeg] = Field(min_length=2, max_length=8)
+    preview_action: Literal["BUY", "SELL"] | None = None
+    preview_quantity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def require_complete_preview_intent(self):
+        if (self.preview_action is None) != (self.preview_quantity is None):
+            raise ValueError("preview_action and preview_quantity must be supplied together")
+        return self
 
 
 class QualifiedComboQuoteLeg(ContractComboLeg):
@@ -377,6 +385,7 @@ class ComboQuoteResponse(BaseModel):
     availability_note: str | None = None
     representation: Literal["broker_combo", "independent_leg_quotes"] = "broker_combo"
     leg_quotes: list["ComboLegQuoteObservation"] = Field(default_factory=list)
+    fill_risk_preview: "ComboFillRiskPreview | None" = None
     notice: str = ("Broker-reported combination quote for broker-qualified legs; quote freshness, "
                    "leg entitlements and execution or risk support are not established.")
 
@@ -393,6 +402,32 @@ class ComboLegQuoteObservation(BaseModel):
     quote_time: str | None = None
     quote_available: bool
     availability_note: str | None = None
+
+
+class ComboFillScenarioLeg(BaseModel):
+    con_id: int
+    sec_type: str
+    currency: str
+    ratio: int
+    combo_leg_action: Literal["BUY", "SELL"]
+    signed_quantity: float
+
+
+class ComboFillScenario(BaseModel):
+    scenario: Literal["all_legs_fill", "one_leg_fills_alone"]
+    isolated_leg_con_id: int | None = None
+    legs: list[ComboFillScenarioLeg]
+
+
+class ComboFillRiskPreview(BaseModel):
+    combo_action: Literal["BUY", "SELL"]
+    combo_quantity: float
+    scenarios: list[ComboFillScenario]
+    routing_guarantee: Literal["unverified"] = "unverified"
+    authorizes_execution: Literal[False] = False
+    notice: str = ("Signed leg quantities are deterministic unit scenarios for the supplied BAG definition. "
+                   "The broker routing guarantee, actual partial-fill sequence, product pricing, account exposure "
+                   "and margin are not verified; this preview cannot authorize execution.")
 
 
 class OptionGreeks(BaseModel):
