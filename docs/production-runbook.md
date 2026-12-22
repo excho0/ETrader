@@ -8,12 +8,12 @@ Never assume a Paper account's balances or positions describe a live account.
 
 For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
-runtime gate. The active bridge was last observed on image digest
-`sha256:a4fe47dced30c71ceb047f0342c9bc4468331b2514342e79148bedc04f3ee700`,
-revision `af0e863ddc4724c1e3174d070b42b09f8b09616b`. Its sanitized container
-configuration selects Paper, TWS, and application read-only mode, with Paper
-and LIVE submission disabled. TCP is reachable, but the IB API handshake does
-not complete. No managed account is visible, and the bridge is degraded.
+runtime gate. The active bridge now runs image digest
+`sha256:2af4df3e73ed8171cff3712019e567b388ad8e07c8eee86cc13994c25ac2981a`,
+revision `00a5f21f1353e74eaa119795104b7553b66b0d1a`. Its sanitized configuration
+selects Paper, TWS, application read-only mode, and disabled Paper/LIVE
+submission. TCP is reachable, but the IB API handshake does not complete. No
+managed account is visible, and the bridge remains degraded.
 
 ## Current candidate and rollout status — 2026-12-22 (Asia/Jerusalem)
 
@@ -27,20 +27,29 @@ The related `sha256:c9670093...` digest is a signed SBOM artifact whose subject
 is the image index. It is not a runnable image digest.
 
 On 2026-12-22, the protected Production file was updated to pin that image and
-source revision. A privileged preflight resolved the protected Compose model.
-Candidate image/data checks, proposed deployment checks, and the loaded systemd
-launch check each returned zero blockers. The only remaining preflight blocker
-is the currently running bridge's revision mismatch. The candidate was not
-started and no service was restarted. This result verifies deployment
-configuration and candidate data access only. It does not verify broker
-identity, account data, entitlements, order safety, or production readiness.
+source revision. The bridge alone was recreated with `--no-deps`, forced to
+`IB_READ_ONLY=true` and `ALLOW_PAPER_ORDERS=false`. Docker confirmed TWS remained
+running with its original start time and was not recreated. A privileged
+post-start preflight resolved the protected Compose model and returned zero
+blockers for current runtime, candidate image/data, proposed deployment, and
+the loaded systemd launch configuration. This validates the deployed image and
+host configuration only. It does not verify broker identity, account data,
+entitlements, order safety, or production readiness.
 
-The latest authenticated read-only check still reports Paper target,
-disconnected, no managed accounts, and `retry_failed`. TCP to TWS is reachable,
-but the API handshake is not established. The policy keeps Paper and LIVE order
-submission disabled and unconfigured. Account identity, account-value
-freshness, FX coverage, and reconciliation remain unverified. Do not describe
-the service as production-ready or enable LIVE.
+A fresh authenticated read-only check still reports Paper target, disconnected,
+no managed accounts, and `retry_failed`. The failure stage is broker API connect
+or startup sync, with a connection timeout. TCP to TWS is reachable, but the IB
+API handshake is not established. Paper and LIVE submission remain disabled.
+The visible-order query also timed out, so open-order state and account identity
+remain unverified. Account-value freshness, FX coverage, and reconciliation are
+unverified. Do not describe the service as production-ready or enable LIVE.
+
+The active TWS container is still on image metadata version 10.50. Its current
+Docker environment reports `READ_ONLY_API=yes`; the effective setting inside
+the broker session is not independently confirmed because the API handshake
+fails. It was not restarted. The separate signed TWS 10.53.1c candidate remains
+unstarted at digest
+`sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 
 Read-only Docker metadata identifies the active TWS image as
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
