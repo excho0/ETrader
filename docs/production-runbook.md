@@ -63,6 +63,27 @@ and startup evidence disagree. The setting was not changed. TWS was not
 restarted. The separate signed TWS 10.53.1c candidate remains unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 
+`TWS_ACCEPT_INCOMING=accept` is an IBC incoming-connection policy setting. It
+does not enable TWS's separate **Enable ActiveX and Socket Clients** option.
+IBKR says TWS does not accept API clients until that option is enabled. The
+current internal Paper API listener is closed, and the saved IBC setting
+`CommandServerPort=0` disables IBC's optional command server. The command port
+probe was closed as well. There is no active command-server route to apply
+IBC's `ENABLEAPI` command. Do not treat the accepting policy or the container's
+RDP health as proof that the API socket is enabled.
+
+The secured RDP path is the available way to inspect and correct the broker
+settings. In TWS, verify **Enable ActiveX and Socket Clients**, confirm the
+Paper socket port is `7497`, and verify **Read-Only API** is checked. The
+persisted `ReadOnlyApi=no` means broker-side read-only state remains unverified
+despite the environment and startup-log observations above. After saving the
+settings, verify the internal listener and Paper handshake. Do not restart TWS
+or its container without a separately approved maintenance action.
+
+References: [IBKR TWS API initial setup](https://interactivebrokers.github.io/tws-api/initial_setup.html),
+[upstream container settings](https://github.com/gnzsnz/ib-gateway-docker),
+and [IBC command-server defaults and `ENABLEAPI`](https://github.com/IbcAlpha/IBC/blob/master/userguide.md#changes-from-ibcontroller).
+
 Read-only Docker metadata identifies the active TWS image as
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
 with OCI version label 10.50. This is image metadata, not an authenticated
