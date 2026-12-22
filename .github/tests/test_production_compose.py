@@ -186,3 +186,14 @@ def test_gateway_production_ports_are_also_loopback_only():
         "driver": "local",
         "options": {"max-size": "10m", "max-file": "5", "compress": "true"},
     }
+
+
+def test_tws_healthcheck_requires_the_local_paper_api_socket():
+    config = _resolved_config("tws")
+    healthcheck = config["services"]["ib-tws"]["healthcheck"]
+    command = " ".join(healthcheck["test"])
+
+    assert "127.0.0.1/7497" in command
+    assert healthcheck["interval"] == "30s"
+    assert healthcheck["timeout"] == "5s"
+    assert healthcheck["retries"] == 3
