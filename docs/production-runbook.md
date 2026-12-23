@@ -695,13 +695,13 @@ The private template must contain the exact expected Paper account ID in
 `IB_PAPER_ACCOUNT` before bootstrap; the preflight never prints the value. The
 production overlay requires it, and the Paper order binding accepts only the
 sole managed account that matches it. `IB_CLIENT_ID` defaults to `11`; keep it
-unique from any other client connected to the same TWS/Gateway. The bounded
-broker-execution observer opens a second connection and requires
-`IB_EXECUTION_OBSERVER_CLIENT_ID`. Reserve a positive numeric ID exclusively
-for that observer, confirm no other TWS/Gateway client uses it, and keep it
-distinct from `IB_CLIENT_ID`. Production Compose requires a value, and the
-preflight rejects missing, non-numeric, or matching IDs. Neither can verify
-that another external client is not already using the reserved ID.
+unique from any other client connected to the same TWS/Gateway. Set
+`IB_EXECUTION_OBSERVER_CLIENT_ID` to a second positive ID, distinct from
+`IB_CLIENT_ID`, reserved for isolated account and execution observations. The
+bootstrap and deployment preflight reject missing, invalid, or colliding IDs.
+The bounded broker-execution observer uses this reserved ID for its isolated
+connection. Neither check can verify that an external client is not already
+using the reserved ID.
 
 ### Recreate only the bridge for authenticated Paper reads
 

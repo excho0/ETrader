@@ -61,10 +61,15 @@ def test_safe_explicit_configuration_and_no_credential_leak():
     assert "TWS/Gateway UI" in result["notice"]
 
 
-@pytest.mark.parametrize("observer_id", ["", "0", "11", "not-a-number", "2147483648"])
-def test_execution_observer_client_id_must_be_positive_and_distinct(observer_id):
+@pytest.mark.parametrize(
+    ("observer_id", "expected_code"),
+    [("", "observer_client_id_unknown"), ("0", "observer_client_id_unknown"),
+     ("11", "observer_client_id_collision"), ("not-a-number", "observer_client_id_unknown"),
+     ("2147483648", "observer_client_id_unknown")],
+)
+def test_execution_observer_client_id_must_be_positive_and_distinct(observer_id, expected_code):
     result = assess(container({"IB_EXECUTION_OBSERVER_CLIENT_ID": observer_id}), container(host="::1"))
-    assert "execution_observer_client_id_invalid" in {item["code"] for item in result["findings"]}
+    assert expected_code in {item["code"] for item in result["findings"]}
 
 
 @pytest.mark.parametrize(
@@ -558,6 +563,8 @@ def test_invalid_container_environment_is_blocked(env):
         ("IB_BROKER_BACKEND", "invalid", "broker_backend_unknown"),
         ("IB_CLIENT_ID", "0", "client_id_unknown"),
         ("IB_CLIENT_ID", "not-numeric", "client_id_unknown"),
+        ("IB_EXECUTION_OBSERVER_CLIENT_ID", "0", "observer_client_id_unknown"),
+        ("IB_EXECUTION_OBSERVER_CLIENT_ID", "not-numeric", "observer_client_id_unknown"),
         ("IB_PAPER_ACCOUNT", "", "paper_account_unknown"),
         ("IB_PAPER_ACCOUNT", "replace-with-your-paper-account-id", "paper_account_unknown"),
         ("IB_PAPER_ACCOUNT", "DU 123456", "paper_account_unknown"),
@@ -567,6 +574,11 @@ def test_preflight_rejects_values_runtime_literals_do_not_accept(key, value, cod
     result = assess(container({key: value}), container())
     assert code in {item["code"] for item in result["findings"]}
     assert result["blocker_count"] > 0
+
+
+def test_preflight_rejects_observer_client_id_collision():
+    result = assess(container({"IB_EXECUTION_OBSERVER_CLIENT_ID": "11"}), container())
+    assert "observer_client_id_collision" in {item["code"] for item in result["findings"]}
 
 
 def test_live_readonly_preflight_does_not_require_a_paper_account():
@@ -838,8 +850,15 @@ def test_deployment_compose_model_checks_proposed_settings_without_leaking_crede
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
 
 
-@pytest.mark.parametrize("observer_id", ["", "0", "11", "not-a-number", "2147483648"])
-def test_deployment_compose_model_requires_distinct_observer_client_id(monkeypatch, tmp_path, observer_id):
+@pytest.mark.parametrize(
+    ("observer_id", "expected_code"),
+    [("", "deployment_observer_client_id_unknown"), ("0", "deployment_observer_client_id_unknown"),
+     ("11", "deployment_observer_client_id_collision"),
+     ("not-a-number", "deployment_observer_client_id_unknown"),
+     ("2147483648", "deployment_observer_client_id_unknown")],
+)
+def test_deployment_compose_model_requires_distinct_observer_client_id(
+        monkeypatch, tmp_path, observer_id, expected_code):
     env_file = tmp_path / 'production.env'
     candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
     env_file.write_text(
@@ -857,7 +876,7 @@ def test_deployment_compose_model_requires_distinct_observer_client_id(monkeypat
     findings = deployment_preflight._deployment_config_findings(
         str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
 
-    assert 'deployment_execution_observer_client_id_invalid' in {item['code'] for item in findings}
+    assert expected_code in {item['code'] for item in findings}
 
 
 def test_deployment_compose_model_requires_protected_runtime_env_paths(monkeypatch, tmp_path):

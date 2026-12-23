@@ -24,9 +24,16 @@ def test_checked_in_broker_examples_default_to_read_only():
 
     assert gateway["TRADING_MODE"] == "paper"
     assert gateway["TWS_READ_ONLY_API"] == "yes"
+    production = {
+        key: value.split("#", 1)[0].strip()
+        for line in (ROOT / ".env.production.example").read_text().splitlines()
+        if line and not line.startswith("#") and "=" in line
+        for key, value in [line.split("=", 1)]
+    }
     assert tws["READ_ONLY_API"] == "yes"
     assert tws["RDP_PASSWORD"] == "change-me"
     assert "PASSWD" not in tws
+    assert production["IB_EXECUTION_OBSERVER_CLIENT_ID"] != production["IB_CLIENT_ID"]
 
 
 def _resolved_config(broker_profile: str, compose_env_file: Path | None = None) -> dict:
