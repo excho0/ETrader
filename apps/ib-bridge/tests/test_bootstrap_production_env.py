@@ -36,6 +36,7 @@ def test_bootstrap_generates_distinct_private_tokens_without_overwriting(tmp_pat
     assert "replace-with-a-unique-random-read-token" not in output.read_text()
     assert "replace-with-a-different-random-execution-token" not in output.read_text()
     assert "IB_PAPER_ACCOUNT=DU123456" in output.read_text()
+    assert "IB_EXECUTION_OBSERVER_CLIENT_ID=12" in output.read_text()
     original = output.read_text()
     with pytest.raises(BootstrapError, match="already exists"):
         bootstrap_production_env(str(template), str(output))
@@ -76,6 +77,18 @@ def test_bootstrap_requires_a_valid_client_id(tmp_path, client_id):
     path.chmod(0o600)
     output = tmp_path / "production.env"
     with pytest.raises(BootstrapError, match="positive numeric IB_CLIENT_ID"):
+        bootstrap_production_env(str(path), str(output))
+    assert not output.exists()
+
+
+def test_bootstrap_rejects_observer_client_id_collision(tmp_path):
+    template = private_template(tmp_path / "template.env").read_text().replace(
+        "IB_EXECUTION_OBSERVER_CLIENT_ID=12", "IB_EXECUTION_OBSERVER_CLIENT_ID=11")
+    path = tmp_path / "template.env"
+    path.write_text(template)
+    path.chmod(0o600)
+    output = tmp_path / "production.env"
+    with pytest.raises(BootstrapError, match="must differ from IB_CLIENT_ID"):
         bootstrap_production_env(str(path), str(output))
     assert not output.exists()
 
