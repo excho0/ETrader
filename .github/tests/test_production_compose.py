@@ -24,9 +24,16 @@ def test_checked_in_broker_examples_default_to_read_only():
 
     assert gateway["TRADING_MODE"] == "paper"
     assert gateway["TWS_READ_ONLY_API"] == "yes"
+    production = {
+        key: value.split("#", 1)[0].strip()
+        for line in (ROOT / ".env.production.example").read_text().splitlines()
+        if line and not line.startswith("#") and "=" in line
+        for key, value in [line.split("=", 1)]
+    }
     assert tws["READ_ONLY_API"] == "yes"
     assert tws["RDP_PASSWORD"] == "change-me"
     assert "PASSWD" not in tws
+    assert production["IB_EXECUTION_OBSERVER_CLIENT_ID"] != production["IB_CLIENT_ID"]
 
 
 def _resolved_config(broker_profile: str) -> dict:
@@ -157,11 +164,12 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
         "IB_BROKER_BACKEND", "IB_TARGET_MODE", "IB_READ_ONLY", "ALLOW_PAPER_ORDERS", "ALLOW_LIVE_ORDERS",
         "ENABLE_PAPER_MARGIN_PREVIEW", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE",
         "RISK_BLOCK_DELAYED_MARKET_ORDERS", "RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD",
-        "RISK_LIVE_REQUIRE_APPROVAL", "IB_CLIENT_ID", "IB_PAPER_ACCOUNT",
+        "RISK_LIVE_REQUIRE_APPROVAL", "IB_CLIENT_ID", "IB_EXECUTION_OBSERVER_CLIENT_ID", "IB_PAPER_ACCOUNT",
     )} == {
         "ENV": "prod", "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false",
         "MCP_STDIO_AUTH_BYPASS": "false", "IB_BROKER_BACKEND": "tws", "IB_TARGET_MODE": "paper", "IB_READ_ONLY": "true",
         "IB_CLIENT_ID": "11",
+        "IB_EXECUTION_OBSERVER_CLIENT_ID": "12",
         "IB_PAPER_ACCOUNT": interpolation["IB_PAPER_ACCOUNT"],
         "ALLOW_PAPER_ORDERS": "false", "ALLOW_LIVE_ORDERS": "false",
         "ENABLE_PAPER_MARGIN_PREVIEW": "false", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",

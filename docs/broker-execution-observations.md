@@ -25,9 +25,9 @@ not prove there were no executions. Even an untruncated result is marked
 The query uses a request-specific broker error ID, verifies that the session and
 managed-account list remain stable, and imposes a per-client cooldown. This is
 not a fleet-wide IBKR pacing guarantee. Set `IB_EXECUTION_OBSERVER_CLIENT_ID` to
-a unique, nonzero ID reserved exclusively for this observer and distinct from
-`IB_CLIENT_ID`; otherwise the endpoint is unavailable. The short-lived
-connection targets the same broker endpoint and is closed on completion,
+a positive ID reserved exclusively for isolated account and execution observers
+and distinct from `IB_CLIENT_ID`; otherwise the endpoint is unavailable. The
+short-lived connection targets the same broker endpoint and is closed on completion,
 failure or cancellation. It does not modify the main connection's fill cache,
 submit orders or resolve unsettled intents. Visibility may differ by client ID;
 configure and verify permissions before relying on observations. The 65,540-byte
