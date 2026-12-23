@@ -61,9 +61,23 @@ in the TWS container and the legacy `PASSWD` variable is absent. The protected
 host-file ownership and permissions were not rechecked because the sudo request
 timed out. No secret value was read.
 
-RDP is bound to `127.0.0.1:3370`. Remote Remmina access uses an SSH local
-forward over WireGuard, mapping client port `13390` to the host's loopback RDP
-port. Keep RDP private. Do not expose port 3370 publicly.
+RDP is bound to the host's loopback at `127.0.0.1:3370`. A remote Remmina
+client cannot connect to the host's WireGuard address on port `3370` because
+the service does not listen on that interface. Start this SSH local forward on
+the same remote computer that runs Remmina, replacing the placeholders with the
+SSH user and the host's WireGuard address:
+
+```sh
+ssh -N -L 13390:127.0.0.1:3370 <ssh-user>@<host-wireguard-ip>
+```
+
+Keep the SSH command running while using Remmina. Set the Remmina server to
+`127.0.0.1:13390` and select RDP. The `127.0.0.1:3370` destination is resolved
+on the host at the far end of the SSH connection. If the SSH connection fails,
+check that the WireGuard tunnel is active and SSH is reachable on the host. If
+SSH connects but Remmina does not, verify that the forward is still running
+and that local port `13390` is available. Keep RDP private and do not expose
+port `3370` publicly.
 
 Do not describe this service as production-ready or enable LIVE while account
 identity, complete broker state, data freshness, FX valuation, and the open
