@@ -149,6 +149,14 @@ WireGuard route or SSH forwarding is unavailable, resolve that access path
 before changing TWS settings or restarting the container. Never share IBKR
 passwords or authentication codes through chat or command arguments.
 
+The TWS desktop account is `abc`. Set its password with `RDP_PASSWORD` in the
+selected protected TWS env file, normally `/etc/etrader/ib-tws.env`. The current
+`tws-rdesktop` image ignores the legacy `PASSWD` variable. If `RDP_PASSWORD` is
+unset, the image generates and persists its own desktop password under
+`/config/.rdp_credentials`, then reapplies that password on every container
+start. After changing the env-file key, recreate only the `ib-tws` service so
+the image applies the configured password.
+
 Keep [PR #721](https://github.com/excho0/ETrader/pull/721) and
 [PR #725](https://github.com/excho0/ETrader/pull/725) in Draft until supervised
 read-only Paper verification succeeds on the exact bridge/TWS pair, followed
