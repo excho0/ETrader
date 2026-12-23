@@ -662,7 +662,10 @@ The private template must contain the exact expected Paper account ID in
 `IB_PAPER_ACCOUNT` before bootstrap; the preflight never prints the value. The
 production overlay requires it, and the Paper order binding accepts only the
 sole managed account that matches it. `IB_CLIENT_ID` defaults to `11`; keep it
-unique from any other client connected to the same TWS/Gateway.
+unique from any other client connected to the same TWS/Gateway. Set
+`IB_EXECUTION_OBSERVER_CLIENT_ID` to a second positive ID, distinct from
+`IB_CLIENT_ID`, reserved for isolated account and execution observations. The
+bootstrap and deployment preflight reject missing, invalid, or colliding IDs.
 
 ### Recreate only the bridge for authenticated Paper reads
 
