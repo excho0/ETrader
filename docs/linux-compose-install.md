@@ -52,7 +52,8 @@ under `data/` in the checkout.
 ## 3. Choose TWS instead of Gateway
 
 If you want the IBKR Trader Workstation container, configure `ib-tws.env` from
-`ib-tws.env.example`, set `READ_ONLY_API=yes`, and start the TWS profile:
+`ib-tws.env.example`, set `READ_ONLY_API=yes`, replace the example
+`RDP_PASSWORD` with a private desktop password, and start the TWS profile:
 
 ```sh
 cp ib-tws.env.example ib-tws.env
