@@ -42,6 +42,7 @@ def _render(template: str) -> str:
     tokens: dict[str, str] = {}
     paper_accounts: list[str] = []
     client_ids: list[str] = []
+    observer_client_ids: list[str] = []
     for key in _PLACEHOLDERS:
         token = secrets.token_urlsafe(48)
         while not is_plausible_production_bearer(token) or token in tokens.values():
@@ -57,6 +58,8 @@ def _render(template: str) -> str:
                 paper_accounts.append(value)
             elif key == "IB_CLIENT_ID":
                 client_ids.append(value)
+            elif key == "IB_EXECUTION_OBSERVER_CLIENT_ID":
+                observer_client_ids.append(value)
             rendered.append(line)
             continue
         if key in seen or not separator or value != _PLACEHOLDERS[key]:
@@ -72,6 +75,12 @@ def _render(template: str) -> str:
     if (len(client_ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", client_ids[0])
             or int(client_ids[0]) > 2147483647):
         raise BootstrapError("Template must contain one positive numeric IB_CLIENT_ID")
+    if (len(observer_client_ids) != 1
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", observer_client_ids[0])
+            or int(observer_client_ids[0]) > 2147483647):
+        raise BootstrapError("Template must contain one positive numeric IB_EXECUTION_OBSERVER_CLIENT_ID")
+    if observer_client_ids[0] == client_ids[0]:
+        raise BootstrapError("IB_EXECUTION_OBSERVER_CLIENT_ID must differ from IB_CLIENT_ID")
     return "".join(rendered)
 
 

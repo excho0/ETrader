@@ -64,6 +64,7 @@ services:
       IB_BROKER_BACKEND: ${IB_BROKER_BACKEND:-tws}
       IB_TARGET_MODE: "paper"
       IB_CLIENT_ID: ${IB_CLIENT_ID:-11}
+      IB_EXECUTION_OBSERVER_CLIENT_ID: ${IB_EXECUTION_OBSERVER_CLIENT_ID:?Set a reserved observer client ID distinct from IB_CLIENT_ID}
       IB_PAPER_ACCOUNT: ${IB_PAPER_ACCOUNT:?Set the expected Paper account ID in the protected Compose environment file}
       IB_READ_ONLY: ${IB_READ_ONLY:-true}
       ALLOW_PAPER_ORDERS: ${ALLOW_PAPER_ORDERS:-false}
