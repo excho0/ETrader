@@ -27,7 +27,8 @@ def container(environment=None, host="127.0.0.1", mode="bridge"):
     env = {
         "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false", "MCP_STDIO_AUTH_BYPASS": "false",
         "ALLOW_LIVE_ORDERS": "false", "ALLOW_PAPER_ORDERS": "false", "ENABLE_PAPER_MARGIN_PREVIEW": "false", "IB_READ_ONLY": "true", "ENV": "prod",
-        "IB_TARGET_MODE": "paper", "IB_BROKER_BACKEND": "tws", "IB_CLIENT_ID": "11", "IB_PAPER_ACCOUNT": "DU123456",
+        "IB_TARGET_MODE": "paper", "IB_BROKER_BACKEND": "tws", "IB_CLIENT_ID": "11",
+        "IB_EXECUTION_OBSERVER_CLIENT_ID": "12", "IB_PAPER_ACCOUNT": "DU123456",
         "AUTH_AGENT_TOKEN": AGENT_SECRET, "AUTH_EXECUTE_TOKEN": EXEC_SECRET,
         "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",
         "RISK_BLOCK_DELAYED_MARKET_ORDERS": "true",
@@ -551,6 +552,8 @@ def test_invalid_container_environment_is_blocked(env):
         ("IB_BROKER_BACKEND", "invalid", "broker_backend_unknown"),
         ("IB_CLIENT_ID", "0", "client_id_unknown"),
         ("IB_CLIENT_ID", "not-numeric", "client_id_unknown"),
+        ("IB_EXECUTION_OBSERVER_CLIENT_ID", "0", "observer_client_id_unknown"),
+        ("IB_EXECUTION_OBSERVER_CLIENT_ID", "not-numeric", "observer_client_id_unknown"),
         ("IB_PAPER_ACCOUNT", "", "paper_account_unknown"),
         ("IB_PAPER_ACCOUNT", "replace-with-your-paper-account-id", "paper_account_unknown"),
         ("IB_PAPER_ACCOUNT", "DU 123456", "paper_account_unknown"),
@@ -560,6 +563,11 @@ def test_preflight_rejects_values_runtime_literals_do_not_accept(key, value, cod
     result = assess(container({key: value}), container())
     assert code in {item["code"] for item in result["findings"]}
     assert result["blocker_count"] > 0
+
+
+def test_preflight_rejects_observer_client_id_collision():
+    result = assess(container({"IB_EXECUTION_OBSERVER_CLIENT_ID": "11"}), container())
+    assert "observer_client_id_collision" in {item["code"] for item in result["findings"]}
 
 
 def test_live_readonly_preflight_does_not_require_a_paper_account():
@@ -766,7 +774,7 @@ def _production_compose_model():
         'RISK_BLOCK_DELAYED_MARKET_ORDERS': 'true',
         'RISK_REQUIRE_LIMIT_FOR_WIDE_SPREAD': 'true', 'RISK_LIVE_REQUIRE_APPROVAL': 'true',
         'AUTH_AGENT_TOKEN': AGENT_SECRET, 'AUTH_EXECUTE_TOKEN': EXEC_SECRET,
-        'IB_PAPER_ACCOUNT': 'DU123456', 'IB_CLIENT_ID': '11',
+        'IB_PAPER_ACCOUNT': 'DU123456', 'IB_CLIENT_ID': '11', 'IB_EXECUTION_OBSERVER_CLIENT_ID': '12',
     }
     logs = {'driver': 'local', 'options': {'max-size': '10m', 'max-file': '5', 'compress': 'true'}}
     ports = [{'host_ip': '127.0.0.1', 'published': '8040'}]
