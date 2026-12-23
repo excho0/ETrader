@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 import scripts.mcp_smoke as mcp_smoke
-from scripts.mcp_smoke import REQUIRED_TOOLS, SmokeError, check_session, parse_args, resolve_config, validate_url
+from scripts.mcp_smoke import (REQUIRED_TOOLS, SmokeError, check_session, expected_account_from_args,
+                               parse_args, resolve_config, validate_url)
 
 
 class Session:
@@ -80,6 +81,25 @@ def test_cli_requires_expected_account_even_when_env_file_has_one(monkeypatch):
     with pytest.raises(SystemExit) as error:
         parse_args()
     assert error.value.code == 2
+
+
+def test_cli_can_prompt_for_expected_account_without_echo(monkeypatch):
+    monkeypatch.setattr('sys.argv', ['mcp_smoke.py', '--prompt-for-expected-account'])
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True)
+    monkeypatch.setattr('sys.stderr.isatty', lambda: True)
+    monkeypatch.setattr(mcp_smoke.getpass, 'getpass', lambda prompt: 'DU123')
+    args = parse_args()
+    assert expected_account_from_args(args) == 'DU123'
+    assert args.expected_account is None
+
+
+def test_cli_hidden_expected_account_prompt_requires_a_terminal(monkeypatch):
+    monkeypatch.setattr('sys.argv', ['mcp_smoke.py', '--prompt-for-expected-account'])
+    monkeypatch.setattr('sys.stdin.isatty', lambda: False)
+    monkeypatch.setattr('sys.stderr.isatty', lambda: True)
+    args = parse_args()
+    with pytest.raises(SmokeError, match='terminal is required'):
+        expected_account_from_args(args)
 
 
 @pytest.mark.asyncio

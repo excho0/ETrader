@@ -49,7 +49,10 @@ Use the mounted MCP endpoint from the same app process. Do not run ad hoc extern
 The optional `scripts/mcp_smoke.py` check is read-only and accepts only a
 loopback MCP URL. It requires `--expected-account` supplied separately after
 confirming the Paper account in IBKR; it never uses `IB_PAPER_ACCOUNT` from the
-bridge environment file as the expected identity. The agent token may come from
+bridge environment file as the expected identity. To avoid placing the account
+ID in shell history or command arguments, use `--prompt-for-expected-account`
+from an interactive terminal. The prompt hides the input and rejects non-TTY
+execution. The agent token may come from
 `AUTH_AGENT_TOKEN` in the environment or the selected env file.
 
 ```sh
@@ -57,6 +60,15 @@ uv run python -m scripts.mcp_smoke \
   --url http://127.0.0.1:8040/mcp/ \
   --env-file /path/to/smoke-token.env \
   --expected-account DU0000000
+```
+
+For an interactive account prompt:
+
+```sh
+uv run python -m scripts.mcp_smoke \
+  --url http://127.0.0.1:8040/mcp/ \
+  --env-file /path/to/smoke-token.env \
+  --prompt-for-expected-account
 ```
 
 Use a separately verified Paper account in place of the example. The smoke

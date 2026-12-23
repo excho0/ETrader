@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import ipaddress
 import logging
 import os
@@ -115,17 +116,29 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', default=os.environ.get('IB_BRIDGE_MCP_URL', DEFAULT_URL))
     parser.add_argument('--env-file', type=Path, default=DEFAULT_ENV_PATH)
-    parser.add_argument('--expected-account', required=True,
-                        help='Paper account independently confirmed in IBKR; never inferred from the bridge env file')
+    expected = parser.add_mutually_exclusive_group(required=True)
+    expected.add_argument('--expected-account',
+                          help='Paper account independently confirmed in IBKR')
+    expected.add_argument('--prompt-for-expected-account', action='store_true',
+                          help='prompt without echo for the Paper account independently confirmed in IBKR')
     parser.add_argument('--no-execution', action='store_true', help='Retained for compatibility; execution is always disabled')
     return parser.parse_args()
+
+
+def expected_account_from_args(args: argparse.Namespace) -> str | None:
+    if not args.prompt_for_expected_account:
+        return args.expected_account
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise SmokeError('A terminal is required for the hidden expected-account prompt')
+    return getpass.getpass('Paper account independently confirmed in IBKR (input hidden): ')
 
 
 def main() -> int:
     logging.disable(logging.CRITICAL)
     args = parse_args()
     try:
-        token, account = resolve_config(load_env_file(args.env_file), args.expected_account)
+        account = expected_account_from_args(args)
+        token, account = resolve_config(load_env_file(args.env_file), account)
         result = asyncio.run(run(args.url, token, account))
     except (SmokeError, OSError, ValueError, httpx.HTTPError) as exc:
         print(f'Smoke failed: {exc if isinstance(exc, SmokeError) else "connection or configuration error"}', file=sys.stderr)
