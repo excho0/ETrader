@@ -25,6 +25,8 @@ def test_checked_in_broker_examples_default_to_read_only():
     assert gateway["TRADING_MODE"] == "paper"
     assert gateway["TWS_READ_ONLY_API"] == "yes"
     assert tws["READ_ONLY_API"] == "yes"
+    assert tws["RDP_PASSWORD"] == "change-me"
+    assert "PASSWD" not in tws
 
 
 def _resolved_config(broker_profile: str) -> dict:
@@ -37,7 +39,10 @@ def _resolved_config(broker_profile: str) -> dict:
         environment["IB_BROKER_BACKEND"] = "tws" if broker_profile == "tws" else "gateway"
         environment["IB_BRIDGE_ENV_FILE"] = str(runtime_env)
         if broker_profile == "tws":
-            tws_env.write_text("TRADING_MODE=paper\nTWS_ENV_FILE_SENTINEL=tws-only\n", encoding="utf-8")
+            tws_env.write_text(
+                "TRADING_MODE=paper\nRDP_PASSWORD=rdp-test-sentinel\nTWS_ENV_FILE_SENTINEL=tws-only\n",
+                encoding="utf-8",
+            )
             environment["IB_TWS_ENV_FILE"] = str(tws_env)
             environment.pop("IB_GATEWAY_ENV_FILE", None)
         else:
@@ -138,6 +143,7 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
     assert tws["environment"]["READ_ONLY_API"] == "yes"
     assert tws["environment"]["TWS_ACCEPT_INCOMING"] == "accept"
     assert tws["environment"]["TWS_ENV_FILE_SENTINEL"] == "tws-only"
+    assert tws["environment"]["RDP_PASSWORD"] == "rdp-test-sentinel"
     assert "TWS_ENV_FILE_SENTINEL" not in bridge["environment"]
     assert tws["logging"] == {
         "driver": "local",
