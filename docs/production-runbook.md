@@ -47,9 +47,9 @@ A disposable read-only Paper canary passed selected REST and MCP reads against
 the active TWS 10.50 session. This did not test the TWS 10.53.1c image.
 
 PR #725 is Draft at head
-[`c5e0d4709eb5aef520bfd61f86042dc441cff93c`](https://github.com/excho0/ETrader/pull/725)
-and is current with `dev`. Its `test`, `Analyze Python`, `CodeQL`, and `triage`
-checks pass. The signed TWS 10.53.1c candidate remains unstarted at digest
+[`7ae78fff162b102d58541a5098af08b7b3c277bb`](https://github.com/excho0/ETrader/pull/725)
+. Its `test`, `Analyze Python`, `CodeQL`, and `triage` checks pass on the
+refreshed head. The signed TWS 10.53.1c candidate remains unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 Keep #725 Draft until the exact bridge/TWS pair receives supervised, read-only
 Paper verification and independent account, data, and reconciliation checks.
