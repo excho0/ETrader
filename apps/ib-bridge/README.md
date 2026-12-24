@@ -9,10 +9,12 @@ if the service is unavailable or reports a vulnerability. It does not cover
 other platforms, the base operating system, unknown vulnerabilities, or
 whether a reported advisory is exploitable in this application.
 
-The dependency constraints intentionally retain ib_async 2.x and MCP 1.x.
-ib_async 3.x changes broker data types and requires TWS/IB Gateway 10.51 or
-later; do not upgrade major versions without the migration and paper-broker
-verification tracked in issue #208. The current lock update is tracked in #204.
+The bridge currently targets `ib_async` 3.1.x and MCP 1.x. The 3.x client uses
+the protobuf wire protocol and requires TWS or IB Gateway 10.51 or later
+(server version 226). The documented production gateway baseline is older, so
+this candidate must not be deployed until the gateway migration and read-only
+Paper verification in [issue #208](https://github.com/excho0/ETrader/issues/208)
+are complete. Live trading remains behind its separate production gates.
 
 Async-safe IB bridge and MCP layer for ETrader.
 

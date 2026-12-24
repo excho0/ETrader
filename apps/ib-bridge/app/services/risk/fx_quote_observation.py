@@ -49,10 +49,14 @@ def _validate_contract(contract, expected_base: str, expected_quote: str) -> int
     return con_id
 
 
-def _side(ticker, side: str, max_age_seconds: float) -> tuple[float, datetime]:
+def _side(client, ticker, side: str, max_age_seconds: float) -> tuple[float, datetime]:
     value = getattr(ticker, side, None)
-    observed = getattr(ticker, f'_etrader_{side}_received_price', None)
-    stamp = getattr(ticker, f'_etrader_{side}_received_at', None)
+    receipt = getattr(client, 'ticker_side_receipt', None)
+    if callable(receipt):
+        stamp, observed = receipt(ticker, side)
+    else:
+        observed = getattr(ticker, f'_etrader_{side}_received_price', None)
+        stamp = getattr(ticker, f'_etrader_{side}_received_at', None)
     if (not isinstance(value, (int, float)) or isinstance(value, bool)
             or not isinstance(observed, (int, float)) or isinstance(observed, bool)
             or not math.isfinite(value) or value <= 0 or value != observed
@@ -117,14 +121,16 @@ async def observe_fx_quote(client, *, account: str, from_currency: str, to_curre
     except TimeoutError:
         raise TradingValidationError('FX quote observation timed out') from None
     await check_binding()
-    if getattr(ticker, '_etrader_market_data_errors', None):
+    errors = getattr(client, 'market_data_errors', None)
+    if (errors(ticker) if callable(errors)
+            else getattr(ticker, '_etrader_market_data_errors', [])):
         raise TradingValidationError('FX quote market data request was rejected')
     if client.ticker_data_mode(ticker) != 'live':
         raise TradingValidationError('A live FX quote feed was not received')
     if _validate_contract(getattr(ticker, 'contract', None), base, quote) != con_id:
         raise TradingValidationError('FX quote market data contract does not match the qualified contract')
-    bid, bid_at = _side(ticker, 'bid', client._settings.risk_quote_max_age_seconds)
-    ask, ask_at = _side(ticker, 'ask', client._settings.risk_quote_max_age_seconds)
+    bid, bid_at = _side(client, ticker, 'bid', client._settings.risk_quote_max_age_seconds)
+    ask, ask_at = _side(client, ticker, 'ask', client._settings.risk_quote_max_age_seconds)
     if bid > ask:
         raise TradingValidationError('FX quote is crossed')
     rate = 1 / bid if inverse else ask

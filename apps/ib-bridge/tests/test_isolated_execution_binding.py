@@ -55,10 +55,13 @@ async def test_pinned_library_honors_startup_execution_exclusion(monkeypatch):
         async def capture(*args, method=method):
             return await requested(method, *args)
         monkeypatch.setattr(broker, method, capture)
+    async def capture_open_orders():
+        return await requested('open orders')
+    monkeypatch.setattr(broker, '_startupOpenOrdersAsync', capture_open_orders)
     await broker.connectAsync('localhost', 7497, clientId=11, readonly=False,
                               fetchFields=StartupFetchALL & ~StartupFetch.EXECUTIONS)
     assert 'reqExecutionsAsync' not in calls
-    assert {'reqPositionsAsync', 'reqOpenOrdersAsync', 'reqCompletedOrdersAsync',
+    assert {'reqPositionsAsync', 'open orders', 'reqCompletedOrdersAsync',
             'reqAccountUpdatesAsync', 'reqAccountUpdatesMultiAsync'} <= set(calls)
 
 

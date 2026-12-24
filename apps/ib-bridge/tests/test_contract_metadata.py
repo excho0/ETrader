@@ -127,6 +127,28 @@ async def test_signed_futures_discovery_fields_are_forwarded_without_enabling_ex
     assert seen[0].strike == -5 and seen[1].deltaNeutralContract.price == -10
 
 
+async def test_event_alias_sends_canonical_type_and_filters_non_event_results():
+    client = IBGatewayClient(Settings(env="test"))
+    broker = _connected_broker(client)
+    seen = []
+
+    async def details(contract):
+        seen.append(contract)
+        return [
+            ContractDetails(contract=Contract(secType="FOP", conId=1, exchange="CME",
+                                              symbol="ES", tradingClass="ECES")),
+            ContractDetails(contract=Contract(secType="FOP", conId=2, exchange="CME",
+                                              symbol="ES", tradingClass="ES")),
+        ]
+
+    broker.reqContractDetailsAsync = details
+    result = await client.discover_contracts(ContractDiscoveryRequest(
+        sec_type="EVENT", exchange="CME", symbol="ES", trading_class="ECES"))
+
+    assert seen[0].secType == "FOP"
+    assert [item.contract.conId for item in result] == [1]
+
+
 @pytest.mark.parametrize('number', [float('nan'), float('inf'), float('-inf')])
 def test_signed_discovery_still_rejects_nonfinite_values(number):
     with pytest.raises(ValidationError):

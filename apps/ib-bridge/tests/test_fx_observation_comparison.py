@@ -51,6 +51,14 @@ def test_duplicates_are_ambiguous_and_missing_keys_are_not_zero():
     assert counts == {'matched': 0, 'different': 0, 'ledger_only': 1, 'full_only': 1, 'ambiguous': 1}
 
 
+def test_zero_is_a_valid_request_identity_for_fx_observation():
+    left, right = observations()
+    result = compare(replace(left, request_id=0), right)
+
+    assert result.counts['CashBalance']['matched'] == 1
+    assert not result.authorizes_execution
+
+
 def test_base_rows_and_unrelated_tags_are_not_compared_and_empty_is_not_proof():
     left, right = observations()
     left = replace(left, rows=(row('CashBalance', '100', 'BASE'), row('Unknown', 'SECRET', 'EUR')))
@@ -86,7 +94,7 @@ def test_identical_ledger_prefixed_rows_compare_as_exact_decimals():
 
 @pytest.mark.parametrize('changes', [
     {'account': 'DU999'}, {'session_generation': 2}, {'observer_session_id': 'b' * 32},
-    {'observer_session_id': ''}, {'request_id': 123}, {'request_id': 0}, {'request_id': True},
+    {'observer_session_id': ''}, {'request_id': 123}, {'request_id': True},
     {'ledger_only': True}, {'observed_at': datetime.now(UTC) + timedelta(days=1)},
     {'observed_at': datetime.now(UTC) - timedelta(days=1)}, {'observed_at': datetime(2020, 1, 1)},
 ])
