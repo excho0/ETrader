@@ -62,6 +62,17 @@ def test_safe_explicit_configuration_and_no_credential_leak():
 
 
 @pytest.mark.parametrize(
+    ("observer_id", "expected_code"),
+    [("", "observer_client_id_unknown"), ("0", "observer_client_id_unknown"),
+     ("11", "observer_client_id_collision"), ("not-a-number", "observer_client_id_unknown"),
+     ("2147483648", "observer_client_id_unknown")],
+)
+def test_execution_observer_client_id_must_be_positive_and_distinct(observer_id, expected_code):
+    result = assess(container({"IB_EXECUTION_OBSERVER_CLIENT_ID": observer_id}), container(host="::1"))
+    assert expected_code in {item["code"] for item in result["findings"]}
+
+
+@pytest.mark.parametrize(
     ("image", "environment", "expected"),
     [
         ("ghcr.io/gnzsnz/tws-rdesktop:stable", {"READ_ONLY_API": "no"}, "broker_api_read_only_unsafe"),
@@ -837,6 +848,35 @@ def test_deployment_compose_model_checks_proposed_settings_without_leaking_crede
     assert findings == []
     serialized = json.dumps(findings)
     assert AGENT_SECRET not in serialized and EXEC_SECRET not in serialized
+
+
+@pytest.mark.parametrize(
+    ("observer_id", "expected_code"),
+    [("", "deployment_observer_client_id_unknown"), ("0", "deployment_observer_client_id_unknown"),
+     ("11", "deployment_observer_client_id_collision"),
+     ("not-a-number", "deployment_observer_client_id_unknown"),
+     ("2147483648", "deployment_observer_client_id_unknown")],
+)
+def test_deployment_compose_model_requires_distinct_observer_client_id(
+        monkeypatch, tmp_path, observer_id, expected_code):
+    env_file = tmp_path / 'production.env'
+    candidate_image = 'ghcr.io/example/bridge@sha256:' + 'b' * 64
+    env_file.write_text(
+        f'APPROVED_BRIDGE_REVISION={EXPECTED_REVISION}\nIB_BRIDGE_IMAGE={candidate_image}\n'
+        'IB_BRIDGE_ENV_FILE=/etc/etrader/ib-bridge.env\n'
+        'IB_TWS_ENV_FILE=/etc/etrader/ib-tws.env\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(deployment_preflight, '_protected_runtime_env_file', lambda _path: True)
+    config = _production_compose_model()
+    config['services']['ib-bridge']['environment']['IB_EXECUTION_OBSERVER_CLIENT_ID'] = observer_id
+    monkeypatch.setattr(deployment_preflight.subprocess, 'run', lambda *_args, **_kwargs:
+                        SimpleNamespace(returncode=0, stdout=json.dumps(config), stderr=''))
+
+    findings = deployment_preflight._deployment_config_findings(
+        str(env_file), 'tws', EXPECTED_REVISION, candidate_image)
+
+    assert expected_code in {item['code'] for item in findings}
 
 
 def test_deployment_compose_model_requires_protected_runtime_env_paths(monkeypatch, tmp_path):

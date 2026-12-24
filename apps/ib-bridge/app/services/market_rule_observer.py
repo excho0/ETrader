@@ -12,11 +12,21 @@ from datetime import UTC, datetime
 import math
 
 from ib_async import PriceIncrement
+from ib_async._requests import CompositeKey
 
 from app.core.errors import TradingConnectionError, TradingValidationError
+from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
 
 MAX_RULES = 1024
 MAX_BANDS = 512
+
+
+def _valid_market_rule_proto(proto) -> bool:
+    if type(proto.marketRuleId) is not int or proto.marketRuleId <= 0 or len(proto.priceIncrements) > MAX_BANDS:
+        return False
+    return all(math.isfinite(band.lowEdge) and math.isfinite(band.increment)
+               and abs(band.lowEdge) < 1e100 and 0 < band.increment < 1e100
+               for band in proto.priceIncrements)
 
 
 @dataclass(frozen=True)
@@ -38,43 +48,15 @@ class MarketRuleObserver:
         self.original = self.ib.wrapper.marketRule
         self.ib.wrapper.marketRule = self._on_rule
         self.decoder = self.ib.client.decoder
-        self.original_decoder = self.decoder.handlers.get(self._MESSAGE_ID)
-        if not callable(self.original_decoder):
-            raise TradingConnectionError('Market rule decoder is unavailable')
-        self.decoder.handlers[self._MESSAGE_ID] = self._decode_rule
+        self.protobuf_guard = ProtobufDecoderGuard(
+            self.decoder, (self._MESSAGE_ID,), validators={self._MESSAGE_ID: _valid_market_rule_proto},
+            max_payload_bytes={self._MESSAGE_ID: 262_144},
+        )
 
     def _hooks_intact(self):
         return (self.client.ib is self.ib and self.ib.client.decoder is self.decoder
-                and self.decoder.handlers.get(self._MESSAGE_ID) == self._decode_rule
+                and self.protobuf_guard.intact() and not self.protobuf_guard.failed
                 and self.ib.wrapper.marketRule == self._on_rule)
-
-    def _decode_rule(self, fields):
-        """Catch malformed market-rule frames before Decoder.interpret logs them."""
-        try:
-            rule_id = int(fields[2])
-            band_count = int(fields[3])
-        except (IndexError, TypeError, ValueError, OverflowError):
-            for state in self.owned.values():
-                if state is not None and not state['ended']:
-                    state['invalid'] = True
-            return None
-
-        state = self.owned.get(rule_id)
-        if rule_id in self.owned and (state is None or state['ended']):
-            return None
-        # Validate the frame shape before the SDK's decoder indexes band values.
-        if band_count < 0 or band_count > MAX_BANDS or len(fields) != 4 + band_count * 2:
-            if state is not None:
-                state['invalid'] = True
-            return None
-        try:
-            return self.original_decoder(fields)
-        except Exception:
-            # Decoder.interpret normally logs the entire frame and suppresses
-            # parsing errors. Never let malformed callback data bless a partial result.
-            if state is not None:
-                state['invalid'] = True
-            return None
 
     def _on_rule(self, rule_id, increments):
         if rule_id not in self.owned:
@@ -87,8 +69,9 @@ class MarketRuleObserver:
                 or self.client._session_generation != state['generation']):
             state['invalid'] = True
             return
-        key = f'marketRule-{rule_id}'
-        if self.ib.wrapper._futures.get(key) is not state['future']:
+        key = CompositeKey('marketRule', (rule_id,))
+        request = self.ib.wrapper.requests.get(key)
+        if request is None or request.future is not state['future']:
             state['invalid'] = True
             if not state['future'].done():
                 state['future'].set_exception(TradingConnectionError('Market rule request identity changed'))
@@ -154,8 +137,8 @@ class MarketRuleObserver:
                 raise TradingConnectionError('Market rule ID cannot be safely requested again; create a new client')
             if len(self.owned) >= MAX_RULES:
                 raise TradingConnectionError('Market rule observation limit reached; create a new client')
-            key = f'marketRule-{rule_id}'
-            if key in self.ib.wrapper._futures or key in self.ib.wrapper._results:
+            key = CompositeKey('marketRule', (rule_id,))
+            if self.ib.wrapper.requests.answering(key):
                 raise TradingConnectionError('Market rule request identity is already in use')
             state = {'generation': generation, 'future': None, 'rows': (), 'ended': False, 'invalid': False}
             self.owned[rule_id] = state
@@ -165,11 +148,12 @@ class MarketRuleObserver:
                     errors.append(True)
             self.ib.errorEvent.connect(on_error)
             future = None
-            own_container = None
+            sent = False
             try:
-                future = self.ib.wrapper.startReq(key)
-                own_container = self.ib.wrapper._results.get(key)
+                pending = self.ib.wrapper.requests.open(key, container=[])
+                future = pending.future
                 state['future'] = future
+                sent = True
                 self.ib.client.reqMarketRule(rule_id)
                 await asyncio.wait_for(future, timeout=self.client._settings.ib_request_timeout_seconds)
                 if (errors or state['invalid'] or not state['ended'] or not self._hooks_intact()
@@ -186,9 +170,7 @@ class MarketRuleObserver:
                 raise TradingConnectionError('Market rule observation failed; create a new client before retrying this rule') from None
             finally:
                 self.owned[rule_id] = None
-                wrapper = self.ib.wrapper
-                if future is not None and wrapper._futures.get(key) is future:
-                    wrapper._endReq(key)
-                elif key not in wrapper._futures and wrapper._results.get(key) is own_container:
-                    wrapper._results.pop(key, None)
+                current = self.ib.wrapper.requests.get(key)
+                if current is not None and current.future is future:
+                    self.ib.wrapper.requests.cancel(key, 'market rule observation retired', sent=sent)
                 self.ib.errorEvent.disconnect(on_error)

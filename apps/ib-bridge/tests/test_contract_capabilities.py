@@ -2,7 +2,9 @@ import ast
 import inspect
 import textwrap
 
+import pytest
 from ib_async import Contract
+from pydantic import ValidationError
 
 from app.services.products.capabilities import contract_capabilities
 
@@ -19,9 +21,17 @@ def test_matrix_reflects_current_paths_and_blocks_execution():
     assert rows['STK'].paper_margin_preview == 'experimental_paper_opt_in'
     assert rows['BAG'].paper_margin_preview == 'unsupported'
     assert rows['IND'].paper_margin_preview == 'experimental_paper_opt_in'
-    assert rows['EVENT'].discovery == rows['EC'].discovery == 'unsupported'
-    assert rows['EVENT'].risk_preview == rows['EC'].risk_preview == 'unsupported'
+    assert rows['EVENT'].discovery == 'conditional'
+    assert rows['EVENT'].generic_quote == rows['EVENT'].risk_preview == 'unsupported'
+    assert rows['EC'].discovery == rows['EC'].generic_quote == rows['EC'].generic_history == 'conditional'
+    assert rows['EC'].generic_position_pnl == rows['EC'].portfolio_read == 'conditional'
+    assert rows['EC'].open_orders_read == rows['EC'].risk_preview == 'conditional'
+    assert rows['EC'].paper_margin_preview == 'experimental_paper_opt_in'
+    assert rows['EC'].paper_order_adapter == 'unsupported'
+    assert rows['EC'].guarded_paper_execution == 'unsupported'
     assert all(row.paper_execution == row.live_execution == 'blocked' for row in (rows['EVENT'], rows['EC']))
+    assert any('maps to OPT on ForecastEx' in note
+               and 'FOP on CME venues' in note for note in rows['EVENT'].notes)
     assert rows['STK'].risk_preview == 'estimate_only' and rows['OPT'].risk_preview == 'conditional'
     assert any('up to 32 unique OPT positions' in note
                and 'missing, ambiguous, or over-limit classification suppresses' in note
@@ -81,30 +91,67 @@ def test_capability_inventory_covers_every_ib_async_contract_factory_type():
     )
 
 
-def test_event_aliases_are_reported_as_library_only_names():
-    for alias in ("EVENT", "EC"):
-        response = contract_capabilities(alias)
-        assert len(response.products) == 1
-        capability = response.products[0]
-        assert capability.sec_type == alias
-        assert "library alias" in capability.notes[0]
-        assert "Use OPT or FOP" in capability.notes[0]
-        assert "maximum-loss" in capability.notes[1]
-        assert capability.discovery == capability.generic_quote == "unsupported"
-        assert capability.paper_execution == capability.live_execution == "blocked"
+def test_event_constructor_selector_and_returned_ec_type_have_distinct_capabilities():
+    event_selector = contract_capabilities("EVENT").products[0]
+    assert "not a TWS security type" in event_selector.notes[0]
+    assert event_selector.discovery == "conditional"
+    assert event_selector.generic_quote == "unsupported"
+    assert event_selector.generic_history == event_selector.generic_position_pnl == "unsupported"
+    assert event_selector.paper_execution == event_selector.live_execution == "blocked"
+
+    returned_event = contract_capabilities("EC").products[0]
+    assert "discovery alias for CME event contracts" in returned_event.notes[0]
+    assert returned_event.discovery == returned_event.generic_quote == "conditional"
+    assert returned_event.generic_history == returned_event.generic_position_pnl == "conditional"
+    assert returned_event.portfolio_read == returned_event.open_orders_read == "conditional"
+    assert returned_event.risk_preview == "conditional"
+    assert returned_event.paper_order_adapter == "unsupported"
+    assert returned_event.paper_execution == returned_event.live_execution == "blocked"
 
 
-def test_event_contract_discovery_requires_tws_security_type():
-    import pytest
-    from pydantic import ValidationError
+def test_event_discovery_uses_canonical_tws_security_types():
     from app.models.trading import ContractDiscoveryRequest
 
-    for alias in ("EVENT", "EC"):
-        with pytest.raises(ValidationError, match="TWS event contracts use OPT or FOP"):
-            ContractDiscoveryRequest(sec_type=alias, symbol="KXTEST")
-    for sec_type in ("OPT", "FOP"):
-        request = ContractDiscoveryRequest(sec_type=sec_type, symbol="KXTEST", exchange="KALSHI", expiry="20261231")
-        assert request.sec_type == sec_type
+    assert ContractDiscoveryRequest(sec_type="EVENT", exchange="FORECASTX", con_id=123).tws_sec_type == "OPT"
+    assert ContractDiscoveryRequest(sec_type="EVENT", exchange="KALSHI", con_id=123).tws_sec_type == "OPT"
+    assert ContractDiscoveryRequest(sec_type="EVENT", exchange="CME", symbol="ES", trading_class="ECES").tws_sec_type == "FOP"
+    assert ContractDiscoveryRequest(sec_type="EC", exchange="CBOT", local_symbol="ECZ6").tws_sec_type == "FOP"
+    for kwargs in (
+        {"sec_type": "EVENT", "con_id": 123},
+        {"sec_type": "EVENT", "exchange": "NYSE", "con_id": 123},
+        {"sec_type": "EC", "exchange": "FORECASTX", "con_id": 123},
+        {"sec_type": "EC", "exchange": "CME", "trading_class": "ES"},
+        {"sec_type": "EC", "exchange": "CME", "symbol": "ES"},
+    ):
+        with pytest.raises(ValidationError):
+            ContractDiscoveryRequest(**kwargs)
+    # A broker-returned EC position can still be resolved with the generic
+    # conId path, which does not send the non-canonical EC secType back to TWS.
+    assert ContractDiscoveryRequest(con_id=123).sec_type == ""
+    forecast = ContractDiscoveryRequest(
+        sec_type="OPT", symbol="GCE", exchange="FORECASTX", currency="USD",
+        expiry="20261231", right="C", strike=40500,
+    )
+    assert forecast.sec_type == "OPT" and forecast.exchange == "FORECASTX"
+    cme = ContractDiscoveryRequest(
+        sec_type="FOP", con_id=123, exchange="CME", trading_class="ECES",
+    )
+    assert cme.sec_type == "FOP" and cme.trading_class == "ECES"
+
+
+def test_event_alias_results_are_filtered_to_event_contracts():
+    from types import SimpleNamespace
+
+    from app.core.event_contracts import is_event_contract
+
+    assert is_event_contract(SimpleNamespace(secType="OPT", exchange="FORECASTX"))
+    assert is_event_contract(SimpleNamespace(secType="FOP", exchange="CME", tradingClass="ECES"))
+    assert is_event_contract(
+        SimpleNamespace(secType="FOP", exchange="CME", tradingClass="ES"),
+        SimpleNamespace(eventContract1="event-id"),
+    )
+    assert not is_event_contract(SimpleNamespace(secType="FOP", exchange="CME", tradingClass="ES"))
+    assert not is_event_contract(SimpleNamespace(secType="OPT", exchange="SMART", tradingClass="AAPL"))
 
 
 def test_capability_endpoint_requires_read_access():

@@ -80,7 +80,7 @@ def compare_fx_observations(ledger: AccountMultiObservation, full: AccountMultiO
             or ledger.ledger_only is not True or full.ledger_only is not False
             or ledger.end_marker_seen is not True or full.end_marker_seen is not True
             or type(ledger.request_id) is not int or type(full.request_id) is not int
-            or ledger.request_id <= 0 or full.request_id <= 0 or ledger.request_id == full.request_id):
+            or ledger.request_id < 0 or full.request_id < 0 or ledger.request_id == full.request_id):
         raise TradingValidationError('FX account observations have ambiguous identity, mode, session, or completion')
     try:
         invalid_limits = (not isinstance(max_age_seconds, (int, float)) or isinstance(max_age_seconds, bool)

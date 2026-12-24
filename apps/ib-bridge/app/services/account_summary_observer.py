@@ -12,10 +12,12 @@ import logging
 import math
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from ib_async._requests import ReqIdKey
 
 from ib_async import AccountValue
 
 from app.core.errors import TradingConnectionError, TradingValidationError
+from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
 
 MAX_ROWS = 2048
 MAX_OWNED_REQUESTS = 4096
@@ -44,8 +46,17 @@ class AccountSummaryObserver:
         self.original = self.ib.wrapper.accountSummary
         self.original_end = self.ib.wrapper.accountSummaryEnd
         self.decoder = self.ib.client.decoder
-        self.original_decoder = self.decoder.handlers[self._MESSAGE_ID]
-        self.decoder.handlers[self._MESSAGE_ID] = self._decode_summary
+        def valid_summary(proto):
+            return (proto.HasField('reqId')
+                    and all(proto.HasField(name) for name in ('account', 'tag', 'value', 'currency'))
+                    and 0 <= proto.reqId < 2_147_483_647
+                    and all(isinstance(value, str) and len(value) <= 512
+                            for value in (proto.account, proto.tag, proto.value, proto.currency))
+                    and bool(proto.account) and bool(proto.tag))
+        self.decoder_guard = ProtobufDecoderGuard(
+            self.decoder, (self._MESSAGE_ID,), validators={self._MESSAGE_ID: valid_summary},
+            max_payload_bytes={self._MESSAGE_ID: 16_384},
+        )
         self.ib.wrapper.accountSummary = self._on_summary
         self.ib.wrapper.accountSummaryEnd = self._on_end
         self.poisoned_generation = None
@@ -53,34 +64,10 @@ class AccountSummaryObserver:
     def _hooks_intact(self):
         return (self.client.ib is self.ib
                 and self.ib.client.decoder is self.decoder
-                and self.decoder.handlers.get(self._MESSAGE_ID) == self._decode_summary
+                and self.decoder_guard.intact()
+                and not self.decoder_guard.failed
                 and self.ib.wrapper.accountSummary == self._on_summary
                 and self.ib.wrapper.accountSummaryEnd == self._on_end)
-
-    def _decode_summary(self, fields):
-        # ib_async's decoder normally catches malformed callback arguments and
-        # continues to the end marker. Reject owned incomplete rows; if the
-        # request ID cannot be decoded, conservatively invalidate active reads.
-        try:
-            req_id = int(fields[2])
-        except (IndexError, TypeError, ValueError, OverflowError):
-            for state in self.owned.values():
-                if state is not None and not state['ended']:
-                    state['invalid'] = True
-            return
-        if len(fields) < 7 or any(not isinstance(field, str) for field in fields[2:7]):
-            state = self.owned.get(req_id)
-            if state is not None and not state['ended']:
-                state['invalid'] = True
-            # Decoder.wrap catches missing callback arguments and logs its
-            # complete argument list, which can include foreign account values.
-            # Drop malformed rows for both owned and foreign request IDs.
-            return
-        if req_id in self.owned:
-            state = self.owned[req_id]
-            if state is None or state['ended']:
-                return
-        self.original_decoder(fields)
 
     def _on_summary(self, req_id, account, tag, value, currency):
         # Keep owned IDs for this client lifetime so late callbacks cannot
@@ -89,6 +76,11 @@ class AccountSummaryObserver:
             self.original(req_id, account, tag, value, currency)
             return
         state = self.owned[req_id]
+        if state is None or state['ended']:
+            return
+        if state['generation'] != self.client._session_generation:
+            state['invalid'] = True
+            return
         if state is not None and not state['ended'] and state['generation'] == self.client._session_generation:
             if len(state['rows']) >= MAX_ROWS:
                 state['overflow'] = True
@@ -102,7 +94,8 @@ class AccountSummaryObserver:
         state = self.owned[req_id]
         if state is None or state['ended'] or state['generation'] != self.client._session_generation:
             return
-        if self.ib.wrapper._futures.get(req_id) is not state['future']:
+        request = self.ib.wrapper.requests.get(ReqIdKey(req_id))
+        if request is None or request.future is not state['future']:
             state['invalid'] = True
             self.poisoned_generation = self.client._session_generation
             return
@@ -176,9 +169,8 @@ class AccountSummaryObserver:
                 if (not isinstance(candidate, int) or isinstance(candidate, bool)
                         or candidate < 0 or candidate >= 2_147_483_647):
                     raise TradingConnectionError('Invalid broker request identity')
-                if (candidate not in self.owned
-                        and candidate not in self.ib.wrapper._futures
-                        and candidate not in self.ib.wrapper._results):
+                request_key = ReqIdKey(candidate)
+                if candidate not in self.owned and not self.ib.wrapper.requests.answering(request_key):
                     req_id = candidate
                     break
             if req_id is None:
@@ -193,12 +185,13 @@ class AccountSummaryObserver:
             sent = False
             future = None
             try:
-                future = self.ib.wrapper.startReq(req_id)
+                future = self.ib.wrapper.requests.open(request_key, container=[]).future
                 state['future'] = future
                 sent = True
                 self.ib.client.reqAccountSummary(req_id, 'All', TAGS)
                 await asyncio.wait_for(future, timeout=self._request_timeout())
-                if errors or state['overflow'] or state['invalid'] or not state['ended'] or not self._hooks_intact():
+                if (errors or state['overflow'] or state['invalid'] or not state['ended'] or not self._hooks_intact()
+                        or self.decoder_guard.failed):
                     raise TradingConnectionError('Broker account summary failed or exceeded the observation limit')
                 accounts_after = list(await self._bounded_call(self.client.managed_accounts,
                     timeout_message='Account summary account revalidation timed out',
@@ -229,13 +222,20 @@ class AccountSummaryObserver:
                     '(exception=%s, rows=%s, ended=%s, invalid=%s, broker_errors=%s)',
                     type(exc).__name__, len(state['rows']), state['ended'], state['invalid'], len(errors),
                 )
+                if isinstance(exc, TimeoutError):
+                    raise TradingConnectionError('Broker account summary request timed out') from None
+                if errors or state['overflow'] or state['invalid'] or self.decoder_guard.failed:
+                    raise TradingConnectionError(
+                        'Broker account summary failed or exceeded the observation limit'
+                    ) from None
                 raise TradingConnectionError('Broker account summary observation failed') from None
             finally:
                 # Keep the ID reserved for this client, so a late callback can
                 # never leak into ib_async's shared account-summary cache.
                 self.owned[req_id] = None
-                if future is not None and self.ib.wrapper._futures.get(req_id) is future:
-                    self.ib.wrapper._endReq(req_id)
+                current = self.ib.wrapper.requests.get(request_key)
+                if future is not None and current is not None and current.future is future:
+                    self.ib.wrapper.requests.cancel(request_key, 'account summary request retired', sent=sent)
                 try:
                     if (sent and self.client.is_connected() and self.client.ib is self.ib
                             and self.client._session_generation == generation):

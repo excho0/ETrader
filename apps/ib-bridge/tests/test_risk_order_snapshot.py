@@ -33,17 +33,19 @@ def client_with_snapshot(snapshot_fn, local):
 async def test_malformed_open_order_callback_rejects_partial_risk_snapshot(caplog):
     client = client_with_snapshot(None, [])
     decoder = client.ib.client.decoder
-    original = decoder.handlers[5]
+    original = decoder._protoDispatch[5]
 
     async def snapshot():
-        decoder.interpret(['5', '88', 'PRIVATE_MALFORMED_OPEN_ORDER'])
+        proto = decoder._protoDispatch[5].protoClass()
+        proto.contract.symbol = 'PRIVATE_MALFORMED_OPEN_ORDER'
+        decoder.processProtoBuf(5, proto.SerializeToString())
         return []
 
     client.ib.reqAllOpenOrdersAsync = snapshot
     with pytest.raises(TradingValidationError, match='snapshot failed'):
         await client.risk_open_trades()
     assert 'PRIVATE_MALFORMED' not in caplog.text
-    assert decoder.handlers[5] is original
+    assert decoder._protoDispatch[5] is original
 
 
 async def test_snapshot_adds_other_client_order_without_losing_pending_local_order():

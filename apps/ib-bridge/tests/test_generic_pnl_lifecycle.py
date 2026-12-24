@@ -82,7 +82,7 @@ async def test_failed_subscription_request_does_not_leak_exception(monkeypatch):
     with pytest.raises(TradingValidationError, match='request failed') as error:
         await client.observe_generic_pnl_single(account='DU123', model_code='', con_id=42)
     assert 'PRIVATE_REQUEST' not in ''.join(traceback.format_exception(error.value))
-    assert error.value.__context__ is None and canceled == [101]
+    assert error.value.__context__ is None and canceled == []
 
 
 def test_generic_pnl_endpoint_requires_read_scope():
