@@ -144,8 +144,9 @@ async def test_observation_matches_reference_and_account_without_resolving(journ
     async def accounts(): return ["DU123"]
     async def trades(): return [trade("DU123", reference + "-0"), trade("DU999", reference + "-0"),
                                 trade("DU123", reference + "-9")]
-    async def fills(*, account):
+    async def fills(*, account, include_completed_orders=False):
         assert account == "DU123"
+        assert include_completed_orders is True
         return [fill("DU123", reference + "-0", "ok"), fill("DU999", reference + "-0", "wrong")], False
     service = TradingService(Settings(env="test"))
     service._client = SimpleNamespace(managed_accounts=accounts, risk_open_trades=trades, request_execution_snapshot=fills,
@@ -157,6 +158,33 @@ async def test_observation_matches_reference_and_account_without_resolving(journ
     assert "Missing records do not prove" in observed.notice
     with pytest.raises(TradingValidationError, match="unresolved"):
         journal.replay("order", request(), account="DU123")
+
+
+async def test_observation_includes_only_account_and_reference_matched_completed_orders(journal_db):
+    from app.services.bounded_execution_collector import BoundedExecutions, CompletedOrderRecord
+
+    journal.begin("order", request(), account="DU123")
+    reference = journal.broker_reference("order", request())
+    async def accounts(): return ["DU123"]
+    async def no_open_orders(): return []
+    async def snapshot(*, account, include_completed_orders=False):
+        assert account == "DU123" and include_completed_orders is True
+        return BoundedExecutions((), 0, False, completed_orders=(
+            CompletedOrderRecord("DU123", 11, 110, 1, reference + "-0", 123, "Filled"),
+            CompletedOrderRecord("DU999", 12, 120, 1, reference + "-0", 124, "Cancelled"),
+            CompletedOrderRecord("DU123", 13, 130, 1, reference + "-9", 125, "Filled"),
+        )), True
+    service = TradingService(Settings(env="test"))
+    service._client = SimpleNamespace(managed_accounts=accounts, risk_open_trades=no_open_orders,
+        request_execution_snapshot=snapshot, _session_generation=1, is_connected=lambda: True)
+    observed = await service.observe_unresolved_submission("req-1")
+    assert len(observed.completed_orders) == 1
+    row = observed.completed_orders[0]
+    assert row.source == "completed" and row.order_id == "11" and row.status == "Filled"
+    assert observed.completed_orders_observed_at_least == 0 and not observed.completed_orders_truncated
+    assert len(journal.unresolved().intents) == 1
+    with pytest.raises(TradingValidationError, match="unresolved"):
+        journal.begin("order", request("new-id"), account="DU123")
 
 
 async def test_observation_rejects_wrong_account(journal_db):
@@ -190,7 +218,7 @@ async def test_observation_rejects_reconnect_during_snapshot(journal_db):
     async def trades():
         client._session_generation += 1
         return []
-    async def fills(*, account): return [], False
+    async def fills(*, account, include_completed_orders=False): return [], False
     client = SimpleNamespace(managed_accounts=accounts, risk_open_trades=trades, request_execution_snapshot=fills,
                              _session_generation=1, is_connected=lambda: True)
     service = TradingService(Settings(env="test"))
@@ -429,7 +457,7 @@ async def test_unresolved_observation_rejects_account_change_without_reconnect(j
         calls += 1
         return ["DU123"] if calls == 1 else ["DU123", "DU999"]
     async def empty(): return []
-    async def execution_snapshot(*, account): return [], False
+    async def execution_snapshot(*, account, include_completed_orders=False): return [], False
     service = TradingService(Settings(env="test"))
     service._client = SimpleNamespace(managed_accounts=accounts, risk_open_trades=empty,
                                        request_execution_snapshot=execution_snapshot,
@@ -449,7 +477,7 @@ async def test_isolated_history_does_not_resolve_missing_cached_submission(journ
     contract = SimpleNamespace(secType='STK', conId=123, symbol='AAPL', currency='USD', multiplier='1')
     async def accounts(): return ['DU123']
     async def empty(): return []
-    async def snapshot(*, account):
+    async def snapshot(*, account, include_completed_orders=False):
         return BoundedExecutions((SimpleNamespace(execution=execution, contract=contract),), 1, False), True
     service = TradingService(Settings(env='test'))
     service._client = SimpleNamespace(managed_accounts=accounts, risk_open_trades=empty, open_trades=empty, fills=empty,

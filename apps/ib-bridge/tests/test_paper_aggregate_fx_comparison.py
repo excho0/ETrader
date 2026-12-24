@@ -3,6 +3,7 @@ import json
 
 import pytest
 from ib_async import IB
+from ib_async._requests import ReqIdKey
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
@@ -133,7 +134,7 @@ async def test_redacted_comparison_preserves_scope_and_ambiguity(scenario, categ
         secret not in json.dumps(result) for secret in ("DUSECRET", "EUR", "10.0", "PRIVATE")
     )
     assert client.cancelled == [("multi", 121), ("summary", 122)] and not client.connected
-    assert 122 not in client.ib.wrapper._futures and 122 not in client.ib.wrapper._results
+    assert not client.ib.wrapper.requests.answering(ReqIdKey(122))
 
 
 @pytest.mark.parametrize(
@@ -167,14 +168,14 @@ async def test_timeout_and_cancellation_cleanup_summary_and_disconnect():
             cfg, explicit_client_id="47994", client_factory=lambda _: client
         )
     assert client.cancelled == [("multi", 121), ("summary", 122)] and not client.connected
-    assert 122 not in client.ib.wrapper._futures
+    assert not client.ib.wrapper.requests.answering(ReqIdKey(122))
     client = Gateway(cfg, scenario="cancel")
     task = asyncio.create_task(
         inspect_paper_aggregate_fx_comparison(
             cfg, explicit_client_id="47994", client_factory=lambda _: client
         )
     )
-    while 122 not in client.ib.wrapper._futures:
+    while not client.ib.wrapper.requests.answering(ReqIdKey(122)):
         await asyncio.sleep(0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

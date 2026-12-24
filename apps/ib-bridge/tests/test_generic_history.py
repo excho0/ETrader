@@ -47,6 +47,44 @@ async def test_history_rejects_ambiguous_and_combo_results():
         await client.generic_contract_history(query)
 
 
+@pytest.mark.asyncio
+async def test_fop_history_accepts_only_exact_cme_event_contract_returned_as_ec():
+    from app.core.errors import TradingValidationError
+
+    client = IBGatewayClient(Settings(env="test"))
+    client._session_generation = 1
+
+    async def connected():
+        return None
+
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    contract = Contract(secType="EC", conId=123, symbol="NQ", currency="USD", exchange="CME",
+                        tradingClass="ECNQ", lastTradeDateOrContractMonth="202701", strike=20000,
+                        right="C", multiplier="100")
+    requested = []
+
+    async def history(resolved, **kwargs):
+        requested.append(resolved.conId)
+        return []
+
+    async def discover(_query):
+        return [ContractDetails(contract=contract, eventContract1="event metadata")]
+
+    client.request_historical_bars = history
+    client.discover_contracts = discover
+    query = GenericHistoryRequest(contract=ContractDiscoveryRequest(
+        sec_type="FOP", con_id=123, symbol="NQ", exchange="CME", currency="USD",
+        trading_class="ECNQ", expiry="202701", strike=20000, right="C", multiplier="100"))
+    resolved, _ = await client.generic_contract_history(query)
+    assert resolved.secType == "EC" and requested == [123]
+
+    contract.tradingClass = "NQ"
+    with pytest.raises(TradingValidationError, match="identity"):
+        await client.generic_contract_history(query)
+    assert requested == [123]
+
+
 @pytest.mark.parametrize('sec_type', ['NEWS', 'FUT+CONTFUT'])
 async def test_generic_history_rejects_discovery_only_selectors(sec_type):
     client = IBGatewayClient(Settings(env='test'))
@@ -65,14 +103,19 @@ async def test_generic_history_rejects_discovery_only_selectors(sec_type):
 async def test_generic_history_routes_each_advertised_security_type(sec_type):
     client = IBGatewayClient(Settings(env="test"))
     client._session_generation = 1
-    contract = Contract(secType=sec_type, conId=123, symbol="XYZ", currency="USD", exchange="SMART")
+    is_returned_event_type = sec_type == "EC"
+    request_sec_type = "FOP" if is_returned_event_type else sec_type
+    exchange = "CME" if is_returned_event_type else "SMART"
+    trading_class = "ECNQ" if is_returned_event_type else "XYZ"
+    contract = Contract(secType=sec_type, conId=123, symbol="XYZ", currency="USD", exchange=exchange,
+                        tradingClass=trading_class)
     requested = []
 
     async def connected():
         return None
 
     async def discover(query):
-        return [ContractDetails(contract=contract)]
+        return [ContractDetails(contract=contract, eventContract1="event metadata" if is_returned_event_type else "")]
 
     async def history(requested_contract, **kwargs):
         requested.append(requested_contract.secType)
@@ -83,7 +126,8 @@ async def test_generic_history_routes_each_advertised_security_type(sec_type):
     client.discover_contracts = discover
     client.request_historical_bars = history
     query = GenericHistoryRequest(contract=ContractDiscoveryRequest(
-        con_id=123, sec_type=sec_type, exchange="SMART"))
+        con_id=123, sec_type=request_sec_type, exchange=exchange,
+        trading_class=trading_class if is_returned_event_type else ""))
     resolved, bars = await client.generic_contract_history(query)
 
     assert resolved.secType == sec_type

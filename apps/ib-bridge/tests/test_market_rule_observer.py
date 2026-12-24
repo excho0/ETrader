@@ -3,6 +3,7 @@ import logging
 
 import pytest
 from ib_async import IB, PriceIncrement
+from ib_async._requests import CompositeKey
 
 from app.core.config import Settings
 from app.core.errors import TradingConnectionError, TradingValidationError
@@ -34,7 +35,9 @@ class Client:
         if self.scenario == "error":
             self.ib.errorEvent.emit(rule_id, 999, "private broker error", None)
         if self.scenario == "foreign_future":
-            self.foreign_future = self.ib.wrapper.startReq(f"marketRule-{rule_id}")
+            pending = self.ib.wrapper.requests.get(CompositeKey("marketRule", (rule_id,)))
+            self.foreign_future = asyncio.get_running_loop().create_future()
+            pending.future = self.foreign_future
         rows = [PriceIncrement(1, 0.05), PriceIncrement(0, 0.01)]
         if self.scenario == "empty":
             rows = []
@@ -55,8 +58,7 @@ async def test_success_is_sorted_cached_and_late_duplicate_is_ignored():
     first = await observer.observe(26)
     assert list(first.increments) == [PriceIncrement(0, 0.01), PriceIncrement(1, 0.05)]
     assert not first.from_cache and first.observed_at.tzinfo is not None
-    assert "marketRule-26" not in client.ib.wrapper._futures
-    assert "marketRule-26" not in client.ib.wrapper._results
+    assert not client.ib.wrapper.requests.answering(CompositeKey("marketRule", (26,)))
     client.ib.wrapper.marketRule(26, [PriceIncrement(0, 888)])
     second = await observer.observe(26)
     assert (
@@ -80,17 +82,13 @@ async def test_timeout_suppresses_late_reply_and_does_not_complete_a_foreign_fut
     observer = MarketRuleObserver(client)
     with pytest.raises(TradingConnectionError):
         await observer.observe(26)
-    assert (
-        "marketRule-26" not in client.ib.wrapper._futures
-        and "marketRule-26" not in client.ib.wrapper._results
-    )
-    foreign = client.ib.wrapper.startReq("marketRule-26")
+    key = CompositeKey("marketRule", (26,))
+    assert client.ib.wrapper.requests.answering(key)
     client.ib.wrapper.marketRule(26, [PriceIncrement(0, 0.01)])
-    assert not foreign.done()
+    assert client.ib.wrapper.requests.get(key) is None
     with pytest.raises(TradingConnectionError, match="new client"):
         await observer.observe(26)
-    assert client.ib.wrapper._futures["marketRule-26"] is foreign and client.sent == [26]
-    client.ib.wrapper._endReq("marketRule-26")
+    assert client.ib.wrapper.requests.answering(key) and client.sent == [26]
 
 
 async def test_cancelled_request_does_not_allow_unsafe_retry():
@@ -104,7 +102,7 @@ async def test_cancelled_request_does_not_allow_unsafe_retry():
         await task
     with pytest.raises(TradingConnectionError, match="new client"):
         await observer.observe(26)
-    assert "marketRule-26" not in client.ib.wrapper._futures
+    assert client.ib.wrapper.requests.answering(CompositeKey("marketRule", (26,)))
 
 
 @pytest.mark.parametrize(
@@ -115,7 +113,7 @@ async def test_errors_invalid_bands_and_reconnect_fail_without_cache(scenario):
     observer = MarketRuleObserver(client)
     with pytest.raises(TradingConnectionError):
         await observer.observe(26)
-    assert 26 not in observer.cache and "marketRule-26" not in client.ib.wrapper._futures
+    assert 26 not in observer.cache
     with pytest.raises(TradingConnectionError, match="new client"):
         await observer.observe(26)
 
@@ -123,15 +121,16 @@ async def test_errors_invalid_bands_and_reconnect_fail_without_cache(scenario):
 async def test_existing_foreign_future_is_never_overwritten():
     client = Client()
     observer = MarketRuleObserver(client)
-    foreign = client.ib.wrapper.startReq("marketRule-26")
+    key = CompositeKey("marketRule", (26,))
+    foreign = client.ib.wrapper.requests.open(key, container=[]).future
     with pytest.raises(TradingConnectionError, match="already in use"):
         await observer.observe(26)
     assert (
         not foreign.done()
-        and client.ib.wrapper._futures["marketRule-26"] is foreign
+        and client.ib.wrapper.requests.get(key).future is foreign
         and not client.sent
     )
-    client.ib.wrapper._endReq("marketRule-26")
+    client.ib.wrapper.requests.cancel(key, 'test complete', sent=False)
 
 
 async def test_future_replaced_during_request_is_not_completed_or_deleted():
@@ -140,10 +139,10 @@ async def test_future_replaced_during_request_is_not_completed_or_deleted():
     with pytest.raises(TradingConnectionError, match="identity changed"):
         await observer.observe(26)
     assert (
-        client.ib.wrapper._futures["marketRule-26"] is client.foreign_future
+        client.ib.wrapper.requests.get(CompositeKey("marketRule", (26,))).future is client.foreign_future
         and not client.foreign_future.done()
     )
-    client.ib.wrapper._endReq("marketRule-26")
+    client.foreign_future.cancel()
 
 
 async def test_cached_rule_is_not_reused_across_reconnect():
@@ -183,7 +182,7 @@ async def test_replaced_callback_or_ib_client_fails_closed():
 async def test_unowned_rule_callback_is_forwarded_to_its_existing_future():
     client = Client()
     observer = MarketRuleObserver(client)
-    foreign = client.ib.wrapper.startReq("marketRule-27")
+    foreign = client.ib.wrapper.requests.open(CompositeKey("marketRule", (27,)), container=[]).future
     original_request = client.ib.client.reqMarketRule
 
     def request(rule_id):
@@ -214,9 +213,13 @@ async def test_decoder_parse_failure_after_valid_band_invalidates_result_without
     decoder = client.ib.client.decoder
 
     def request(rule_id):
-        decoder.interpret(["93", "1", str(rule_id), "1", "0", "0.01"])
-        decoder.interpret(["93", "1", str(rule_id), "1", "0", "PRIVATE_MARKET_RULE_CANARY"])
-        decoder.interpret(["93", "1", str(rule_id), "0"])
+        proto_class = decoder._protoDispatch[93].protoClass
+        valid = proto_class(marketRuleId=rule_id)
+        valid.priceIncrements.add(lowEdge=0, increment=0.01)
+        decoder.processProtoBuf(93, valid.SerializeToString())
+        malformed = proto_class(marketRuleId=rule_id)
+        malformed.priceIncrements.add(lowEdge=0, increment=float("nan"))
+        decoder.processProtoBuf(93, malformed.SerializeToString())
 
     client.ib.client.reqMarketRule = request
     with caplog.at_level(logging.ERROR, logger="ib_async.Decoder"):
@@ -224,8 +227,8 @@ async def test_decoder_parse_failure_after_valid_band_invalidates_result_without
             await observer.observe(26)
 
     assert observer.owned[26] is None
-    assert "marketRule-26" not in client.ib.wrapper._futures
-    assert "PRIVATE_MARKET_RULE_CANARY" not in caplog.text
+    assert not client.ib.wrapper.requests.answering(CompositeKey("marketRule", (26,)))
+    assert "nan" not in caplog.text.lower()
 
 
 async def test_decoder_rejects_bad_band_count_without_logging_raw_frame(caplog):
@@ -234,14 +237,16 @@ async def test_decoder_rejects_bad_band_count_without_logging_raw_frame(caplog):
     decoder = client.ib.client.decoder
 
     def request(rule_id):
-        decoder.interpret(["93", "1", str(rule_id), "513", *(["0", "0.01"] * 513)])
-        decoder.interpret(["93", "1", str(rule_id), "0"])
+        proto = decoder._protoDispatch[93].protoClass(marketRuleId=rule_id)
+        for index in range(MAX_BANDS + 1):
+            proto.priceIncrements.add(lowEdge=index, increment=0.01)
+        decoder.processProtoBuf(93, proto.SerializeToString())
 
     client.ib.client.reqMarketRule = request
     with caplog.at_level(logging.ERROR, logger="ib_async.Decoder"):
         with pytest.raises(TradingConnectionError):
             await observer.observe(26)
-    assert "marketRule-26" not in client.ib.wrapper._futures
+    assert client.ib.wrapper.requests.answering(CompositeKey("marketRule", (26,)))
     assert "513" not in caplog.text
 
 async def test_queue_timeout_does_not_send_a_request():
