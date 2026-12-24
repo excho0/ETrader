@@ -317,6 +317,63 @@ async def test_existing_active_market_data_subscription_is_not_replaced():
 
 
 @pytest.mark.asyncio
+async def test_ib_async_31_subscription_registry_is_used_for_market_data_identity():
+    from ib_async import Contract, IB
+    from ib_async._subscriptions import MktDataSub
+
+    client = IBGatewayClient(Settings(env='test', ib_market_data_timeout_seconds=0.05))
+    ib = IB()
+    contract = Contract(conId=10, secType='STK', symbol='ABC', exchange='SMART', currency='USD')
+    cancelled = []
+    ib.reqMarketDataType = lambda _market_data_type: None
+    ib.client.cancelMktData = lambda req_id: cancelled.append(req_id)
+
+    async def connected():
+        return None
+
+    def request(*_args, **_kwargs):
+        ticker = ib.wrapper.subscriptions.get_or_create_ticker(contract)
+        ticker.bid = 99.0
+        ticker.ask = 101.0
+        ib.wrapper.subscriptions.add(MktDataSub(reqId=22, contract=contract, ticker=ticker))
+        return ticker
+
+    ib.reqMktData = request
+    client.ensure_connected = connected
+    client._ib = ib
+
+    result = await client.request_market_data(contract, market_data_type=3)
+
+    assert result.bid == 99.0 and result.ask == 101.0
+    assert cancelled == [22]
+    assert ib.wrapper.subscriptions.ticker_for_contract(contract) is None
+
+
+@pytest.mark.asyncio
+async def test_ib_async_31_missing_market_data_subscription_id_fails_closed():
+    from ib_async import Contract, IB, Ticker
+    from app.core.errors import TradingConnectionError
+
+    client = IBGatewayClient(Settings(env='test'))
+    ib = IB()
+    contract = Contract(conId=10, secType='STK', symbol='ABC', exchange='SMART', currency='USD')
+    cancelled = []
+    ib.reqMarketDataType = lambda _market_data_type: None
+    ib.reqMktData = lambda *_args, **_kwargs: Ticker(contract=contract)
+    ib.cancelMktData = lambda _contract: cancelled.append(_contract)
+    client._ib = ib
+
+    async def connected():
+        return None
+
+    client.ensure_connected = connected
+
+    with pytest.raises(TradingConnectionError, match='subscription identity'):
+        await client.request_market_data(contract, market_data_type=3)
+    assert cancelled == [contract]
+
+
+@pytest.mark.asyncio
 async def test_delayed_fallback_notice_does_not_prevent_later_ticks():
     import asyncio
     from eventkit import Event
