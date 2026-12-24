@@ -36,7 +36,7 @@ def test_checked_in_broker_examples_default_to_read_only():
     assert production["IB_EXECUTION_OBSERVER_CLIENT_ID"] != production["IB_CLIENT_ID"]
 
 
-def _resolved_config(broker_profile: str) -> dict:
+def _resolved_config(broker_profile: str, compose_env_file: Path | None = None) -> dict:
     with tempfile.TemporaryDirectory() as temp_dir:
         runtime_env = Path(temp_dir) / "bridge.env"
         tws_env = Path(temp_dir) / "ib-tws.env"
@@ -59,7 +59,7 @@ def _resolved_config(broker_profile: str) -> dict:
         result = subprocess.run(
             [
                 "docker", "compose", "--project-directory", str(ROOT),
-                "--env-file", str(ROOT / ".env.production.example"),
+                "--env-file", str(compose_env_file or ROOT / ".env.production.example"),
                 "-f", str(ROOT / "docker-compose.yml"),
                 "-f", str(ROOT / "docker-compose.production.yml"),
                 "--profile", "mcp", "--profile", broker_profile,
@@ -75,6 +75,23 @@ def _resolved_config(broker_profile: str) -> dict:
     if result.returncode != 0:
         raise AssertionError("Production Compose model did not validate")
     return json.loads(result.stdout)
+
+
+def test_production_compose_requires_execution_observer_client_id(tmp_path):
+    template = (ROOT / ".env.production.example").read_text(encoding="utf-8")
+    without_observer = "\n".join(
+        line for line in template.splitlines()
+        if not line.startswith("IB_EXECUTION_OBSERVER_CLIENT_ID=")
+    ) + "\n"
+    env_file = tmp_path / "production.env"
+    env_file.write_text(without_observer, encoding="utf-8")
+
+    try:
+        _resolved_config("tws", env_file)
+    except AssertionError as exc:
+        assert "Production Compose model did not validate" in str(exc)
+    else:
+        raise AssertionError("Production Compose accepted a missing execution observer client ID")
 
 
 def test_production_broker_credentials_must_be_provided_outside_the_checkout(tmp_path):
@@ -169,7 +186,7 @@ def test_tws_production_profile_forces_loopback_and_safe_bridge_policy():
         "ENV": "prod", "AUTH_ENABLED": "true", "MCP_HTTP_LOCALHOST_AUTH_BYPASS": "false",
         "MCP_STDIO_AUTH_BYPASS": "false", "IB_BROKER_BACKEND": "tws", "IB_TARGET_MODE": "paper", "IB_READ_ONLY": "true",
         "IB_CLIENT_ID": "11",
-        "IB_EXECUTION_OBSERVER_CLIENT_ID": "12",
+        "IB_EXECUTION_OBSERVER_CLIENT_ID": interpolation["IB_EXECUTION_OBSERVER_CLIENT_ID"],
         "IB_PAPER_ACCOUNT": interpolation["IB_PAPER_ACCOUNT"],
         "ALLOW_PAPER_ORDERS": "false", "ALLOW_LIVE_ORDERS": "false",
         "ENABLE_PAPER_MARGIN_PREVIEW": "false", "RISK_ALLOW_ORDERS_WITHOUT_QUOTE": "false",

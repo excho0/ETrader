@@ -11,6 +11,7 @@ import os
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
+from ib_async._requests import ReqIdKey
 from app.services.ib_client import IBGatewayClient
 from app.services.risk.fx_observation_comparison import compare_fx_observations
 from scripts.paper_ledger_observation_smoke import _validate_settings
@@ -96,7 +97,10 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
         request_id = ib.client.getReqId()
         if not isinstance(request_id, int) or isinstance(request_id, bool) or request_id <= 0:
             raise TradingValidationError('Invalid account observation request identity')
-        future = ib.wrapper.startReq(request_id)
+        request_key = ReqIdKey(request_id)
+        if ib.wrapper.requests.answering(request_key):
+            raise TradingValidationError('Account observation request ID is already active')
+        future = ib.wrapper.requests.open(request_key).future
         sent = True
         ib.client.reqAccountUpdatesMulti(request_id, accounts[0], '', ledger_only)
         await asyncio.wait_for(future, timeout=settings.ib_request_timeout_seconds)
@@ -118,6 +122,8 @@ async def inspect_paper_account_multi(settings: Settings, *, explicit_client_id:
         try:
             if sent and request_id is not None and client.is_connected():
                 ib.client.cancelAccountUpdatesMulti(request_id)
+            if request_id is not None:
+                ib.wrapper.requests.withdraw(ReqIdKey(request_id))
         finally:
             try:
                 if listener is not None:

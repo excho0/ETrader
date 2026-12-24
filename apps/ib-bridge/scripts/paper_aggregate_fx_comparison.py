@@ -15,6 +15,7 @@ from ib_async import AccountValue
 
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
+from ib_async._requests import ReqIdKey
 from app.services.account_multi_observer import MAX_ROWS
 from app.services.ib_client import IBGatewayClient
 from app.services.risk.fx_observation_comparison import compare_account_value_rows
@@ -87,10 +88,11 @@ async def inspect_paper_aggregate_fx_comparison(settings: Settings, *, explicit_
         ib.errorEvent.connect(listener)
         summary_id = ib.client.getReqId()
         if (not isinstance(summary_id, int) or isinstance(summary_id, bool) or summary_id <= 0
-                or summary_id in observer.owned or summary_id in ib.wrapper._futures
-                or summary_id in ib.wrapper._results):
+                or summary_id in observer.owned
+                or ib.wrapper.requests.answering(ReqIdKey(summary_id))):
             raise TradingValidationError('Aggregate ledger request identity is invalid or reused')
-        future = ib.wrapper.startReq(summary_id)
+        request_key = ReqIdKey(summary_id)
+        future = ib.wrapper.requests.open(request_key).future
         sent = True
         ib.client.reqAccountSummary(summary_id, 'All', '$LEDGER:ALL')
         await asyncio.wait_for(future, timeout=settings.ib_request_timeout_seconds)
@@ -122,8 +124,8 @@ async def inspect_paper_aggregate_fx_comparison(settings: Settings, *, explicit_
                 'notice': 'Aggregate rows are not attributed to the selected account; agreement proves neither coverage nor readiness.'}
     finally:
         try:
-            if future is not None and summary_id is not None and ib.wrapper._futures.get(summary_id) is future:
-                ib.wrapper._endReq(summary_id)
+            if summary_id is not None:
+                ib.wrapper.requests.withdraw(ReqIdKey(summary_id))
             if sent and summary_id is not None and client.is_connected():
                 ib.client.cancelAccountSummary(summary_id)
         finally:
