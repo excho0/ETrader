@@ -564,8 +564,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 00a5f21f1353e74eaa119795104b7553b66b0d1a \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:2af4df3e73ed8171cff3712019e567b388ad8e07c8eee86cc13994c25ac2981a \
+  --expected-revision a36ee031ed22e18d7155b337db6c4a6b5aa156a2 \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:90479b37baa12bd08890430ced07a0f3923be0cffe0d680e037e6a8c5584d852 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
