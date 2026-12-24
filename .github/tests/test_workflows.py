@@ -27,6 +27,13 @@ def test_bridge_ci_avoids_duplicate_push_runs_for_pull_request_branches() -> Non
     assert 'pull_request' in triggers
 
 
+def test_repository_automation_uses_bridge_pytest_configuration() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
+    step = next(item for item in workflow['jobs']['test']['steps']
+                if item.get('name') == 'Test repository automation')
+    assert step['run'] == 'uv run python -m pytest -q -c pyproject.toml ../../.github/tests'
+
+
 def test_image_checks_change_only_for_runtime_or_build_inputs() -> None:
     workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'bridge-ci.yml').read_text())
     job = workflow['jobs']['test']
