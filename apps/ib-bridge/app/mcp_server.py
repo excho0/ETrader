@@ -1035,7 +1035,8 @@ async def qualify_stock_contract(
     title="Instrument Quote",
     description=(
         "Fetch a market quote using the current product adapter. This is the generic quote "
-        "entrypoint for supported products, including stocks and forex."
+        "entrypoint for supported products, including stocks and forex. `quote_available` may "
+        "reflect last or close data only; inspect `has_two_sided_market` before treating it as a bid/ask quote."
     ),
     annotations=READ_ONLY,
     structured_output=True,
