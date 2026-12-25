@@ -8,6 +8,8 @@ def test_contract_capabilities_are_conservative_and_distinguish_combos():
     assert items['OPT'].option_greeks == 'conditional'
     assert items['BAG'].explicit_combo_quote == 'conditional'
     assert items['BAG'].generic_quote == items['BAG'].generic_history == 'unsupported'
+    assert any('legged price estimate' in note and 'not an IBKR BAG quote' in note
+               for note in items['BAG'].notes)
     assert items['CONTFUT'].generic_quote == 'unsupported'
     assert all(item.live_execution == 'blocked' for item in response.products)
     assert all(item.guarded_paper_execution == 'unsupported' for item in response.products if item.sec_type not in {'STK', 'CASH'})

@@ -8,51 +8,44 @@ Never assume a Paper account's balances or positions describe a live account.
 
 For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
-runtime gate. The active bridge is connected to Paper on source revision
-`00a5f21f1353e74eaa119795104b7553b66b0d1a`. Application read-only mode is on,
-and Paper and LIVE order submission are disabled. The configured Paper account
-matched the sole managed account visible to the authenticated bridge. Complete
-broker state, account-value freshness, and account-wide FX valuation remain
-unverified.
+runtime gate.
 
-## Current runtime and rollout status — 2026-12-24 (Asia/Jerusalem)
+## Current runtime and rollout status — 2026-12-25 (Asia/Jerusalem)
 
-Authenticated bridge health reports Paper target and connected Paper mode with
-one managed account visible. A request-scoped risk read reports one visible
-position and zero visible open orders. The configured Paper account matched
-the sole managed account visible to the authenticated bridge, with no account
-identifier recorded here. A bounded seven-day execution snapshot returned
-zero observations with `history_complete=false`. Reconciliation remains
-incomplete. Account-value freshness and account-wide FX valuation are
-unverified.
+Authenticated bridge health reports a connected Paper session. Docker confirms
+that the active bridge runs image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:90479b37baa12bd08890430ced07a0f3923be0cffe0d680e037e6a8c5584d852`,
+source revision `a36ee031ed22e18d7155b337db6c4a6b5aa156a2`. A request-scoped
+account-risk read returned one visible position and zero visible open orders.
+The portfolio risk snapshot still fails because this image uses a legacy
+`ib_async` market-data registry attribute.
 
-The active bridge image is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:2af4df3e73ed8171cff3712019e567b388ad8e07c8eee86cc13994c25ac2981a`,
-with source revision `00a5f21f1353e74eaa119795104b7553b66b0d1a`. Its policy is
-`IB_READ_ONLY=true`, `ALLOW_PAPER_ORDERS=false`, and
-`ALLOW_LIVE_ORDERS=false`; both Paper and LIVE submission are disabled and
-unconfigured. TWS is healthy on
+PR [#961](https://github.com/excho0/ETrader/pull/961) merged to `dev` at
+[`b57b33c3cefec6df4c1132fadfb9ec5226368a54`](https://github.com/excho0/ETrader/commit/b57b33c3cefec6df4c1132fadfb9ec5226368a54).
+Post-merge Bridge CI and CodeQL passed. The published, digest-pinned candidate
+is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:29eb5ceed92abc2765a637a023693201eede37789f2d26f0ea91aa7b178a48b9`.
+It has been pulled and verified locally, but has not been deployed.
+
+Paper order submission is disabled and unconfigured. LIVE submission is
+disabled, broker-value freshness is unverified, reconciliation reports incomplete state,
+and daily exposure accounting is unavailable. No account identifier or
+monetary value is recorded here. Do not describe the service as
+production-ready or enable LIVE based on connectivity or a single account
+summary.
+
+TWS remains on image
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
 with OCI version 10.50. Its container environment reports
 `READ_ONLY_API=yes`. A prior inspection found `ReadOnlyApi=no` in the saved TWS
-configuration, so the broker-side persisted setting remains unverified.
-
-PR #721 merged to `dev` as
-[`a36ee031ed22e18d7155b337db6c4a6b5aa156a2`](https://github.com/excho0/ETrader/commit/a36ee031ed22e18d7155b337db6c4a6b5aa156a2).
-Post-merge Bridge CI and CodeQL passed. The tested multi-platform image was
-published as
-`ghcr.io/excho0/etrader/ib-bridge@sha256:90479b37baa12bd08890430ced07a0f3923be0cffe0d680e037e6a8c5584d852`.
-Its SLSA provenance and SPDX SBOM attestations verify for this source commit.
-A disposable read-only Paper canary passed selected REST and MCP reads against
-the active TWS 10.50 session. This did not test the TWS 10.53.1c image.
-
-PR #725 is Draft at head
-[`7ae78fff162b102d58541a5098af08b7b3c277bb`](https://github.com/excho0/ETrader/pull/725)
-. Its `test`, `Analyze Python`, `CodeQL`, and `triage` checks pass on the
-refreshed head. The signed TWS 10.53.1c candidate remains unstarted at digest
+configuration, so the persisted broker-side setting remains unverified. The
+signed TWS 10.53.1c candidate remains unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
-Keep #725 Draft until the exact bridge/TWS pair receives supervised, read-only
-Paper verification and independent account, data, and reconciliation checks.
+PR [#725](https://github.com/excho0/ETrader/pull/725) remains Draft at head
+`79d6e973110efe252221808896e5cabba89712bb`. Its current `test`, `Analyze Python`,
+`CodeQL`, and `triage` checks pass. Keep it Draft until the exact bridge/TWS
+pair receives supervised, read-only Paper verification and independent
+account, data, and reconciliation checks.
 
 The loaded `etrader-compose.service` is generated by NixOS. Its current wrapper
 uses the base and Production Compose files from
@@ -62,13 +55,9 @@ privileged metadata check as root-owned mode `0600`; the running TWS container
 has `RDP_PASSWORD` and no legacy `PASSWD` variable. No secret value was read.
 
 RDP is bound to the host's loopback at `127.0.0.1:3370`. A remote Remmina
-client must use the SSH local forward described below and connect to
-`127.0.0.1:13390`. Keep RDP private and do not expose port `3370` publicly.
-
-Do not describe this service as production-ready or enable LIVE while account
-identity, complete broker state, data freshness, FX valuation, and the open
-execution-risk issues remain unverified. No broker order or cancellation was
-sent for these checks.
+client can use the SSH local forward described below and connect to
+`127.0.0.1:13370`. Keep RDP private and do not expose port `3370` publicly.
+No broker order or cancellation was sent for these checks.
 
 ## Historical candidate and rollout status — 2026-12-22 (Asia/Jerusalem)
 
