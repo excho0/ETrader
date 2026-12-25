@@ -744,6 +744,58 @@ class TradingService:
                     signed_quantity=signed_quantities[index] if index in filled_indices else 0.0,
                 )
 
+            def estimate_legged_price(filled_indices: set[int]) -> tuple[float | None, str | None, float | None]:
+                """Estimate a legged top-of-book combo price only from compatible live sized quotes."""
+                if len(leg_quotes) != len(query.legs) or not filled_indices:
+                    return None, None, None
+                combo_currency = str(contract.currency or "").strip().upper()
+                if not combo_currency:
+                    return None, None, None
+                try:
+                    multipliers = [Decimal(leg.multiplier) for leg in legs]
+                except (InvalidOperation, TypeError, ValueError):
+                    return None, None, None
+                if (len(multipliers) != len(query.legs)
+                        or any(not multiplier.is_finite() or multiplier <= 0 for multiplier in multipliers)
+                        or any(multiplier != multipliers[0] for multiplier in multipliers[1:])
+                        or any(leg.currency.strip().upper() != combo_currency for leg in legs)):
+                    return None, None, None
+                signed_prices: list[Decimal] = []
+                try:
+                    for index in sorted(filled_indices):
+                        quote = leg_quotes[index]
+                        if quote.data_mode != "live":
+                            return None, None, None
+                        if (quote.bid is None or quote.ask is None or quote.bid_size is None
+                                or quote.ask_size is None or quote.bid > quote.ask):
+                            return None, None, None
+                        signed_quantity = signed_quantities[index]
+                        if signed_quantity > 0:
+                            if quote.ask_size < signed_quantity:
+                                return None, None, None
+                            price = Decimal(str(quote.ask))
+                        else:
+                            if quote.bid_size < abs(signed_quantity):
+                                return None, None, None
+                            price = Decimal(str(quote.bid))
+                        if not price.is_finite():
+                            return None, None, None
+                        ratio_sign = Decimal(1) if signed_quantity > 0 else Decimal(-1)
+                        ratio = Decimal(query.legs[index].ratio) * ratio_sign
+                        signed_prices.append(ratio * price)
+                except (InvalidOperation, TypeError, ValueError, ZeroDivisionError):
+                    return None, None, None
+                combo_sign = Decimal(1) if query.preview_action == "BUY" else Decimal(-1)
+                estimated_price = combo_sign * sum(signed_prices, Decimal(0))
+                try:
+                    numeric_price = float(estimated_price)
+                    numeric_multiplier = float(multipliers[0])
+                except (OverflowError, ValueError):
+                    return None, None, None
+                if not math.isfinite(numeric_price) or not math.isfinite(numeric_multiplier):
+                    return None, None, None
+                return numeric_price, combo_currency, numeric_multiplier
+
             scenarios = []
             leg_count = len(query.legs)
             for mask in [((1 << leg_count) - 1), *range(1, (1 << leg_count) - 1)]:
@@ -756,11 +808,15 @@ class TradingService:
                     scenario = "multiple_legs_fill_subset"
                 filled_leg_con_ids = [query.legs[index].con_id for index in range(leg_count)
                                       if index in filled_indices]
+                estimated_price, estimated_currency, estimated_multiplier = estimate_legged_price(filled_indices)
                 scenarios.append(ComboFillScenario(
                     scenario=scenario,
                     isolated_leg_con_id=filled_leg_con_ids[0] if len(filled_leg_con_ids) == 1 else None,
                     filled_leg_con_ids=filled_leg_con_ids,
                     legs=[scenario_leg(index, filled_indices=filled_indices) for index in range(leg_count)],
+                    estimated_net_price=estimated_price,
+                    estimated_price_currency=estimated_currency,
+                    estimated_common_multiplier=estimated_multiplier,
                 ))
             fill_risk_preview = ComboFillRiskPreview(
                 combo_action=query.preview_action,
