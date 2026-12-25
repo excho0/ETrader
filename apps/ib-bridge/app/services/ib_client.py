@@ -421,8 +421,10 @@ class IBGatewayClient:
 
     @property
     def market_data_observation_healthy(self) -> bool | None:
-        if not self.is_connected() or self._risk_market_data_decoder_guard is None:
+        if not self.is_connected():
             return None
+        if self._risk_market_data_decoder_guard is None:
+            return False
         return self._risk_market_data_decoder_guard.healthy()
 
     @property
