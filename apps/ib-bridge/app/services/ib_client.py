@@ -2313,15 +2313,22 @@ class IBGatewayClient:
             contract_id,
             market_data_type,
         )
-        # ib_async caches tickers by contract even after cancellation. Detach the
-        # old object before subscribing so late ticks and stale prices/Greeks from
-        # an earlier request cannot be mistaken for this observation.
         wrapper = self._ib.wrapper
-        cached = wrapper.tickers.get(hash(contract))
-        if cached is not None:
-            if any(cached in active for active in wrapper.ticker2ReqId.values()):
+        subscriptions = getattr(wrapper, "subscriptions", None)
+        if subscriptions is not None:
+            # ib_async 3.1 owns ticker pooling and retirement in SubscriptionRegistry.
+            # A ticker in this pool has a live feeder. Reusing it would make stale
+            # fields from another active stream look like this observation.
+            if subscriptions.ticker_for_contract(contract) is not None:
                 raise TradingValidationError("Market data subscription already active for this contract")
-            wrapper.tickers.pop(hash(contract), None)
+        else:
+            # Keep compatibility with narrow test doubles and older ib_async
+            # wrappers. The production dependency uses SubscriptionRegistry.
+            cached = wrapper.tickers.get(hash(contract))
+            if cached is not None:
+                if any(cached in active for active in wrapper.ticker2ReqId.values()):
+                    raise TradingValidationError("Market data subscription already active for this contract")
+                wrapper.tickers.pop(hash(contract), None)
         self._ib.reqMarketDataType(market_data_type)
         try:
             ticker = self._ib.reqMktData(contract, "", False, False)
@@ -2333,7 +2340,18 @@ class IBGatewayClient:
             )
             raise TradingConnectionError("Broker market data request failed") from None
         ticker.marketDataType = market_data_type
-        req_id = self._ib.wrapper.ticker2ReqId.get("mktData", {}).get(ticker)
+        if subscriptions is not None:
+            subscription = subscriptions.find_market_data_for_contract(contract, "mktData")
+            req_id = (subscription.reqId if subscription is not None and subscription.ticker is ticker
+                      else None)
+        else:
+            req_id = wrapper.ticker2ReqId.get("mktData", {}).get(ticker)
+        if type(req_id) is not int or not 0 <= req_id < 2_147_483_647:
+            try:
+                self._ib.cancelMktData(contract)
+            except Exception:
+                pass
+            raise TradingConnectionError("Broker market data subscription identity is unavailable")
         captured_errors: list[tuple[int, str]] = []
         # A Ticker may be reused by ib_async. Only ticks observed on this
         # subscription can establish a side's local receipt time.
