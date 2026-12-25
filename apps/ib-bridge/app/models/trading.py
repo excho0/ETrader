@@ -464,6 +464,9 @@ class ComboFillScenario(BaseModel):
     isolated_leg_con_id: int | None = None
     filled_leg_con_ids: list[int]
     legs: list[ComboFillScenarioLeg]
+    estimated_net_price: float | None = None
+    estimated_price_currency: str | None = None
+    estimated_common_multiplier: float | None = None
 
 
 class ComboFillRiskPreview(BaseModel):
@@ -474,7 +477,10 @@ class ComboFillRiskPreview(BaseModel):
     authorizes_execution: Literal[False] = False
     notice: str = ("Signed leg quantities enumerate every non-empty subset of legs filling at the requested "
                    "whole-combo quantity, with each selected leg filled at its full ratio. Intermediate partial "
-                   "quantities within a leg are not enumerated. "
+                   "quantities within a leg are not enumerated. When independent live leg quotes have sufficient "
+                   "size, a common currency and multiplier, `estimated_net_price` sums their marketable top-of-book "
+                   "sides for that subset, in the direction of the requested combo action; it is not an IBKR BAG "
+                   "quote. A positive value is a debit for BUY or a credit for SELL. "
                    "The broker routing guarantee, actual partial-fill sequence, product pricing, account exposure "
                    "and margin are not verified; this preview cannot authorize execution.")
 

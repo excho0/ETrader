@@ -119,6 +119,12 @@ def contract_capabilities(sec_type: str | None = None) -> ContractCapabilitiesRe
             item.explicit_combo_quote = "conditional"
             item.explicit_combo_history = "conditional"
             item.notes.append("BAG IDs are shared; quote identity requires explicit legs.")
+            item.notes.append(
+                "The explicit-leg quote may include a non-authorizing estimate for each full-leg-fill subset when "
+                "all selected live top-of-book sides have sufficient size and every combo leg has one currency "
+                "and common multiplier. It is a legged price estimate, not an IBKR BAG quote, freshness proof, "
+                "account risk result, margin preview, or execution guarantee."
+            )
         result.append(item)
     if sec_type is None:
         return ContractCapabilitiesResponse(products=result)

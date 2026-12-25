@@ -205,6 +205,131 @@ async def test_combo_fill_preview_enumerates_every_non_empty_leg_subset():
     ]
 
 
+@pytest.mark.parametrize(('combo_action', 'expected_prices'), [
+    ('BUY', [-0.5, 2.0, -2.5]),
+    ('SELL', [-1.5, 1.5, -3.0]),
+])
+@pytest.mark.asyncio
+async def test_combo_fill_preview_estimates_each_live_sized_leg_subset(combo_action, expected_prices):
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+
+    async def discover(query):
+        return [ContractDetails(contract=Contract(
+            conId=query.con_id, secType='OPT', symbol=f'LEG{query.con_id}', currency='USD',
+            exchange='SMART', multiplier='100'))]
+    client.discover_contracts = discover
+
+    async def data(contract, *, market_data_type, signed_quotes, require_sized_sides):
+        ticker = Ticker(marketDataType=market_data_type)
+        if contract.secType == 'OPT':
+            if contract.conId == 10:
+                ticker.bid, ticker.bidSize, ticker.ask, ticker.askSize = 1.5, 10, 2.0, 10
+            else:
+                ticker.bid, ticker.bidSize, ticker.ask, ticker.askSize = 1.25, 10, 1.5, 10
+        return ticker
+    client.request_market_data = data
+
+    service = TradingService(Settings(env='test'))
+    service._client = client
+    query = ComboQuoteRequest(**(request().model_dump() | {
+        'legs': [
+            {'con_id': 10, 'ratio': 1, 'action': 'BUY', 'exchange': 'SMART'},
+            {'con_id': 20, 'ratio': 2, 'action': 'SELL', 'exchange': 'SMART'},
+        ],
+        'preview_action': combo_action,
+        'preview_quantity': 3,
+    }))
+
+    result = await service.get_combo_quote(query)
+
+    preview = result.fill_risk_preview
+    assert preview is not None and not preview.authorizes_execution
+    assert result.representation == 'independent_leg_quotes'
+    assert [scenario.estimated_net_price for scenario in preview.scenarios] == expected_prices
+    assert all(scenario.estimated_price_currency == 'USD' for scenario in preview.scenarios)
+    assert all(scenario.estimated_common_multiplier == 100 for scenario in preview.scenarios)
+
+
+@pytest.mark.parametrize(('second_multiplier', 'second_currency', 'expected_second_leg_price'), [
+    ('100', 'USD', -2.0),
+    ('50', 'USD', None),
+    ('100', 'EUR', None),
+])
+@pytest.mark.asyncio
+async def test_combo_fill_price_estimate_fails_closed_on_insufficient_size_or_mixed_multiplier(
+    second_multiplier, second_currency, expected_second_leg_price,
+):
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+
+    async def discover(query):
+        multiplier = '100' if query.con_id == 10 else second_multiplier
+        return [ContractDetails(contract=Contract(
+            conId=query.con_id, secType='OPT', symbol=f'LEG{query.con_id}', currency=(
+                'USD' if query.con_id == 10 else second_currency),
+            exchange='SMART', multiplier=multiplier))]
+    client.discover_contracts = discover
+
+    async def data(contract, *, market_data_type, signed_quotes, require_sized_sides):
+        ticker = Ticker(marketDataType=market_data_type)
+        if contract.secType == 'OPT':
+            ticker.bid, ticker.bidSize, ticker.ask, ticker.askSize = 1, 10, 2, 2
+        return ticker
+    client.request_market_data = data
+    service = TradingService(Settings(env='test'))
+    service._client = client
+    query = ComboQuoteRequest(**(request().model_dump() | {
+        'legs': [
+            {'con_id': 10, 'ratio': 1, 'action': 'BUY', 'exchange': 'SMART'},
+            {'con_id': 20, 'ratio': 2, 'action': 'SELL', 'exchange': 'SMART'},
+        ],
+        'preview_action': 'BUY',
+        'preview_quantity': 3,
+    }))
+
+    result = await service.get_combo_quote(query)
+
+    preview = result.fill_risk_preview
+    assert preview is not None
+    assert preview.scenarios[0].estimated_net_price is None
+    assert preview.scenarios[0].estimated_price_currency is None
+    assert preview.scenarios[1].estimated_net_price is None
+    assert preview.scenarios[2].estimated_net_price == expected_second_leg_price
+    assert preview.scenarios[2].estimated_common_multiplier == (100 if expected_second_leg_price is not None else None)
+
+
+@pytest.mark.asyncio
+async def test_combo_fill_price_estimate_omits_delayed_leg_quotes():
+    client = IBGatewayClient(Settings(env='test'))
+    async def connected(): pass
+    client.ensure_connected = connected
+    client.is_connected = lambda: True
+    qualify(client)
+
+    async def data(contract, *, market_data_type, signed_quotes, require_sized_sides):
+        ticker = Ticker(marketDataType=3 if contract.secType == 'STK' else market_data_type)
+        if contract.secType == 'STK':
+            ticker.bid, ticker.bidSize, ticker.ask, ticker.askSize = 1, 10, 2, 10
+        return ticker
+    client.request_market_data = data
+    service = TradingService(Settings(env='test'))
+    service._client = client
+    query = ComboQuoteRequest(**(request().model_dump() | {
+        'preview_action': 'BUY', 'preview_quantity': 1,
+    }))
+
+    result = await service.get_combo_quote(query)
+
+    assert result.leg_quotes and all(quote.data_mode == 'delayed' for quote in result.leg_quotes)
+    assert result.fill_risk_preview is not None
+    assert all(scenario.estimated_net_price is None for scenario in result.fill_risk_preview.scenarios)
+
+
 def test_combo_quote_rejects_non_finite_or_non_positive_preview_quantity():
     with pytest.raises(ValidationError):
         ComboQuoteRequest(**(request().model_dump() | {'preview_action': 'BUY', 'preview_quantity': 0}))
