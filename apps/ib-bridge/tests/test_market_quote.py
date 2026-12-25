@@ -43,6 +43,7 @@ async def test_closed_venue_still_returns_delayed_quote_when_market_data_exists(
 
     assert quote.data_mode == "delayed"
     assert quote.quote_available is True
+    assert quote.has_two_sided_market is True
     assert quote.last == 100.1
     assert quote.availability_note == "NMS is currently closed per IB trading hours"
 
@@ -69,6 +70,53 @@ async def test_closed_venue_note_is_preserved_when_quote_unavailable() -> None:
         "Market data error 10089 for symbol=AAPL | "
         "NMS is currently closed per IB trading hours"
     )
+
+
+@pytest.mark.asyncio
+async def test_live_last_only_quote_marks_bid_ask_incomplete() -> None:
+    service = TradingService(Settings(env="test"))
+    service._read_cache.clear()
+
+    async def closed_note(_spec: InstrumentContractSpec) -> str | None:
+        return None
+
+    async def market_quote(_spec: InstrumentContractSpec) -> dict[str, object]:
+        return {
+            "ticker": SimpleNamespace(bid=float("nan"), ask=0, last=100.1, close=99.5),
+            "data_mode": "live",
+        }
+
+    service._instrument_closed_note = closed_note  # type: ignore[method-assign]
+    service._client = quote_client(market_quote)
+
+    quote = await service.get_market_quote(InstrumentContractSpec(symbol="AAPL"))
+
+    assert quote.data_mode == "live"
+    assert quote.quote_available is True
+    assert quote.has_two_sided_market is False
+    assert quote.bid is None and quote.ask is None
+    assert quote.last == 100.1
+    assert "Bid/ask market is incomplete" in quote.availability_note
+
+
+@pytest.mark.asyncio
+async def test_unavailable_quote_reports_no_two_sided_market() -> None:
+    service = TradingService(Settings(env="test"))
+    service._read_cache.clear()
+
+    async def closed_note(_spec: InstrumentContractSpec) -> str | None:
+        return None
+
+    async def market_quote(_spec: InstrumentContractSpec) -> dict[str, object]:
+        raise ValueError("Market data unavailable")
+
+    service._instrument_closed_note = closed_note  # type: ignore[method-assign]
+    service._client = quote_client(market_quote)
+
+    quote = await service.get_market_quote(InstrumentContractSpec(symbol="AAPL"))
+
+    assert quote.quote_available is False
+    assert quote.has_two_sided_market is False
 
 
 @pytest.mark.asyncio

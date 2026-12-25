@@ -419,6 +419,21 @@ class IBGatewayClient:
     def last_connection_failure_category(self) -> str | None:
         return self._last_connection_failure_category
 
+    @property
+    def market_data_observation_healthy(self) -> bool | None:
+        if not self.is_connected():
+            return None
+        if self._risk_market_data_decoder_guard is None:
+            return False
+        return self._risk_market_data_decoder_guard.healthy()
+
+    @property
+    def market_data_decoder_failure_message_id(self) -> int | None:
+        guard = self._risk_market_data_decoder_guard
+        if guard is None or not guard.failed:
+            return None
+        return guard.failed_message_id
+
     def _iter_backend_targets(self, mode: Literal["paper", "live"]) -> list[ConnectionTarget]:
         targets: list[ConnectionTarget] = []
 

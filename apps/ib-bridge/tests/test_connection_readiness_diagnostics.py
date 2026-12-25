@@ -116,3 +116,17 @@ def test_readiness_exposes_only_sanitized_connection_diagnostic():
     assert response.connection_failure_stage == 'broker_api_connect_or_startup_sync'
     assert response.connection_failure_category == 'Connection timed out'
     assert 'sensitive broker message' not in response.model_dump_json()
+
+
+def test_connected_client_without_market_data_guard_is_not_healthy():
+    from types import SimpleNamespace
+
+    from app.core.config import Settings
+    from app.services.ib_client import IBGatewayClient
+
+    client = IBGatewayClient(Settings(env='test'))
+    client._ib = SimpleNamespace(isConnected=lambda: True)
+    client._connected_mode = 'paper'
+
+    assert client.is_connected()
+    assert client.market_data_observation_healthy is False

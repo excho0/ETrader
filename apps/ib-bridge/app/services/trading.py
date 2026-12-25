@@ -1185,7 +1185,8 @@ class TradingService:
                 self._logger.warning("Readiness check connected but managed_accounts failed: %s", self._format_exception_detail(exc))
 
         connected = self._client.is_connected()
-        status = "ready" if connected and stable else "degraded"
+        market_data_healthy = getattr(self._client, "market_data_observation_healthy", None)
+        status = "ready" if connected and stable and market_data_healthy is not False else "degraded"
         return ReadinessResponse(
             status=status,
             connected=connected,
@@ -1200,6 +1201,10 @@ class TradingService:
             reconnect_interval_seconds=self._settings.ib_reconnect_interval_seconds,
             connection_failure_stage=getattr(self._client, "last_connection_failure_stage", None),
             connection_failure_category=getattr(self._client, "last_connection_failure_category", None),
+            market_data_observation_healthy=market_data_healthy,
+            market_data_decoder_failure_message_id=getattr(
+                self._client, "market_data_decoder_failure_message_id", None
+            ),
             approval_queue_count=self._approval_queue_count(),
             recent_policy_blocks=list(self._runtime.recent_policy_blocks),
         )
@@ -2629,6 +2634,16 @@ class TradingService:
                     quote["ticker"].last,
                     quote["ticker"].close,
                 )
+                bid = self._normalize_positive_price(quote["ticker"].bid)
+                ask = self._normalize_positive_price(quote["ticker"].ask)
+                last = self._normalize_positive_price(quote["ticker"].last)
+                close = self._normalize_positive_price(quote["ticker"].close)
+                availability_note = closed_note if quote["data_mode"] != "live" else None
+                if bid is None or ask is None:
+                    availability_note = self._merge_availability_notes(
+                        availability_note,
+                        "Bid/ask market is incomplete; last or close data do not establish two-sided pricing",
+                    )
                 return MarketQuoteResponse(
                     instrument_type=spec.instrument_type,
                     symbol=spec.symbol,
@@ -2637,13 +2652,14 @@ class TradingService:
                     currency=spec.currency,
                     data_mode=str(quote["data_mode"]),
                     quote_available=True,
-                    availability_note=closed_note if quote["data_mode"] != "live" else None,
+                    has_two_sided_market=bid is not None and ask is not None,
+                    availability_note=availability_note,
                     bid_received_at=self._ticker_side_received_at(quote["ticker"], "bid"),
                     ask_received_at=self._ticker_side_received_at(quote["ticker"], "ask"),
-                    bid=self._normalize_positive_price(quote["ticker"].bid),
-                    ask=self._normalize_positive_price(quote["ticker"].ask),
-                    last=self._normalize_positive_price(quote["ticker"].last),
-                    close=self._normalize_positive_price(quote["ticker"].close),
+                    bid=bid,
+                    ask=ask,
+                    last=last,
+                    close=close,
                 )
 
         result = cast(MarketQuoteResponse, await self._cached_read(cache_key, 3.0, factory))

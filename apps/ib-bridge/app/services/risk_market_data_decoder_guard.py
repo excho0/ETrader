@@ -25,6 +25,7 @@ class RiskMarketDataDecoderGuard:
         self.decoder = broker.client.decoder
         self.wrapper = broker.wrapper
         self.failed = False
+        self.failed_message_id: int | None = None
         self.historical_failed = False
         self.news_failed = False
         self.news_requests = {}
@@ -180,6 +181,8 @@ class RiskMarketDataDecoderGuard:
                 self.news_failed = True
         elif message_id in self._QUOTE_MESSAGE_IDS:
             self.failed = True
+            if self.failed_message_id is None:
+                self.failed_message_id = message_id
 
     def _on_historical_news(self, req_id, timestamp, provider_code, article_id, headline):
         state = self.news_requests.get(req_id)
@@ -232,6 +235,10 @@ class RiskMarketDataDecoderGuard:
             raise TradingConnectionError(
                 "Broker market-data observation is invalid after a callback or session change; reconnect required"
             )
+
+    def healthy(self) -> bool:
+        """Report guard health without changing state or exposing callback data."""
+        return not self.failed and self.intact()
 
     def require_historical_healthy(self, generation: int) -> None:
         if not self.intact():

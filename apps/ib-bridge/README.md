@@ -544,6 +544,16 @@ The details endpoint also reports the last sanitized connection failure stage
 classification, not a broker error message. Both fields are cleared after a
 successful connection and remain `null` until a failed attempt is recorded.
 
+Readiness also includes `market_data_observation_healthy`. A `false` value
+means the broker session remains connected while the market-data decoder guard
+has rejected a callback or lost ownership of its decoder hooks. Readiness is
+reported as `degraded`, and quote and portfolio-risk reads fail closed. When
+`market_data_decoder_failure_message_id` is present, it contains only the IB
+message ID associated with the first rejected quote callback. Callback payloads
+are never included. Restore market-data reads by reconnecting the bridge to IB,
+then verify the authenticated readiness response and a read-only quote before
+resuming dependent workflows. Keep TWS running during a bridge-only recovery.
+
 The HTTP app and its process-wide MCP server must use identical authentication
 and MCP transport settings. App startup rejects mismatched settings instead of
 silently using different credentials or bypass policies. Configure these values
