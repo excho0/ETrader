@@ -96,6 +96,8 @@ def test_malformed_market_data_callbacks_fail_closed_without_logging(message_id,
 
     with pytest.raises(TradingConnectionError, match="market-data observation is invalid"):
         guard.require_healthy(1)
+    assert guard.healthy() is False
+    assert guard.failed_message_id == message_id
     assert "PRIVATE_TICK_CANARY" not in caplog.text
     guard.restore()
 
