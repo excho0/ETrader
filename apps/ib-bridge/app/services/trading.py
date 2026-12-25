@@ -2629,6 +2629,16 @@ class TradingService:
                     quote["ticker"].last,
                     quote["ticker"].close,
                 )
+                bid = self._normalize_positive_price(quote["ticker"].bid)
+                ask = self._normalize_positive_price(quote["ticker"].ask)
+                last = self._normalize_positive_price(quote["ticker"].last)
+                close = self._normalize_positive_price(quote["ticker"].close)
+                availability_note = closed_note if quote["data_mode"] != "live" else None
+                if bid is None or ask is None:
+                    availability_note = self._merge_availability_notes(
+                        availability_note,
+                        "Bid/ask market is incomplete; last or close data do not establish two-sided pricing",
+                    )
                 return MarketQuoteResponse(
                     instrument_type=spec.instrument_type,
                     symbol=spec.symbol,
@@ -2637,13 +2647,14 @@ class TradingService:
                     currency=spec.currency,
                     data_mode=str(quote["data_mode"]),
                     quote_available=True,
-                    availability_note=closed_note if quote["data_mode"] != "live" else None,
+                    has_two_sided_market=bid is not None and ask is not None,
+                    availability_note=availability_note,
                     bid_received_at=self._ticker_side_received_at(quote["ticker"], "bid"),
                     ask_received_at=self._ticker_side_received_at(quote["ticker"], "ask"),
-                    bid=self._normalize_positive_price(quote["ticker"].bid),
-                    ask=self._normalize_positive_price(quote["ticker"].ask),
-                    last=self._normalize_positive_price(quote["ticker"].last),
-                    close=self._normalize_positive_price(quote["ticker"].close),
+                    bid=bid,
+                    ask=ask,
+                    last=last,
+                    close=close,
                 )
 
         result = cast(MarketQuoteResponse, await self._cached_read(cache_key, 3.0, factory))
