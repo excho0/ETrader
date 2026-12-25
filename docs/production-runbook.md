@@ -20,17 +20,23 @@ account-risk read returned one visible position and zero visible open orders.
 The portfolio risk snapshot still fails because this image uses a legacy
 `ib_async` market-data registry attribute.
 
-PR [#961](https://github.com/excho0/ETrader/pull/961) merged to `dev` at
-[`b57b33c3cefec6df4c1132fadfb9ec5226368a54`](https://github.com/excho0/ETrader/commit/b57b33c3cefec6df4c1132fadfb9ec5226368a54).
-Post-merge Bridge CI and CodeQL passed. The published, digest-pinned candidate
-is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:29eb5ceed92abc2765a637a023693201eede37789f2d26f0ea91aa7b178a48b9`.
-It has been pulled and verified locally, but has not been deployed.
+PR [#961](https://github.com/excho0/ETrader/pull/961) fixed the legacy
+`ib_async` market-data registry lookup. PR [#963](https://github.com/excho0/ETrader/pull/963)
+added a non-authorizing legged price estimate for combination fill subsets.
+Both are merged. Current `dev` is
+[`795cf61ed58bc899ef2aeb2c2d022afd9560b0b4`](https://github.com/excho0/ETrader/commit/795cf61ed58bc899ef2aeb2c2d022afd9560b0b4).
+Post-merge Bridge CI [#51691115566](https://github.com/excho0/ETrader/actions/runs/51691115566)
+and CodeQL [#51691115514](https://github.com/excho0/ETrader/actions/runs/51691115514)
+passed. The latest published candidate is
+`ghcr.io/excho0/etrader/ib-bridge@sha256:3d812c4a7c74d230d5794e6b57004c2fe5b5cc85070129ece60508531f54ec40`.
+Pull-by-digest verification confirmed the source revision and container user
+`10001:10001`. GitHub SLSA provenance and SPDX SBOM attestations verify for
+this image and repository. This candidate has not been deployed.
 
 Paper order submission is disabled and unconfigured. LIVE submission is
-disabled, broker-value freshness is unverified, reconciliation reports incomplete state,
-and daily exposure accounting is unavailable. No account identifier or
-monetary value is recorded here. Do not describe the service as
+disabled, broker-value freshness is unverified, reconciliation reports
+incomplete state, and daily exposure accounting is unavailable. No account
+identifier or monetary value is recorded here. Do not describe the service as
 production-ready or enable LIVE based on connectivity or a single account
 summary.
 
