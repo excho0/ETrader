@@ -856,6 +856,7 @@ class MarketQuoteResponse(InstrumentTypeAwareModel):
     currency: str
     data_mode: str
     quote_available: bool = True
+    has_two_sided_market: bool = False
     availability_note: str | None = None
     bid_received_at: datetime | None = None
     ask_received_at: datetime | None = None
