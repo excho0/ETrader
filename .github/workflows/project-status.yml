@@ -24,7 +24,7 @@ jobs:
               core.warning('Project status sync skipped: PROJECTS_AUTOMATION_TOKEN is not configured. No Project item was read or changed.');
               await core.summary
                 .addHeading('Project status sync skipped')
-                .addText('Configure the least-privilege PROJECTS_AUTOMATION_TOKEN repository secret to add items and synchronize Project #4 status. No Project item was read or changed in this run.')
+                .addRaw('Configure the least-privilege PROJECTS_AUTOMATION_TOKEN repository secret to add items and synchronize Project #4 status. No Project item was read or changed in this run.')
                 .write();
               return;
             }
