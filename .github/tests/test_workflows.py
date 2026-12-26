@@ -199,6 +199,48 @@ def test_pr_triage_guides_non_default_base_once() -> None:
     subprocess.run(['node', '-e', js], check=True, capture_output=True, text=True)
 
 
+def test_pr_triage_assigns_title_first_milestone_and_preserves_existing() -> None:
+    workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'pr-triage.yml').read_text())
+    step = next(item for item in workflow['jobs']['triage']['steps']
+                if item.get('name') == 'Assign roadmap milestone when missing')
+    script = "const script = " + json.dumps(step['with']['script']) + r""";
+      const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+      const run = new AsyncFunction('github', 'context', 'core', script);
+      (async () => {
+        const milestones = [
+          {number: 1, title: '01 - Secure foundation'},
+          {number: 2, title: '02 - Verified execution risk'},
+          {number: 3, title: '03 - Broker contract coverage'},
+          {number: 4, title: '04 - Live readiness'}
+        ];
+        let assigned = null, calls = 0;
+        const listMilestones = () => {};
+        const github = {paginate: async fn => fn === listMilestones ? milestones : [],
+          rest: {issues: {listMilestones, update: async value => { assigned = value.milestone; calls++; }}}};
+        const pull = {title: 'Add futures support', body: 'Also protect tokens', labels: [], milestone: null};
+        const context = {repo: {owner: 'owner', repo: 'repo'}, issue: {number: 10}, payload: {pull_request: pull}};
+        await run(github, context, {info: () => {}});
+        if (assigned !== 3 || calls !== 1) throw Error('title must select contract milestone');
+        pull.title = 'Protect authentication tokens'; pull.body = 'Affected security types include stocks';
+        pull.milestone = null;
+        await run(github, context, {info: () => {}});
+        if (assigned !== 1 || calls !== 2) throw Error('security terms must select secure foundation');
+        pull.title = 'Represent security types in portfolio risk'; pull.body = '';
+        pull.milestone = null;
+        await run(github, context, {info: () => {}});
+        if (assigned !== 2 || calls !== 3) throw Error('financial security type must not select security milestone');
+        pull.title = 'Unclassified cleanup'; pull.labels = [{name: 'area:operations'}];
+        pull.milestone = null;
+        await run(github, context, {info: () => {}});
+        if (assigned !== 4 || calls !== 4) throw Error('area label fallback must select operations milestone');
+        pull.milestone = {number: 99};
+        await run(github, context, {info: () => {}});
+        if (calls !== 4) throw Error('existing milestone was overwritten');
+      })().catch(e => { console.error(e); process.exit(1); });
+    """
+    subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
+
+
 def test_project_status_workflow_has_no_repository_permissions_or_fork_checkout() -> None:
     workflow = yaml.safe_load((ROOT / '.github' / 'workflows' / 'project-status.yml').read_text())
     triggers = workflow.get('on', workflow.get(True))
