@@ -284,11 +284,20 @@ def test_project_status_script_adds_and_transitions_only_project_items() -> None
         const calls = [];
         const github = {graphql: async (...args) => calls.push(args)};
         const warnings = [];
+        let summaryText = '', summaryWrites = 0;
+        const summary = {
+          addHeading: value => { summaryText += value + '\n'; return summary; },
+          addText: value => { summaryText += value + '\n'; return summary; },
+          write: async () => { summaryWrites += 1; },
+        };
         delete process.env.PROJECTS_AUTOMATION_TOKEN;
         await run(github, {repo: {owner: 'excho0', repo: 'ETrader'}, eventName: 'issues',
           payload: {issue: {node_id: 'ISSUE_NODE', number: 8}}},
-          {setFailed: value => {throw Error(value);}, warning: value => warnings.push(value), info: () => {}});
-        if (calls.length || warnings.length !== 1) throw Error('missing project token must skip without API calls');
+          {setFailed: value => {throw Error(value);}, warning: value => warnings.push(value), info: () => {}, summary});
+        if (calls.length || warnings.length !== 1 || summaryWrites !== 1 ||
+            !summaryText.includes('Project status sync skipped') ||
+            !summaryText.includes('No Project item was read or changed'))
+          throw Error('missing project token must visibly skip without API calls');
       }
       main().catch(error => { console.error(error); process.exit(1); });
     """
