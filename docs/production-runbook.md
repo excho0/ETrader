@@ -10,35 +10,37 @@ For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
 runtime gate.
 
-## Current runtime and rollout status — 2026-12-25 (Asia/Jerusalem)
+## Current runtime and rollout status — 2026-12-26 (Asia/Jerusalem)
 
-Authenticated bridge health reports a connected Paper session. Docker confirms
-that the active bridge runs image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:90479b37baa12bd08890430ced07a0f3923be0cffe0d680e037e6a8c5584d852`,
-source revision `a36ee031ed22e18d7155b337db6c4a6b5aa156a2`. A request-scoped
-account-risk read returned one visible position and zero visible open orders.
-The portfolio risk snapshot still fails because this image uses a legacy
-`ib_async` market-data registry attribute.
+Authenticated bridge health reports a connected Paper session on source
+revision `635fdef21a25c64d02d5d7b3ae69895d52579cc1`. This runtime revision is
+older than current `dev` at
+[`f76280f0413b62bd43cac1042bc68eb7893fcbf1`](https://github.com/excho0/ETrader/commit/f76280f0413b62bd43cac1042bc68eb7893fcbf1).
+A read-only SPY quote succeeded after the broker session reconnected, but it
+contained delayed close data only, with no bid/ask. The request-scoped
+portfolio risk snapshot returned one visible position but did not verify broker
+value freshness or complete valuation. Its warnings report unavailable broker
+valuation and FX observations. Reconciliation and order safety remain
+unverified.
 
 PR [#961](https://github.com/excho0/ETrader/pull/961) fixed the legacy
 `ib_async` market-data registry lookup. PR [#963](https://github.com/excho0/ETrader/pull/963)
 added a non-authorizing legged price estimate for combination fill subsets.
-Both are merged. Current `dev` is
-[`795cf61ed58bc899ef2aeb2c2d022afd9560b0b4`](https://github.com/excho0/ETrader/commit/795cf61ed58bc899ef2aeb2c2d022afd9560b0b4).
-Post-merge Bridge CI [#51691115566](https://github.com/excho0/ETrader/actions/runs/51691115566)
-and CodeQL [#51691115514](https://github.com/excho0/ETrader/actions/runs/51691115514)
-passed. The latest published candidate is
-`ghcr.io/excho0/etrader/ib-bridge@sha256:3d812c4a7c74d230d5794e6b57004c2fe5b5cc85070129ece60508531f54ec40`.
-Pull-by-digest verification confirmed the source revision and container user
-`10001:10001`. GitHub SLSA provenance and SPDX SBOM attestations verify for
-this image and repository. This candidate has not been deployed.
+Both are merged. The latest `dev` candidate is source revision
+`f76280f0413b62bd43cac1042bc68eb7893fcbf1`, with published image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:67b3053fb0390adbef9c7d6d96b20f0739ce195f4c409adf79c81f12dbf2cc7e`.
+The digest and source revision were verified against the image metadata and
+GitHub provenance. A fresh rootless deployment preflight reported zero
+candidate image/data blockers and zero loaded-systemd blockers. It found one
+current-runtime blocker because the active bridge revision differs, and one
+deployment blocker because the protected Production Compose model could not
+be resolved without privileged access. The candidate was not started and no
+host configuration was changed.
 
-Paper order submission is disabled and unconfigured. LIVE submission is
-disabled, broker-value freshness is unverified, reconciliation reports
-incomplete state, and daily exposure accounting is unavailable. No account
-identifier or monetary value is recorded here. Do not describe the service as
-production-ready or enable LIVE based on connectivity or a single account
-summary.
+The active policy confirms Paper and LIVE submission are both disabled and
+unconfigured. Daily exposure accounting is unavailable. No account identifier
+or monetary value is recorded here. Do not describe the service as
+production-ready or enable LIVE based on connectivity or delayed market data.
 
 TWS remains on image
 `ghcr.io/gnzsnz/tws-rdesktop:stable@sha256:89fc20cacfe7bbac3931cfaab54d9962b79502bf5f10e23f0e0a7a0a6ceb3dc9`,
@@ -48,8 +50,8 @@ configuration, so the persisted broker-side setting remains unverified. The
 signed TWS 10.53.1c candidate remains unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
 PR [#725](https://github.com/excho0/ETrader/pull/725) remains Draft at head
-`79d6e973110efe252221808896e5cabba89712bb`. Its current `test`, `Analyze Python`,
-`CodeQL`, and `triage` checks pass. Keep it Draft until the exact bridge/TWS
+`8e7ddb185fbd8061c6014bf33732f56dca67fa8a`, synchronized with current `dev`.
+Its `test`, `Analyze Python`, `CodeQL`, and `triage` checks pass. Keep it Draft until the exact bridge/TWS
 pair receives supervised, read-only Paper verification and independent
 account, data, and reconciliation checks.
 
