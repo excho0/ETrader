@@ -119,6 +119,9 @@ uv --directory apps/ib-bridge run uvicorn app.main:app --host 127.0.0.1 --port 8
 
 The bridge uses Python managed by `uv`. Root convenience scripts use Node.js and pnpm `10.16.1`.
 
+On NixOS, enter `nix develop` before using the commands below. The dev shell
+provides the native libraries needed by Python wheels such as NumPy.
+
 ```sh
 pnpm run ib-bridge:setup
 pnpm run ib-bridge:lint
