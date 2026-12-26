@@ -10,8 +10,10 @@
   authors for same-repository and fork PRs. It uses `pull_request_target` only
   for trusted metadata operations from the base branch. The workflow must not
   check out, build, or execute pull-request code. Assignment failures for
-  external authors are reported as warnings. Stacked-PR guidance avoids
-  reflecting untrusted branch names into comments.
+  external authors are reported as warnings. Missing milestones follow the
+  same title-first roadmap mapping as issue triage, and existing milestones are
+  preserved. Stacked-PR guidance avoids reflecting untrusted branch names into
+  comments.
 - This public repository has an explicit GitHub Actions event policy for
   `.github/workflows/pr-triage.yml`, allowing only `pull_request_target`.
   `.github/workflows/project-status.yml` has a separate policy allowing only
