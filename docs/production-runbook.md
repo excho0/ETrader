@@ -146,11 +146,15 @@ speaks server version 228, so a 10.50 label alone does not prove
 incompatibility. The separate signed TWS 10.53.1c candidate remains
 unstarted at digest
 `sha256:a32d973d0a052e750c6fa4c4cfac670fb226f1fc4b5329e9367289d4127bad80`.
-The December 16 disposable canary recorded server version 203 and was rejected
-by the 3.1 client. A later selected-read canary is recorded below as
-successful, but its negotiated server version is not recorded. These historical
-results conflict, so verify and record the server version from the exact
-candidate session before treating compatibility as established. See the
+The active Paper bridge is currently connected on source revision
+`635fdef21a25c64d02d5d7b3ae69895d52579cc1`. That revision's lockfile pins
+`ib_async` 3.1.0, whose client rejects an API server below 226. The successful
+current handshake therefore establishes that the connected Paper TWS session
+meets the 226 minimum, although the negotiated numeric version is not exposed
+by the health response. This current evidence supersedes the December 16
+server-version-203 failure for that earlier session. It does not establish
+compatibility of the separate 10.53.1c image, data completeness, account
+freshness, or order safety. See the
 [ib_async migration guide](https://github.com/ib-api-reloaded/ib_async/blob/main/docs/migration/v3.md)
 and [upstream version notes](https://github.com/ib-api-reloaded/ib_async/blob/main/README.md).
 
@@ -546,12 +550,15 @@ rollout checklist must not hold the work on that item.
 
 Production is still **not ready**. The active runtime has two remaining
 preflight blockers: its image revision is unknown and it is running with
-`ENV=dev`. Other rollout gates include the unverified API server version 226+
-and `ib_async` 3.1 Paper migration (#208, #721, #725), independent
-Paper-account identity comparison, supervised production migration and
-post-migration checks, and Paper account-value, FX-coverage and
-reconciliation gates (#8, #103, #311,
-#314). The journal is bounded but was nearing its 4 GiB cap at the last check.
+`ENV=dev`. Current Paper connectivity through the pinned `ib_async` 3.1.0
+client establishes that the connected TWS session meets API server version 226.
+That removes the protocol floor as a blocker for the active session. PR #725's
+TWS 10.53.1c image update remains an optional candidate and needs an exact-pair
+Paper canary if pursued. Other rollout gates include independent Paper-account
+identity comparison, supervised production migration and post-migration
+checks, and Paper account-value, FX-coverage and reconciliation gates (#8,
+#103, #311, #314). The journal is bounded but was nearing its 4 GiB cap at the
+last check.
 An earlier image digest and the protected Compose configuration passed
 preflight. That result does not apply to the current candidate and does not
 validate broker identity, account values, permissions, or execution controls.
