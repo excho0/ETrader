@@ -287,7 +287,7 @@ def test_project_status_script_adds_and_transitions_only_project_items() -> None
         let summaryText = '', summaryWrites = 0;
         const summary = {
           addHeading: value => { summaryText += value + '\n'; return summary; },
-          addText: value => { summaryText += value + '\n'; return summary; },
+          addRaw: value => { summaryText += value + '\n'; return summary; },
           write: async () => { summaryWrites += 1; },
         };
         delete process.env.PROJECTS_AUTOMATION_TOKEN;
