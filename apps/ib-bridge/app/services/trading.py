@@ -2198,10 +2198,13 @@ class TradingService:
             async with self._request_lock:
                 await self._client.ensure_connected()
                 generation = self._client._session_generation
+                if type(generation) is not int or generation <= 0:
+                    raise TradingValidationError("Broker session identity is unavailable during schedule lookup")
                 details = await self._client.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
                 if not self._client.is_connected() or self._client._session_generation != generation:
                     raise TradingValidationError("Broker session changed during schedule lookup")
-            matches = [item for item in details if item.contract is not None and item.contract.conId == con_id]
+            matches = [item for item in details if item.contract is not None and item.contract.conId == con_id
+                       and str(getattr(item.contract, "exchange", "") or "").upper() == exchange]
             if len(matches) != 1 or matches[0].contract.secType == "BAG":
                 raise TradingValidationError("Contract schedule requires one unique non-combination contract")
             item = matches[0]

@@ -54,7 +54,7 @@ async def test_contract_schedule_requires_unique_identity_and_stable_session():
     today, yesterday, tomorrow = (now + timedelta(days=n) for n in (0,-1,1))
     day, prev, next_day = (value.strftime('%Y%m%d') for value in (today,yesterday,tomorrow))
     hours = f'{prev}:CLOSED;{day}:{day}:0000-{next_day}:0000'
-    detail = ContractDetails(contract=Contract(conId=123, secType='STK'), timeZoneId='UTC',
+    detail = ContractDetails(contract=Contract(conId=123, secType='STK', exchange='SMART'), timeZoneId='UTC',
                              tradingHours=hours, liquidHours=hours)
     async def connected(): pass
     async def discover(query): return [detail]
@@ -74,3 +74,18 @@ async def test_contract_schedule_requires_unique_identity_and_stable_session():
     service._client.discover_contracts = reconnect
     with pytest.raises(TradingValidationError, match='session changed'):
         await service.get_market_session_status(con_id=123, exchange='SMART')
+
+
+@pytest.mark.asyncio
+async def test_schedule_rejects_different_venue_and_missing_session_identity():
+    detail = ContractDetails(contract=Contract(conId=123, secType='STK', exchange='NYSE'))
+    async def connected(): pass
+    async def discover(query): return [detail]
+    service = TradingService(Settings(env='test'))
+    service._client = SimpleNamespace(ensure_connected=connected, discover_contracts=discover,
+                                      is_connected=lambda: True, _session_generation=1)
+    with pytest.raises(TradingValidationError, match='unique'):
+        await service.get_market_session_status(con_id=123, exchange='SMART')
+    service._client._session_generation = None
+    with pytest.raises(TradingValidationError, match='session identity'):
+        await service.get_market_session_status(con_id=123, exchange='NYSE')
