@@ -78,3 +78,13 @@ def test_colliding_broker_order_ids_are_counted_separately_and_flagged(service):
     assert result.broker_open_order_count == 2
     assert any('collide' in message for message in result.summary)
     assert not result.healthy and not result.reconciliation_complete
+
+
+def test_equal_unscoped_order_ids_do_not_establish_a_match(service):
+    service._record_order_lifecycle(order_id='10', source_event_type='submission', payload={},
+                                    latest_status='Submitted', symbol='AAPL')
+    set_broker(service, [10])
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.unknown_broker_order_ids == ['10']
+    assert result.stale_local_active_order_ids == ['10']
+    assert not result.healthy and not result.reconciliation_complete

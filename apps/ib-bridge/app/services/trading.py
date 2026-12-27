@@ -2237,16 +2237,20 @@ class TradingService:
         broker_open_ids = {str(trade.order.orderId) for trade in trade_rows}
         active_statuses = {"PendingSubmit", "PreSubmitted", "Submitted"}
         latest_lifecycle_rows = self._latest_order_lifecycle_rows()
+        # Legacy lifecycle rows are keyed by order ID alone. Do not treat an
+        # equal numeric ID as evidence of a matching account/client order.
+        # Until durable scoped identities are available, retain both sides
+        # as unverified discrepancies for operator review.
         local_active_ids = {
             cast(str, row.order_id)
             for row in latest_lifecycle_rows
             if cast(str | None, row.latest_status) in active_statuses
         }
-        unknown_broker_order_ids = sorted(order_id for order_id in broker_open_ids if order_id not in local_active_ids)
+        unknown_broker_order_ids = sorted(broker_open_ids)
         # The broker observation can be incomplete and order IDs are not globally
         # unique across clients. Never mutate lifecycle history based on absence,
         # and retain discrepancies in the response for the operator.
-        stale_local_active_order_ids = sorted(order_id for order_id in local_active_ids if order_id not in broker_open_ids)
+        stale_local_active_order_ids = sorted(local_active_ids)
 
         tracked_query = cast(
             ModelSelect,
@@ -2267,9 +2271,9 @@ class TradingService:
         if len(broker_open_ids) != len(trade_rows):
             summary.append("Broker order IDs collide across observations; local order matching is ambiguous")
         if unknown_broker_order_ids:
-            summary.append(f"Broker has {len(unknown_broker_order_ids)} open order(s) missing from local lifecycle history")
+            summary.append(f"Broker has {len(unknown_broker_order_ids)} order ID(s) without verified local identity matching")
         if stale_local_active_order_ids:
-            summary.append(f"Local lifecycle shows {len(stale_local_active_order_ids)} active order(s) not present at broker")
+            summary.append(f"Local lifecycle has {len(stale_local_active_order_ids)} active order ID(s) without verified broker matching")
         if unexpected_position_symbols:
             summary.append(f"Broker has unexpected positions for symbols: {', '.join(unexpected_position_symbols)}")
         summary.append(
