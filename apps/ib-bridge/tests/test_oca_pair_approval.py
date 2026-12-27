@@ -407,7 +407,7 @@ async def test_completed_pair_intent_replays_without_new_preview_or_consumption(
     with execution_guard.hold('test_oca_intent'):
         await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
     response = OrderSubmissionResponse(order_id='example', status='Submitted', symbol='AAPL', action='SELL',
-        quantity=2, order_type='OCA', time_in_force='DAY', client_request_id='pair-1')
+        quantity=2, order_type='OCA', time_in_force='DAY', client_request_id='pair-1', broker_account='DU123')
     submission_journal.complete('oca', order(), response)
     async def unexpected_preview(_): pytest.fail('completed replay must not request another preview')
     svc.preview_position_exit_oca = unexpected_preview
