@@ -710,9 +710,9 @@ class IBGatewayClient:
                                  account_observed_at: datetime | None = None,
                                  fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None,
                                  require_account_observation: bool = False) -> Trade:
-        if getattr(order, "ocaGroup", ""):
-            from app.services.oca_safety import require_verified_oca_controls
-            require_verified_oca_controls(getattr(order, "orderRef", None), binding)
+        from app.services.oca_safety import is_prepared_oca, require_oca_leg_terms
+        if getattr(order, "ocaGroup", "") or is_prepared_oca():
+            require_oca_leg_terms(contract, order, binding)
         broker = self._ib
         if self._paper_order_binding() != binding or self._ib is not broker:
             raise TradingValidationError("Broker session changed during order preparation")
