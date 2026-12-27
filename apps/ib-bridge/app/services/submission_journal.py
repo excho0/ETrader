@@ -76,11 +76,18 @@ def begin(operation: str, request: BaseModel, *, account: str) -> OrderSubmissio
 def complete(operation: str, request: BaseModel, response: OrderSubmissionResponse) -> None:
     request_id, fingerprint = _identity(operation, request)
     with database.atomic("IMMEDIATE"):
+        intent = SubmissionIntent.get_or_none(SubmissionIntent.request_id == request_id)
+        if (intent is None or intent.fingerprint != fingerprint or intent.operation != operation
+                or intent.state != "pending" or not intent.account
+                or response.broker_account != intent.account or response.client_request_id != request_id):
+            raise TradingValidationError("Submission response does not match the pending account and request")
         count = (SubmissionIntent.update(state="completed", response_json=response.model_dump_json())
                  .where((SubmissionIntent.request_id == request_id) & (SubmissionIntent.fingerprint == fingerprint)
+                        & (SubmissionIntent.operation == operation) & (SubmissionIntent.account == intent.account)
                         & (SubmissionIntent.state == "pending")).execute())
         if count != 1:
             raise TradingValidationError("Submission journal changed unexpectedly; broker reconciliation required")
+
 
 
 def record_pre_send_rejection(operation: str, request: BaseModel, *, account: str, reason: str) -> None:

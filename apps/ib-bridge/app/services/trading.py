@@ -4688,6 +4688,8 @@ class TradingService:
                 instrument_type=request.instrument_type,
                 order_id=order_id,
                 status=status,
+                broker_account=binding[1],
+                broker_contract_id=exposure.con_id,
                 symbol=request.symbol,
                 action="SELL",
                 quantity=request.quantity,

@@ -30,7 +30,7 @@ def request(request_id="req-1", quantity=1):
 
 def response():
     return OrderSubmissionResponse(order_id="1", status="Submitted", symbol="AAPL", action="BUY", quantity=1,
-                                   order_type="LMT", time_in_force="DAY", client_request_id="req-1")
+                                   order_type="LMT", time_in_force="DAY", client_request_id="req-1", broker_account="DU123")
 
 
 def test_pending_survives_restart_and_blocks_every_new_attempt(journal_db):
@@ -434,7 +434,7 @@ async def test_expired_quote_is_recorded_unsent_on_real_single_order_path(journa
 ])
 async def test_replay_requires_the_same_verified_account(journal_db, operation, method, payload):
     journal.begin(operation, payload, account='DU123')
-    journal.complete(operation, payload, response())
+    journal.complete(operation, payload, response().model_copy(update={"client_request_id": payload.client_request_id}))
     service = TradingService(Settings(env='test', ib_target_mode='paper', allow_paper_orders=True, ib_read_only=False))
     service._runtime = TradingRuntime()
     account = 'DU123'
@@ -641,3 +641,13 @@ def isolate_other_controls_from_temporary_account_gate(monkeypatch):
     """Exercise existing controls independently; the real gate has dedicated tests."""
     from app.services.risk import account_value_execution_gate
     monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)
+
+
+@pytest.mark.parametrize("changes", [{"broker_account": "DU999"}, {"client_request_id": "other"}, {"broker_account": None}])
+def test_completion_rejects_mismatched_response_without_clearing_intent(journal_db, changes):
+    journal.begin("order", request(), account="DU123")
+    with pytest.raises(TradingValidationError, match="does not match"):
+        journal.complete("order", request(), response().model_copy(update=changes))
+    assert len(journal.unresolved().intents) == 1
+    with pytest.raises(TradingValidationError, match="unresolved"):
+        journal.begin("order", request("other"), account="DU123")
