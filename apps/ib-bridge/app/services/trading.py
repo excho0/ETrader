@@ -2223,8 +2223,15 @@ class TradingService:
 
     async def reconcile_broker_state(self) -> BrokerReconciliationResponse:
         async with self._request_lock:
+            connected = self._client.is_connected()
+            generation = getattr(self._client, '_session_generation', None)
+            if connected and (type(generation) is not int or generation < 0):
+                raise TradingValidationError('Broker session identity is unavailable for reconciliation')
             trades = await self._client.open_trades()
             positions = await self._client.positions()
+            if (self._client.is_connected() != connected
+                    or getattr(self._client, '_session_generation', None) != generation):
+                raise TradingValidationError('Broker session changed during reconciliation observation')
         trade_rows: list[Trade] = trades
         position_rows: list[BrokerPosition] = positions
         broker_open_ids = {str(trade.order.orderId) for trade in trade_rows}
