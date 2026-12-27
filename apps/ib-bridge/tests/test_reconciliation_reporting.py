@@ -70,3 +70,11 @@ def test_connected_reconciliation_requires_session_identity(service):
     service._client._session_generation = None
     with pytest.raises(TradingValidationError, match='session identity'):
         asyncio.run(service.reconcile_broker_state())
+
+
+def test_colliding_broker_order_ids_are_counted_separately_and_flagged(service):
+    set_broker(service, [10, 10])
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.broker_open_order_count == 2
+    assert any('collide' in message for message in result.summary)
+    assert not result.healthy and not result.reconciliation_complete
