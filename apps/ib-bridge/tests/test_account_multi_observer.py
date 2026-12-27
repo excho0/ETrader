@@ -409,3 +409,34 @@ async def test_end_does_not_resolve_another_request_future():
     assert client.ib.wrapper.requests.get(ReqIdKey(123)).future is unrelated
     original.cancel()
     client.ib.wrapper.requests.cancel(ReqIdKey(123), 'test cleanup', sent=False)
+
+
+async def test_missing_optional_model_code_is_empty_but_nonempty_model_is_rejected():
+    client = Client()
+    observer = AccountMultiObserver(client)
+    decoder = client.ib.client.decoder
+
+    def request(req_id, account, model, ledger_only):
+        proto = decoder._protoDispatch[73].protoClass()
+        proto.reqId = req_id
+        proto.account = account
+        proto.key = 'CashBalance'
+        proto.value = '1'
+        proto.currency = 'USD'
+        assert not proto.HasField('modelCode')
+        decoder.processProtoBuf(73, proto.SerializeToString())
+        process_multi_frame(decoder, ['74', '1', str(req_id)])
+
+    client.ib.client.reqAccountUpdatesMulti = request
+    observed = await observer.observe(account='DU123', ledger_only=True)
+    assert observed.rows[0].modelCode == ''
+
+    client = Client()
+    observer = AccountMultiObserver(client)
+    decoder = client.ib.client.decoder
+    def wrong_model(req_id, account, model, ledger_only):
+        process_multi_frame(decoder, ['73', '1', str(req_id), account, 'other', 'CashBalance', '1', 'USD'])
+        process_multi_frame(decoder, ['74', '1', str(req_id)])
+    client.ib.client.reqAccountUpdatesMulti = wrong_model
+    with pytest.raises(TradingConnectionError):
+        await observer.observe(account='DU123', ledger_only=True)
