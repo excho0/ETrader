@@ -542,17 +542,20 @@ class IBGatewayClient:
                     self._risk_market_data_decoder_guard = None
                 stage = "broker_api_connect_or_startup_sync"
                 with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
-                    await broker.connectAsync(
-                        candidate["host"],
-                        candidate["port"],
-                        clientId=self._settings.ib_client_id,
+                    # Bound the complete handshake and synchronization together.
+                    # ib_async's timeout applies separately to individual phases.
+                    await asyncio.wait_for(
+                        broker.connectAsync(
+                            candidate["host"],
+                            candidate["port"],
+                            clientId=self._settings.ib_client_id,
+                            timeout=self._settings.ib_connect_timeout_seconds,
+                            readonly=self._settings.ib_read_only,
+                            raiseSyncErrors=True,
+                            # Historical reads use the separate bounded observer.
+                            fetchFields=StartupFetchALL & ~StartupFetch.EXECUTIONS,
+                        ),
                         timeout=self._settings.ib_connect_timeout_seconds,
-                        readonly=self._settings.ib_read_only,
-                        raiseSyncErrors=True,
-                        # The default startup fetch requests unbounded execution
-                        # history into shared caches; historical reads use the
-                        # separate bounded observer instead.
-                        fetchFields=StartupFetchALL & ~StartupFetch.EXECUTIONS,
                     )
                     if self._ib is not broker:
                         raise ConnectionError('Broker object changed during startup')
