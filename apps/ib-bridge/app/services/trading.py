@@ -1848,6 +1848,7 @@ class TradingService:
         for row in reversed(rows):
             payload = _json_object(row.payload_json)
             legacy_fill_event = row.source_event_type == "broker_fill"
+            legacy_missing_event = row.source_event_type == "broker_reconcile_missing" or row.latest_status == "BrokerMissing"
             events.append(
                 OrderLifecycleEventResponse(
                     instrument_type=(None if legacy_fill_event
@@ -1862,19 +1863,21 @@ class TradingService:
                     # the order's final status or its total quantity. Preserve
                     # stored evidence in payload, but do not project it into
                     # authoritative lifecycle fields on read.
-                    quantity=(None if legacy_fill_event
+                    quantity=(None if legacy_fill_event or legacy_missing_event
                               else self._deserialize_optional_float(row.quantity)),
                     limit_price=self._deserialize_optional_float(row.limit_price),
                     stop_price=self._deserialize_optional_float(row.stop_price),
                     time_in_force=row.time_in_force,
-                    latest_status=("UNKNOWN" if legacy_fill_event else row.latest_status),
+                    latest_status=("UNKNOWN" if legacy_fill_event or legacy_missing_event else row.latest_status),
                     client_request_id=row.client_request_id,
                     source_event_type=row.source_event_type,
                     updated_at=cast(datetime, row.updated_at).isoformat(),
                     payload=payload,
                     notice=("Legacy broker_fill event is an observation only; its historical status and quantity "
                             "do not establish final order status or total order quantity."
-                            if legacy_fill_event else None),
+                            if legacy_fill_event else
+                            "Legacy broker-missing observation does not establish cancellation or final order status."
+                            if legacy_missing_event else None),
                 )
             )
         return events
@@ -6017,6 +6020,9 @@ class TradingService:
         )
         latest: dict[tuple, OrderLifecycleRecord] = {}
         for row in query:
+            # Legacy observations cannot supersede a broker-acknowledged lifecycle state.
+            if row.source_event_type in {"broker_fill", "broker_reconcile_missing"} or row.latest_status == "BrokerMissing":
+                continue
             try:
                 payload = json.loads(row.payload_json)
                 account = payload.get("broker_account")
