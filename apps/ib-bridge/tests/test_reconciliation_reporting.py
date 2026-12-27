@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.config import Settings
+from app.core.errors import TradingValidationError
 from app.db import OrderLifecycleRecord, database, initialize_database
 from app.services.trading import TradingService
 
@@ -25,6 +26,7 @@ def set_broker(service, ids, positions=(), connected=True):
     service._client.open_trades = trades
     service._client.positions = position_snapshot
     service._client.is_connected = lambda: connected
+    service._client._session_generation = 1
 
 
 def test_observation_keeps_discrepancies_and_does_not_rewrite_history(service):
@@ -49,3 +51,22 @@ def test_matching_or_disconnected_snapshot_never_claims_complete(service):
     result = asyncio.run(service.reconcile_broker_state())
     assert result.connected and not result.healthy and not result.reconciliation_complete
     assert not result.unknown_broker_order_ids and not result.stale_local_active_order_ids
+
+
+def test_reconciliation_rejects_session_change_between_snapshots(service):
+    set_broker(service, [])
+
+    async def changed_positions():
+        service._client._session_generation += 1
+        return []
+
+    service._client.positions = changed_positions
+    with pytest.raises(TradingValidationError, match='session changed'):
+        asyncio.run(service.reconcile_broker_state())
+
+
+def test_connected_reconciliation_requires_session_identity(service):
+    set_broker(service, [])
+    service._client._session_generation = None
+    with pytest.raises(TradingValidationError, match='session identity'):
+        asyncio.run(service.reconcile_broker_state())
