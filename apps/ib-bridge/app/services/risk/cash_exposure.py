@@ -95,3 +95,32 @@ def estimate_cash_exposure(rows: tuple[AccountValue, ...], quotes: dict[str, FxQ
             signed += value
             gross += abs(value)
     return CashExposure(base, gross, signed, len(balances))
+
+
+def estimate_observed_cash_exposure(observation, quotes: dict[str, FxQuoteObservation], *,
+                                    account: str, base_currency: str, generation: int,
+                                    max_age_seconds: float, now: datetime) -> CashExposure:
+    """Bind an indicative calculation to a completed account-scoped Paper observation.
+
+    End markers and local receipt times do not establish broker value freshness.
+    """
+    from app.services.account_multi_observer import AccountMultiObservation
+
+    if (not isinstance(observation, AccountMultiObservation) or observation.account != account
+            or type(generation) is not int or generation <= 0
+            or type(observation.session_generation) is not int or observation.session_generation != generation
+            or observation.end_marker_seen is not True or observation.ledger_only is not True
+            or type(observation.request_id) is not int or observation.request_id < 0
+            or not isinstance(observation.observer_session_id, str)
+            or not re.fullmatch(r'[0-9a-f]{32}', observation.observer_session_id)):
+        raise TradingValidationError('Cash observation identity or completion is invalid')
+    stamp = observation.observed_at
+    if (not isinstance(stamp, datetime) or stamp.tzinfo is None or stamp.utcoffset() is None
+            or not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None
+            or type(max_age_seconds) not in (int, float) or not 0 < max_age_seconds <= 300):
+        raise TradingValidationError('Cash observation time is invalid')
+    age = (now.astimezone(UTC) - stamp.astimezone(UTC)).total_seconds()
+    if not 0 <= age <= max_age_seconds:
+        raise TradingValidationError('Cash observation is stale or in the future')
+    return estimate_cash_exposure(observation.rows, quotes, account=account, base_currency=base_currency,
+                                  generation=generation, max_age_seconds=max_age_seconds, now=now)
