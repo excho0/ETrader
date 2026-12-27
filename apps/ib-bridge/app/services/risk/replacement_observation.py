@@ -1,0 +1,52 @@
+"""Non-authorizing observations of simple broker order changes."""
+import math
+
+from app.core.errors import TradingValidationError
+from app.models.trading import OrderReplaceRequest, ReplacementObservation
+
+
+def observe_replacement(trades: list, account: str, client_id: int, request: OrderReplaceRequest) -> ReplacementObservation:
+    if not request.order_id.isascii() or not request.order_id.isdecimal():
+        raise TradingValidationError("Order ID must be numeric")
+    matches = [t for t in trades if str(getattr(t.order, "orderId", "")) == request.order_id
+               and getattr(t.order, "account", None) == account
+               and getattr(t.order, "clientId", None) == client_id]
+    if len(matches) != 1:
+        raise TradingValidationError("A unique account and client scoped open order is required")
+    trade = matches[0]
+    order, contract, status = trade.order, trade.contract, trade.orderStatus
+    def positive(value):
+        return type(value) in (int, float) and 0 < value < 1e100 and math.isfinite(value)
+    def nonnegative(value):
+        return type(value) in (int, float) and 0 <= value < 1e100 and math.isfinite(value)
+    if (type(getattr(order, "permId", None)) is not int or order.permId <= 0
+        or type(getattr(contract, "conId", None)) is not int or contract.conId <= 0
+        or getattr(contract, "secType", "") != "STK"
+        or getattr(order, "action", "") not in {"BUY", "SELL"}
+        or getattr(order, "orderType", "") not in {"LMT", "STP"}
+        or getattr(order, "tif", "") not in {"DAY", "GTC"}
+        or getattr(status, "status", "") not in {"Submitted", "PreSubmitted"}
+        or not positive(getattr(order, "totalQuantity", None))
+        or not nonnegative(getattr(status, "filled", None))
+        or not nonnegative(getattr(status, "remaining", None))):
+        raise TradingValidationError("Order identity, type or fill state is not supported for observation")
+    for name, expected in (("orderId", order.orderId), ("clientId", client_id), ("permId", order.permId)):
+        if getattr(status, name, None) != expected:
+            raise TradingValidationError("Broker order status identity does not match the order")
+    total, filled, remaining = order.totalQuantity, status.filled, status.remaining
+    if not math.isclose(total, filled + remaining, rel_tol=1e-9, abs_tol=1e-9) or remaining <= 0:
+        raise TradingValidationError("Broker fill quantities are inconsistent or no quantity remains")
+    is_limit = order.orderType == "LMT"
+    price = getattr(order, "lmtPrice" if is_limit else "auxPrice", None)
+    if not positive(price) or (is_limit and request.stop_price is not None) or (not is_limit and request.limit_price is not None):
+        raise TradingValidationError("Price is unavailable or change does not match order type")
+    proposed_total = request.quantity if request.quantity is not None else total
+    if proposed_total <= filled:
+        raise TradingValidationError("Proposed quantity must exceed already filled quantity")
+    proposed_price = (request.limit_price if is_limit else request.stop_price) or price
+    return ReplacementObservation(account=account, client_id=client_id, order_id=request.order_id,
+        perm_id=order.permId, contract_id=contract.conId, action=order.action, order_type=order.orderType,
+        observed_status=status.status, filled=filled, remaining=remaining, original_quantity=total,
+        proposed_quantity=proposed_total, original_price=price, proposed_price=proposed_price,
+        original_time_in_force=order.tif, proposed_time_in_force=request.time_in_force or order.tif,
+        quantity_increased=proposed_total > total)
