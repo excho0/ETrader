@@ -168,6 +168,7 @@ class StubTradingService(TradingService):
             stop_price=request.stop_price,
             time_in_force=request.time_in_force,
             client_request_id=request.client_request_id,
+            broker_account=binding[1],
         )
 
 
