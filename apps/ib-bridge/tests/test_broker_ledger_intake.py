@@ -184,3 +184,17 @@ def test_exchange_change_is_not_an_identical_execution(ledger, field):
     ingest_stock_observations(ledger, snapshot(execution()), account='DU1')
     with pytest.raises(LedgerError, match='evidence differs'):
         ingest_stock_observations(ledger, snapshot(execution(**{field: 'OTHER'})), account='DU1')
+
+
+def test_account_ledger_rejects_model_scoped_execution(ledger):
+    data = snapshot(execution('good.01'), execution('model.01', model_code='MODEL'))
+    with pytest.raises(LedgerError, match='model'):
+        ingest_stock_observations(ledger, data, account='DU1')
+    assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
+
+
+def test_oversized_snapshot_rejected_before_processing(ledger):
+    data = snapshot(*([execution()] * 2001))
+    with pytest.raises(LedgerError, match='inconsistent snapshot'):
+        ingest_stock_observations(ledger, data, account='DU1')
+    assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
