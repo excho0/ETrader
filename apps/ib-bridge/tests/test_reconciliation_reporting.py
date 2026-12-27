@@ -127,3 +127,18 @@ def test_lifecycle_keeps_colliding_scoped_orders_separate(service):
     result = asyncio.run(service.reconcile_broker_state())
     assert result.unknown_broker_order_ids == result.stale_local_active_order_ids == []
     assert len(service._reconciliation_lifecycle_rows()) == 2
+
+
+async def test_legacy_missing_and_fill_do_not_hide_active_lifecycle(service):
+    service._record_order_lifecycle(order_id='10', source_event_type='order_submitted', payload={},
+                                    latest_status='Submitted', symbol='AAPL')
+    service._record_order_lifecycle(order_id='10', source_event_type='broker_reconcile_missing', payload={},
+                                    latest_status='BrokerMissing', symbol='AAPL')
+    service._record_order_lifecycle(order_id='10', source_event_type='broker_fill', payload={},
+                                    latest_status='Filled', symbol='AAPL')
+    rows = service._reconciliation_lifecycle_rows()
+    assert len(rows) == 1 and rows[0].latest_status == 'Submitted'
+    history = await service.get_order_history()
+    missing = next(row for row in history if row.source_event_type == 'broker_reconcile_missing')
+    assert missing.latest_status == 'UNKNOWN' and 'does not establish' in missing.notice
+    assert OrderLifecycleRecord.select().where(OrderLifecycleRecord.latest_status == 'BrokerMissing').count() == 1
