@@ -712,6 +712,9 @@ class IBGatewayClient:
                                  require_account_observation: bool = False) -> Trade:
         from app.services.oca_safety import is_prepared_oca, require_oca_leg_terms
         if getattr(order, "ocaGroup", "") or is_prepared_oca():
+            if not order_reference or getattr(order, "orderRef", "") not in ("", order_reference):
+                raise TradingValidationError("OCA order reference is missing or inconsistent")
+            order.orderRef = order_reference
             require_oca_leg_terms(contract, order, binding)
         broker = self._ib
         if self._paper_order_binding() != binding or self._ib is not broker:
