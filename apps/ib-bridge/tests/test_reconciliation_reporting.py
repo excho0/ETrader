@@ -88,3 +88,23 @@ def test_equal_unscoped_order_ids_do_not_establish_a_match(service):
     assert result.unknown_broker_order_ids == ['10']
     assert result.stale_local_active_order_ids == ['10']
     assert not result.healthy and not result.reconciliation_complete
+
+
+def test_scoped_identity_requires_all_fields_to_match(service):
+    identity = dict(broker_account='DU1', broker_client_id=3, broker_perm_id=42, broker_contract_id=123)
+    service._record_order_lifecycle(order_id='10', source_event_type='submission', payload=identity,
+                                    latest_status='Submitted', symbol='AAPL')
+    set_broker(service, [])
+
+    async def trades():
+        return [SimpleNamespace(order=SimpleNamespace(orderId=10, account='DU1', clientId=3, permId=42),
+                                contract=SimpleNamespace(conId=123))]
+
+    service._client.open_trades = trades
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.unknown_broker_order_ids == result.stale_local_active_order_ids == []
+    identity['broker_account'] = 'DU2'
+    service._record_order_lifecycle(order_id='10', source_event_type='submission', payload=identity,
+                                    latest_status='Submitted', symbol='AAPL')
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.unknown_broker_order_ids == result.stale_local_active_order_ids == ['10']
