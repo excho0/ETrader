@@ -658,3 +658,30 @@ def test_prepared_pair_checks_actual_broker_leg(db, leg):
                     oca_safety.require_oca_leg_terms(contract, broker_order, (1, "DU123"))
     import asyncio
     asyncio.run(run())
+
+
+async def test_oca_reference_is_bound_before_send_validation(db, monkeypatch):
+    from ib_async import Contract, Order
+    from app.services import execution_guard, oca_safety, submission_journal
+    from app.services.ib_client import IBGatewayClient
+
+    svc, created = await approved_intent_service()
+    client = IBGatewayClient(Settings(env="test"))
+    checked = []
+
+    def validate(contract, broker_order, binding):
+        checked.append(broker_order.orderRef)
+        raise TradingValidationError("stop before broker access")
+
+    monkeypatch.setattr(oca_safety, "require_oca_leg_terms", validate)
+    with execution_guard.hold("test_oca_reference"):
+        await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, "DU123"))
+        reference = submission_journal.broker_reference("oca", order())
+        with oca_safety.prepared_oca_submission(order(), account="DU123", binding=(1, "DU123"), contract_id=123):
+            with pytest.raises(TradingValidationError, match="stop before broker"):
+                client._place_bound_paper_order(Contract(conId=123), Order(ocaGroup="pair"),
+                                               (1, "DU123"), f"{reference}-0")
+            with pytest.raises(TradingValidationError, match="inconsistent"):
+                client._place_bound_paper_order(Contract(conId=123), Order(ocaGroup="pair", orderRef="other"),
+                                               (1, "DU123"), f"{reference}-0")
+    assert checked == [f"{reference}-0"]
