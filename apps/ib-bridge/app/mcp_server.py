@@ -94,6 +94,7 @@ from app.models.trading import (
     OrderPreviewRequest,
     OrderPreviewResponse,
     OrderReplaceRequest,
+    ReplacementObservation,
     OrderSubmissionResponse,
     PolicyProfileResponse,
     PortfolioRiskSnapshotResponse,
@@ -2133,6 +2134,26 @@ async def close_symbol_position(
                 client_request_id=client_request_id,
             )
         )
+
+
+@mcp.tool(
+    name="trading_preview_replacement",
+    title="Observe proposed order replacement",
+    description="Read a scoped open stock order and compare proposed fields. This cannot authorize or modify an order.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
+)
+async def preview_replacement(
+    order_id: str, quantity: float | None = None, limit_price: float | None = None,
+    stop_price: float | None = None, time_in_force: str | None = None,
+) -> ReplacementObservation:
+    require_mcp_scopes(PREVIEW_SCOPE)
+    async with current_trading_service() as service:
+        return await service.preview_replacement(OrderReplaceRequest(
+            order_id=order_id, quantity=quantity, limit_price=limit_price,
+            stop_price=stop_price, time_in_force=time_in_force,
+        ))
 
 
 @mcp.tool(

@@ -1544,6 +1544,28 @@ class OrderReplaceRequest(BaseModel):
     time_in_force: str | None = Field(default=None, pattern="^(DAY|GTC)$")
 
 
+class ReplacementObservation(BaseModel):
+    account: str
+    client_id: int
+    order_id: str
+    perm_id: int
+    contract_id: int
+    action: str
+    order_type: str
+    observed_status: str
+    filled: float
+    remaining: float
+    original_quantity: float
+    proposed_quantity: float
+    original_price: float
+    proposed_price: float
+    original_time_in_force: str
+    proposed_time_in_force: str
+    quantity_increased: bool
+    authorizes_execution: Literal[False] = False
+    notice: str = "Observation only. Price, exposure, approval and broker state require independent verification."
+
+
 class OcaLegJournalObservation(BaseModel):
     leg_index: Literal[0, 1]
     broker_reference: str
