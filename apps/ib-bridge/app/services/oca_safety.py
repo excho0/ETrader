@@ -98,7 +98,14 @@ def require_oca_leg_terms(contract, order, binding: tuple[int, str]) -> None:
             or not matches_number(price, expected_price)
             or getattr(order, "tif", None) != state.tif
             or getattr(order, "ocaGroup", "") != f"etrader-exit-{state.reference}" or getattr(order, "ocaType", None) != 1
-            or getattr(order, "account", "") not in ("", state.account)):
+            or getattr(order, "account", "") not in ("", state.account)
+            or getattr(order, "transmit", None) is not True
+            or getattr(order, "parentId", None) != 0
+            or getattr(order, "outsideRth", None) is not False
+            or getattr(order, "allOrNone", None) is not False
+            or getattr(order, "goodAfterTime", None) != ""
+            or getattr(order, "goodTillDate", None) != ""
+            or getattr(order, "hedgeType", None) != ""):
         raise TradingValidationError("OCA broker leg differs from the prepared pair")
 
 

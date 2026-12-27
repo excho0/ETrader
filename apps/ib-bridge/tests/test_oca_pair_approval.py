@@ -646,6 +646,13 @@ def test_prepared_pair_checks_actual_broker_leg(db, leg):
                 with pytest.raises(TradingValidationError, match="differs"):
                     oca_safety.require_oca_leg_terms(contract, broker_order, (1, "DU123"))
                 broker_order.totalQuantity = 2
+                for field, value in (("transmit", False), ("parentId", 42), ("outsideRth", True),
+                                     ("allOrNone", True), ("goodTillDate", "20270101"), ("hedgeType", "D")):
+                    previous = getattr(broker_order, field)
+                    setattr(broker_order, field, value)
+                    with pytest.raises(TradingValidationError, match="differs"):
+                        oca_safety.require_oca_leg_terms(contract, broker_order, (1, "DU123"))
+                    setattr(broker_order, field, previous)
                 contract.conId = 456
                 with pytest.raises(TradingValidationError, match="differs"):
                     oca_safety.require_oca_leg_terms(contract, broker_order, (1, "DU123"))
