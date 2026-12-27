@@ -30,6 +30,7 @@ from app.services.products.event_contracts import quote_context as event_contrac
 from app.services.bounded_execution_collector import BoundedExecutions
 from app.services.risk.broker_intake import compare_stock_observations
 from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
+from app.services.risk.replacement_observation import observe_replacement
 from app.services.risk.fx_quote_observation import FxQuoteObservation, observe_fx_quote
 from app.db import (
     ApprovalMandateStore,
@@ -139,6 +140,7 @@ from app.models.trading import (
     OrderPreviewRequest,
     OrderPreviewResponse,
     OrderReplaceRequest,
+    ReplacementObservation,
     OrderSubmissionResponse,
     PolicyProfileResponse,
     PortfolioRiskItem,
@@ -5417,6 +5419,19 @@ class TradingService:
         )
         return normalized, exposure.con_id
 
+
+    async def preview_replacement(self, request: OrderReplaceRequest) -> ReplacementObservation:
+        """Observe a proposed change without modifying the broker order."""
+        async with self._request_lock:
+            generation, accounts = await self._capture_risk_accounts()
+            if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
+                raise TradingValidationError("Exactly one managed account is required")
+            client_id = self._settings.ib_client_id
+            if type(client_id) is not int or client_id < 0:
+                raise TradingValidationError("A valid API client ID is required")
+            trades = await self._client.risk_open_trades()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during replacement observation")
+            return observe_replacement(trades, accounts[0], client_id, request)
 
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
         raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
