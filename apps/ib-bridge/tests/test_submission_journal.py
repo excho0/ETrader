@@ -651,3 +651,14 @@ def test_completion_rejects_mismatched_response_without_clearing_intent(journal_
     assert len(journal.unresolved().intents) == 1
     with pytest.raises(TradingValidationError, match="unresolved"):
         journal.begin("order", request("other"), account="DU123")
+
+
+@pytest.mark.parametrize("changes", [{"broker_account": "DU999"}, {"client_request_id": "other"}, {"broker_account": None}])
+def test_replay_rejects_legacy_or_corrupted_response_identity(journal_db, changes):
+    from app.db import SubmissionIntent
+    journal.begin("order", request(), account="DU123")
+    journal.complete("order", request(), response())
+    corrupted = response().model_copy(update=changes).model_dump_json()
+    SubmissionIntent.update(response_json=corrupted).where(SubmissionIntent.request_id == "req-1").execute()
+    with pytest.raises(TradingValidationError, match="identity is unverified"):
+        journal.replay("order", request(), account="DU123")
