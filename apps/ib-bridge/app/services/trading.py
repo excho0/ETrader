@@ -4794,11 +4794,14 @@ class TradingService:
                 fx_quote_times += ((generation, guardrails.fx_conversion_bid_received_at,
                                     guardrails.fx_conversion_ask_received_at),)
             if guardrails.policy_decision == "allowed_with_approval":
-                mandate = await self._consume_matching_approval_mandate(request, guardrails)
+                mandate = await self._consume_matching_approval_mandate(
+                    request, guardrails, journal_operation=_journal_operation,
+                    journal_request=_journal_request, account=binding[1])
                 if mandate is None:
                     raise TradingValidationError("Order requires approval before submission")
-
-            replay = submission_journal.begin(_journal_operation, _journal_request, account=binding[1])
+                replay = None
+            else:
+                replay = submission_journal.begin(_journal_operation, _journal_request, account=binding[1])
             if replay is not None:
                 return replay
             reference = submission_journal.broker_reference(_journal_operation, _journal_request)
@@ -5818,6 +5821,8 @@ class TradingService:
         self,
         request: OrderPreviewRequest,
         guardrails: ExecutionGuardrailsResponse,
+        *, journal_operation: str | None = None, journal_request: BaseModel | None = None,
+        account: str | None = None,
     ) -> ApprovalMandate | None:
         connected_mode = self._client.connected_mode or self._settings.ib_target_mode
         estimated_notional = guardrails.estimated_notional_base
@@ -5839,6 +5844,11 @@ class TradingService:
                     candidate.uses_consumed += 1
                     if candidate.uses_consumed >= candidate.max_uses:
                         candidate.status = "consumed"
+                    if journal_operation is not None:
+                        if journal_request is None or not account or account != guardrails.account:
+                            raise TradingValidationError("Verified journal account and request are required")
+                        if submission_journal.begin(journal_operation, journal_request, account=account) is not None:
+                            raise TradingValidationError("Submission changed during approval consumption")
                     self._persist_approval_mandate(candidate)
                     self._insert_audit_event("approval_mandate_consumed", {
                         **candidate.request_context,
