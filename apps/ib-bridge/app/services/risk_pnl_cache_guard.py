@@ -7,13 +7,13 @@ from app.services.protobuf_decoder_guard import ProtobufDecoderGuard
 
 
 def _valid_pnl(proto) -> bool:
-    if not proto.HasField("reqId") or not 0 < proto.reqId < 2_147_483_647:
+    if not proto.HasField("reqId") or not 0 <= proto.reqId < 2_147_483_647:
         return False
     return all(math.isfinite(getattr(proto, field)) for field in ("dailyPnL", "unrealizedPnL", "realizedPnL"))
 
 
 def _valid_pnl_single(proto) -> bool:
-    if not proto.HasField("reqId") or not 0 < proto.reqId < 2_147_483_647:
+    if not proto.HasField("reqId") or not 0 <= proto.reqId < 2_147_483_647:
         return False
     if proto.HasField("position"):
         try:

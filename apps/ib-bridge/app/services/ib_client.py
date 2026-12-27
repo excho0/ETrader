@@ -43,7 +43,7 @@ _SYMBOL_SAMPLES_MESSAGE_ID = 79  # symbolSamples
 
 
 def _valid_symbol_samples_proto(proto) -> bool:
-    if not proto.HasField("reqId") or not 0 < proto.reqId < 2_147_483_647:
+    if not proto.HasField("reqId") or not 0 <= proto.reqId < 2_147_483_647:
         return False
     if len(proto.contractDescriptions) > _MAX_SYMBOL_SAMPLE_DESCRIPTIONS:
         return False
@@ -85,7 +85,7 @@ class _NewsArticleDecoderGuard:
 
     @staticmethod
     def _valid(proto):
-        return (proto.HasField("reqId") and 0 < proto.reqId < 2_147_483_647
+        return (proto.HasField("reqId") and 0 <= proto.reqId < 2_147_483_647
                 and proto.HasField("articleType") and proto.articleType in (0, 1)
                 and proto.HasField("articleText") and len(proto.articleText) <= _MAX_NEWS_ARTICLE_CHARS)
 
