@@ -2236,7 +2236,7 @@ class TradingService:
         position_rows: list[BrokerPosition] = positions
         broker_open_ids = {str(trade.order.orderId) for trade in trade_rows}
         active_statuses = {"PendingSubmit", "PreSubmitted", "Submitted"}
-        latest_lifecycle_rows = self._latest_order_lifecycle_rows()
+        latest_lifecycle_rows = self._reconciliation_lifecycle_rows()
         local_active = [row for row in latest_lifecycle_rows if row.latest_status in active_statuses]
         def scoped_identity(order_id, account, client, perm, contract):
             if (not isinstance(account, str) or not account.strip() or type(client) is not int or client < 0
@@ -6005,6 +6005,30 @@ class TradingService:
             captured_at=datetime.now(UTC),
             source=source,
         ).execute()
+
+    def _reconciliation_lifecycle_rows(self) -> list[OrderLifecycleRecord]:
+        # Order IDs can be reused across accounts and clients. Keep each
+        # complete broker identity's latest event independently.
+        query = OrderLifecycleRecord.select().order_by(
+            OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()
+        )
+        latest: dict[tuple, OrderLifecycleRecord] = {}
+        for row in query:
+            try:
+                payload = json.loads(row.payload_json)
+                account = payload.get("broker_account")
+                client = payload.get("broker_client_id")
+                perm = payload.get("broker_perm_id")
+                contract = payload.get("broker_contract_id")
+            except (ValueError, TypeError, AttributeError):
+                account = client = perm = contract = None
+            if (isinstance(account, str) and account.strip() and type(client) is int and client >= 0
+                    and type(perm) is int and perm > 0 and type(contract) is int and contract > 0):
+                key = (row.order_id, account, client, perm, contract)
+            else:
+                key = (row.order_id,)
+            latest.setdefault(key, row)
+        return list(latest.values())
 
     def _latest_order_lifecycle_rows(self) -> list[OrderLifecycleRecord]:
         query = cast(
