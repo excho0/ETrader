@@ -81,6 +81,7 @@ from app.models.trading import (
     OrderPreviewRequest,
     OrderPreviewResponse,
     OrderReplaceRequest,
+    ReplacementObservation,
     OrderSubmissionResponse,
     PolicyProfileResponse,
     PortfolioRiskSnapshotResponse,
@@ -945,6 +946,15 @@ async def close_position(
     _: object = Depends(require_http_scopes(EXECUTE_SCOPE)),
 ) -> OrderSubmissionResponse:
     return await trading_service.close_symbol_position(request)
+
+
+@router.post("/orders/replace/preview", response_model=ReplacementObservation)
+async def preview_replacement(
+    request: OrderReplaceRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
+) -> ReplacementObservation:
+    return await trading_service.preview_replacement(request)
 
 
 @router.post("/orders/replace", response_model=OrderSubmissionResponse)
