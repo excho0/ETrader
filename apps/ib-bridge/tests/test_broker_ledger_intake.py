@@ -166,3 +166,21 @@ def test_execution_ordering_compares_instants_not_timezone_strings(ledger):
     later_instant = execution('later.01', executed_at='2026-12-08T07:00:00.000001-05:00')
     with pytest.raises(LedgerError, match='later than its observation'):
         ingest_stock_observations(ledger, snapshot(later_instant), account='DU1')
+
+
+@pytest.mark.parametrize('updates', [
+    {'expiry': '20270115'}, {'right': 'P'}, {'strike': '100'},
+    {'combo_legs_truncated': True}, {'combo_legs_observed_count': 2},
+    {'delta_neutral': {'contract_id': 1, 'delta': 0.5, 'price': 10}},
+])
+def test_stock_rejects_derivative_or_combo_terms(ledger, updates):
+    with pytest.raises(LedgerError, match='contract terms'):
+        ingest_stock_observations(ledger, snapshot(execution('good.01'), execution('bad.01', **updates)), account='DU1')
+    assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
+
+
+@pytest.mark.parametrize('field', ['contract_exchange', 'execution_exchange'])
+def test_exchange_change_is_not_an_identical_execution(ledger, field):
+    ingest_stock_observations(ledger, snapshot(execution()), account='DU1')
+    with pytest.raises(LedgerError, match='evidence differs'):
+        ingest_stock_observations(ledger, snapshot(execution(**{field: 'OTHER'})), account='DU1')
