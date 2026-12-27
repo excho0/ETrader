@@ -47,6 +47,11 @@ def _prepare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExe
         if (execution.security_type != 'STK' or not execution.contract_id or execution.contract_id <= 0
                 or execution.currency != base_currency or execution.multiplier not in ('', '1')):
             raise LedgerError("Unsupported product, contract or execution currency")
+        if (execution.combo_legs or execution.combo_legs_truncated
+                or execution.combo_legs_observed_count not in (None, 0)
+                or execution.delta_neutral is not None or execution.expiry or execution.right
+                or execution.strike is not None):
+            raise LedgerError("Stock execution contains unsupported contract terms")
         if execution.pending_price_revision is not False:
             raise LedgerError("Execution price revision state is pending or unavailable")
         if execution.side not in ('BOT', 'SLD', 'BUY', 'SELL'):
@@ -73,10 +78,12 @@ def _prepare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExe
         amount = f"{micros // 1_000_000}.{micros % 1_000_000:06d}"
         # Exact source evidence is stored with the amount. It is not proof of
         # origin or coverage; differing source fields require reconciliation.
-        evidence = {"version": 1, "account": account, "execution_id": execution.execution_id,
+        evidence = {"version": 2, "account": account, "execution_id": execution.execution_id,
                     "contract_id": execution.contract_id, "security_type": execution.security_type,
                     "symbol": execution.symbol, "local_symbol": execution.local_symbol,
                     "trading_class": execution.trading_class, "currency": execution.currency,
+                    "contract_exchange": execution.contract_exchange,
+                    "execution_exchange": execution.execution_exchange,
                     "multiplier": execution.multiplier, "side": execution.side,
                     "quantity": execution.quantity, "price": execution.price,
                     "executed_at": execution.executed_at, "pending_price_revision": execution.pending_price_revision,
