@@ -2264,6 +2264,8 @@ class TradingService:
             if not math.isclose(float(item.position), 0.0) and item.contract.symbol not in tracked_symbols
         )
         summary: list[str] = []
+        if len(broker_open_ids) != len(trade_rows):
+            summary.append("Broker order IDs collide across observations; local order matching is ambiguous")
         if unknown_broker_order_ids:
             summary.append(f"Broker has {len(unknown_broker_order_ids)} open order(s) missing from local lifecycle history")
         if stale_local_active_order_ids:
@@ -2278,7 +2280,7 @@ class TradingService:
         return BrokerReconciliationResponse(
             connected=self._client.is_connected(),
             connected_mode=self._client.connected_mode,
-            broker_open_order_count=len(broker_open_ids),
+            broker_open_order_count=len(trade_rows),
             broker_position_count=len([item for item in positions if not math.isclose(float(item.position), 0.0)]),
             unknown_broker_order_ids=unknown_broker_order_ids,
             stale_local_active_order_ids=stale_local_active_order_ids,
