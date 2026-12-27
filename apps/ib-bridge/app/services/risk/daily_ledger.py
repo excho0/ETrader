@@ -251,8 +251,13 @@ class DailyExposureLedger:
     def _totals(db, account, day):
         # Even a terminal order can have fills not yet received. Until broker
         # execution reconciliation exists, never release any reservation.
-        reserved = db.execute("SELECT COALESCE(SUM(amount),0) FROM exposure_reservation WHERE account=?", (account,)).fetchone()[0]
-        filled = db.execute("SELECT COALESCE(SUM(amount),0) FROM exposure_fill WHERE account=? AND trading_day=?", (account, day)).fetchone()[0]
+        # SQLite SUM uses signed 64-bit integers and can overflow even when
+        # every stored amount is individually valid. Python integers retain
+        # the exact conservative total across arbitrarily many rows.
+        reserved = sum(row[0] for row in db.execute(
+            "SELECT amount FROM exposure_reservation WHERE account=?", (account,)))
+        filled = sum(row[0] for row in db.execute(
+            "SELECT amount FROM exposure_fill WHERE account=? AND trading_day=?", (account, day)))
         return reserved, filled
 
     def reserve(self, account: str, request_id: str, amount: str, limit: str, at: datetime) -> None:

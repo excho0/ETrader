@@ -160,3 +160,13 @@ def test_legacy_conflicting_corrections_block_further_ingestion(ledger):
         ledger.record_fills('DU1', [ExposureFill('other.01', None, '3', now)])
     assert ledger.snapshot('DU1', now)['filled_micros'] == 10_000_000
     assert ledger.snapshot('DU1', now)['reconciled'] is False
+
+
+def test_totals_remain_exact_above_sqlite_integer_limit(ledger):
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.record_fill("DU1", "large-a", None, "9000000000000", now)
+    ledger.record_fill("DU1", "large-b", None, "9000000000000", now)
+    snapshot = ledger.snapshot("DU1", now)
+    assert snapshot["filled_micros"] == 18_000_000_000_000_000_000
+    with pytest.raises(LedgerError, match="limit exceeded"):
+        ledger.reserve("DU1", "new", "1", "9000000000000", now)
