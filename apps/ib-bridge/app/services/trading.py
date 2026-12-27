@@ -2277,21 +2277,31 @@ class TradingService:
         stale_local_active_order_ids = sorted({str(row.order_id) for row, key in zip(local_active, local_keys, strict=True)
                                                if key not in matched})
 
-        tracked_query = cast(
-            ModelSelect,
-            OrderLifecycleRecord.select(OrderLifecycleRecord.symbol).where(OrderLifecycleRecord.symbol.is_null(False)),
-        )
-        tracked_rows: list[OrderLifecycleRecord] = list(tracked_query)
-        tracked_symbols = {
-            symbol
-            for row in tracked_rows
-            if (symbol := cast(str | None, row.symbol)) is not None
-        }
-        unexpected_position_symbols = sorted(
-            item.contract.symbol
-            for item in position_rows
-            if not math.isclose(float(item.position), 0.0) and item.contract.symbol not in tracked_symbols
-        )
+        # Symbols can collide across accounts, venues and products. Only a
+        # recorded account and qualified contract identity can attribute a
+        # position. BAG contract IDs are shared and cannot identify a combo.
+        tracked_positions: set[tuple[str, int, str]] = set()
+        for row in latest_lifecycle_rows:
+            try:
+                payload = json.loads(row.payload_json)
+                account = payload.get("broker_account")
+                con_id = payload.get("broker_contract_id")
+                sec_type = payload.get("broker_sec_type") or payload.get("sec_type")
+                if not sec_type:
+                    # Submission responses identify supported instruments by
+                    # instrument_type. Never infer a combination identity.
+                    sec_type = {"stock": "STK", "forex": "CASH"}.get(payload.get("instrument_type"))
+                if (isinstance(account, str) and account.strip() and type(con_id) is int
+                        and con_id > 0 and isinstance(sec_type, str) and sec_type and sec_type != "BAG"):
+                    tracked_positions.add((account, con_id, sec_type))
+            except (ValueError, TypeError, AttributeError):
+                continue
+        unexpected_position_symbols = sorted({
+            str(getattr(item.contract, "symbol", "") or "UNKNOWN")
+            for item in position_rows if not math.isclose(float(item.position), 0.0)
+            and (getattr(item, "account", None), getattr(item.contract, "conId", None),
+                 getattr(item.contract, "secType", None)) not in tracked_positions
+        })
         summary: list[str] = []
         if len(broker_open_ids) != len(trade_rows):
             summary.append("Broker order IDs collide across observations; local order matching is ambiguous")
