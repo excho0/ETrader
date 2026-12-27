@@ -266,3 +266,26 @@ async def test_already_failed_startup_future_is_detected_before_connected_event(
             await broker.connectAsync('localhost', 7497, clientId=11, timeout=1,
                                       readonly=True, raiseSyncErrors=True)
     assert not events
+
+
+async def test_complete_startup_has_a_single_deadline():
+    client = IBGatewayClient(Settings(env='test', ib_connect_timeout_seconds=0.02))
+    cancelled = asyncio.Event()
+
+    async def probe_socket(**kwargs):
+        return None
+
+    async def connect(host, port, **kwargs):
+        try:
+            await asyncio.sleep(10)
+        finally:
+            cancelled.set()
+
+    client.probe_socket = probe_socket
+    client.connection_candidates = lambda: [{'backend': 'tws', 'mode': 'paper', 'host': 'localhost', 'port': 7497}]
+    client._ib.connectAsync = connect
+    with pytest.raises(ConnectionError):
+        await client._connect_once()
+    assert cancelled.is_set()
+    assert client._session_generation == 0
+    assert client.connected_mode is None
