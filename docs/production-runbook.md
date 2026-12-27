@@ -15,7 +15,7 @@ runtime gate.
 Authenticated bridge health reports a connected Paper session on source
 revision `635fdef21a25c64d02d5d7b3ae69895d52579cc1`. This runtime revision is
 older than current `dev` at
-[`002ffd0339e1d983ea2fc9d8de1060632066bafa`](https://github.com/excho0/ETrader/commit/002ffd0339e1d983ea2fc9d8de1060632066bafa).
+[`9938c65b540338ee790504f529261cfeb845a57d`](https://github.com/excho0/ETrader/commit/9938c65b540338ee790504f529261cfeb845a57d).
 A read-only SPY quote succeeded after the broker session reconnected, but it
 contained delayed close data only, with no bid/ask. The request-scoped
 portfolio risk snapshot returned one visible position but did not verify broker
@@ -27,8 +27,8 @@ PR [#961](https://github.com/excho0/ETrader/pull/961) fixed the legacy
 `ib_async` market-data registry lookup. PR [#963](https://github.com/excho0/ETrader/pull/963)
 added a non-authorizing legged price estimate for combination fill subsets.
 Both are merged. The latest `dev` candidate is source revision
-`002ffd0339e1d983ea2fc9d8de1060632066bafa`, with published image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:6c3b9a9b88cc8dd2467af89da4ba39b0105a703c22cf70c4e8c9df58172385e2`.
+`9938c65b540338ee790504f529261cfeb845a57d`, with published image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:145cadadbdff5d86d58d5506cedf399580c6fd172421b1f7cb7435e2ba082e05`.
 The digest and source revision were verified against the image metadata and
 GitHub provenance. A fresh rootless deployment preflight reported zero
 candidate image/data blockers and zero loaded-systemd blockers. It found one
@@ -580,8 +580,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 002ffd0339e1d983ea2fc9d8de1060632066bafa \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:6c3b9a9b88cc8dd2467af89da4ba39b0105a703c22cf70c4e8c9df58172385e2 \
+  --expected-revision 9938c65b540338ee790504f529261cfeb845a57d \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:145cadadbdff5d86d58d5506cedf399580c6fd172421b1f7cb7435e2ba082e05 \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service

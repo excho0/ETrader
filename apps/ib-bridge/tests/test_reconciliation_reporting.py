@@ -142,3 +142,28 @@ async def test_legacy_missing_and_fill_do_not_hide_active_lifecycle(service):
     missing = next(row for row in history if row.source_event_type == 'broker_reconcile_missing')
     assert missing.latest_status == 'UNKNOWN' and 'does not establish' in missing.notice
     assert OrderLifecycleRecord.select().where(OrderLifecycleRecord.latest_status == 'BrokerMissing').count() == 1
+
+
+def test_position_symbol_alone_cannot_attribute_another_account_or_contract(service):
+    service._record_order_lifecycle(order_id='10', source_event_type='order_submitted',
+        payload=dict(broker_account='DU1', broker_contract_id=123, broker_sec_type='STK'),
+        latest_status='Filled', symbol='AAPL')
+    positions = [
+        SimpleNamespace(account='DU2', position=1, contract=SimpleNamespace(conId=123, secType='STK', symbol='AAPL')),
+        SimpleNamespace(account='DU1', position=1, contract=SimpleNamespace(conId=456, secType='STK', symbol='AAPL')),
+    ]
+    set_broker(service, [], positions=positions)
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.unexpected_position_symbols == ['AAPL']
+    assert not result.healthy
+
+
+def test_scoped_position_identity_matches_without_symbol_fallback(service):
+    service._record_order_lifecycle(order_id='10', source_event_type='order_submitted',
+        payload=dict(broker_account='DU1', broker_contract_id=123, broker_sec_type='STK'),
+        latest_status='Filled', symbol='AAPL')
+    positions = [SimpleNamespace(account='DU1', position=1, contract=SimpleNamespace(conId=123, secType='STK', symbol='AAPL'))]
+    set_broker(service, [], positions=positions)
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.unexpected_position_symbols == []
+    assert not result.reconciliation_complete
