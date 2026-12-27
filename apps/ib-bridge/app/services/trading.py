@@ -4648,7 +4648,7 @@ class TradingService:
                 raise TradingValidationError("Missing broker correlation reference")
             from app.services.oca_safety import prepared_oca_submission
             try:
-                with prepared_oca_submission(request, account=binding[1], binding=binding):
+                with prepared_oca_submission(request, account=binding[1], binding=binding, contract_id=exposure.con_id):
                     async with self._request_lock:
                         with PaperAcknowledgements(self._client, binding) as ack:
                             oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
