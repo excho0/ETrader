@@ -1896,6 +1896,10 @@ class OrderSubmissionResponse(InstrumentTypeAwareModel):
     take_profit_price: float | None = None
     time_in_force: str
     client_request_id: str | None = None
+    broker_account: str | None = None
+    broker_client_id: int | None = None
+    broker_perm_id: int | None = None
+    broker_contract_id: int | None = None
     idempotent_replay: bool = False
 
 

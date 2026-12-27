@@ -6,7 +6,7 @@ import json
 import logging
 import math
 import re
-from collections import deque
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -2237,20 +2237,37 @@ class TradingService:
         broker_open_ids = {str(trade.order.orderId) for trade in trade_rows}
         active_statuses = {"PendingSubmit", "PreSubmitted", "Submitted"}
         latest_lifecycle_rows = self._latest_order_lifecycle_rows()
-        # Legacy lifecycle rows are keyed by order ID alone. Do not treat an
-        # equal numeric ID as evidence of a matching account/client order.
-        # Until durable scoped identities are available, retain both sides
-        # as unverified discrepancies for operator review.
-        local_active_ids = {
-            cast(str, row.order_id)
-            for row in latest_lifecycle_rows
-            if cast(str | None, row.latest_status) in active_statuses
-        }
-        unknown_broker_order_ids = sorted(broker_open_ids)
+        local_active = [row for row in latest_lifecycle_rows if row.latest_status in active_statuses]
+        def scoped_identity(order_id, account, client, perm, contract):
+            if (not isinstance(account, str) or not account.strip() or type(client) is not int or client < 0
+                    or type(perm) is not int or perm <= 0 or type(contract) is not int or contract <= 0):
+                return None
+            return str(order_id), account, client, perm, contract
+
+        local_keys = []
+        for row in local_active:
+            try:
+                payload = json.loads(row.payload_json)
+                key = scoped_identity(row.order_id, payload.get('broker_account'), payload.get('broker_client_id'),
+                                      payload.get('broker_perm_id'), payload.get('broker_contract_id'))
+            except (ValueError, TypeError, AttributeError):
+                key = None
+            local_keys.append(key)
+        broker_keys = [scoped_identity(getattr(t.order, 'orderId', None), getattr(t.order, 'account', None),
+                                      getattr(t.order, 'clientId', None), getattr(t.order, 'permId', None),
+                                      (getattr(getattr(t, 'contract', None), 'conId', None)
+                                       if getattr(getattr(t, 'contract', None), 'secType', None) != 'BAG' else None))
+                       for t in trade_rows]
+        local_counts, broker_counts = Counter(local_keys), Counter(broker_keys)
+        matched = {key for key in local_keys if key is not None and local_counts[key] == 1
+                   and broker_counts[key] == 1}
+        unknown_broker_order_ids = sorted({str(t.order.orderId) for t, key in zip(trade_rows, broker_keys, strict=True)
+                                           if key not in matched})
         # The broker observation can be incomplete and order IDs are not globally
         # unique across clients. Never mutate lifecycle history based on absence,
         # and retain discrepancies in the response for the operator.
-        stale_local_active_order_ids = sorted(local_active_ids)
+        stale_local_active_order_ids = sorted({str(row.order_id) for row, key in zip(local_active, local_keys, strict=True)
+                                               if key not in matched})
 
         tracked_query = cast(
             ModelSelect,
@@ -5513,6 +5530,10 @@ class TradingService:
             instrument_type=request.instrument_type,
             order_id=order_id,
             status=status,
+            broker_account=binding[1],
+            broker_client_id=(trade.order.clientId if bracket_trades is None else None),
+            broker_perm_id=(trade.order.permId if bracket_trades is None and trade.order.permId > 0 else None),
+            broker_contract_id=con_id,
             symbol=request.symbol,
             action=request.action,
             quantity=request.quantity,
@@ -5529,6 +5550,7 @@ class TradingService:
                 trades=bracket_trades,
                 source_event_type="bracket_order_child_submitted",
                 client_request_id=request.client_request_id,
+                account=binding[1],
             )
         return response
 
@@ -5916,6 +5938,7 @@ class TradingService:
         trades: list[Trade],
         source_event_type: str,
         client_request_id: str | None,
+        account: str,
     ) -> None:
         for index, trade in enumerate(trades):
             role = ("parent", "take_profit", "stop_loss")[index] if index < 3 else f"leg_{index}"
@@ -5932,7 +5955,9 @@ class TradingService:
                 time_in_force=open_order.time_in_force,
                 latest_status=open_order.status,
                 client_request_id=client_request_id,
-                payload={**open_order.model_dump(), "bracket_role": role},
+                payload={**open_order.model_dump(), "bracket_role": role, "broker_account": account,
+                         "broker_client_id": open_order.client_id, "broker_perm_id": trade.order.permId or None,
+                         "broker_contract_id": open_order.con_id},
             )
 
     @staticmethod
