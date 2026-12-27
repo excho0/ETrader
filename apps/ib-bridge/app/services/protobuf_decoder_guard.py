@@ -65,6 +65,7 @@ class ProtobufDecoderGuard:
 
         self.logger_hook = SanitizedDecoderLogger()
         self.logger_hook.original_logger = self.original_logger
+        self.logger_hook.owner = self
         decoder.logger = self.logger_hook
 
         def process_proto_buf(message_id, payload):
@@ -77,6 +78,7 @@ class ProtobufDecoderGuard:
             return self.original_process(message_id, payload)
 
         process_proto_buf.original_process = self.original_process
+        process_proto_buf.owner = self
         self.process_hook = process_proto_buf
         decoder.processProtoBuf = self.process_hook
 
@@ -110,7 +112,29 @@ class ProtobufDecoderGuard:
         for message_id, guarded in self.guards.items():
             if self.dispatch.get(message_id) is guarded:
                 self.dispatch[message_id] = self.originals[message_id]
+        # The decoder outlives reconnects and each guard wraps the logger and
+        # processProtoBuf of the guard installed before it. Take this guard
+        # out of both chains even when a later guard still sits on top, or
+        # every reconnect leaves another layer behind.
         if self.decoder.logger is self.logger_hook:
             self.decoder.logger = self.original_logger
+        else:
+            self._splice("logger", "original_logger", self.logger_hook, self.original_logger)
         if self.decoder.processProtoBuf is self.process_hook:
             self.decoder.processProtoBuf = self.original_process
+        else:
+            self._splice("processProtoBuf", "original_process", self.process_hook, self.original_process)
+
+    def _splice(self, attribute: str, link: str, hook, below) -> None:
+        node = getattr(self.decoder, attribute)
+        visited = set()
+        while id(node) not in visited and hasattr(node, link):
+            visited.add(id(node))
+            if getattr(node, link) is hook:
+                owner = getattr(node, "owner", None)
+                if isinstance(owner, ProtobufDecoderGuard):
+                    # The hooks call through the owner's attribute.
+                    setattr(owner, link, below)
+                setattr(node, link, below)
+                return
+            node = getattr(node, link)

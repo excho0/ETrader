@@ -525,21 +525,23 @@ class IBGatewayClient:
                 )
                 if self._ib is not broker:
                     raise ConnectionError('Broker object changed during startup')
-                if self._risk_position_cache_guard is not None:
-                    self._risk_position_cache_guard.restore()
-                    self._risk_position_cache_guard = None
-                if self._risk_execution_cache_guard is not None:
-                    self._risk_execution_cache_guard.restore()
-                    self._risk_execution_cache_guard = None
+                # Restore in reverse install order so each guard is on top of
+                # the decoder hook chains when it unhooks.
+                if self._risk_market_data_decoder_guard is not None:
+                    self._risk_market_data_decoder_guard.restore()
+                    self._risk_market_data_decoder_guard = None
                 if self._risk_pnl_cache_guard is not None:
                     self._risk_pnl_cache_guard.restore()
                     self._risk_pnl_cache_guard = None
                 if self._risk_open_order_cache_guard is not None:
                     self._risk_open_order_cache_guard.restore()
                     self._risk_open_order_cache_guard = None
-                if self._risk_market_data_decoder_guard is not None:
-                    self._risk_market_data_decoder_guard.restore()
-                    self._risk_market_data_decoder_guard = None
+                if self._risk_execution_cache_guard is not None:
+                    self._risk_execution_cache_guard.restore()
+                    self._risk_execution_cache_guard = None
+                if self._risk_position_cache_guard is not None:
+                    self._risk_position_cache_guard.restore()
+                    self._risk_position_cache_guard = None
                 stage = "broker_api_connect_or_startup_sync"
                 with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
                     await broker.connectAsync(
