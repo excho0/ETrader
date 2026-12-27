@@ -72,3 +72,22 @@ def test_missing_quote_and_unrelated_quote_rejected():
     with pytest.raises(TradingValidationError):
         estimate([row('ILS', '1')], {'USD': quote(now)}, now)
     assert estimate([row('USD', '0')], {}, now).gross_absolute_base == 0
+
+
+def test_account_observation_binding_and_completion():
+    from app.services.account_multi_observer import AccountMultiObservation
+    from app.services.risk.cash_exposure import estimate_observed_cash_exposure
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    observation = AccountMultiObservation(account='DU123', rows=(row('ILS', '12'),),
+        session_generation=1, observer_session_id='a' * 32, request_id=0, ledger_only=True,
+        observed_at=now, account_ready_key_seen=False, end_marker_seen=True)
+    args = dict(account='DU123', base_currency='ILS', generation=1, max_age_seconds=10, now=now)
+    result = estimate_observed_cash_exposure(observation, {}, **args)
+    assert result.gross_absolute_base == 12 and not result.authorizes_execution
+    for change in ({'account': 'DU999'}, {'session_generation': 2}, {'end_marker_seen': False},
+                   {'ledger_only': False}, {'request_id': True}, {'observer_session_id': ''},
+                   {'observed_at': now - timedelta(seconds=11)}, {'observed_at': now + timedelta(seconds=1)}):
+        with pytest.raises(TradingValidationError):
+            estimate_observed_cash_exposure(replace(observation, **change), {}, **args)
