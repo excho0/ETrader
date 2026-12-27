@@ -210,3 +210,12 @@ async def test_redacted_paper_probe_refuses_live_settings_before_connection():
         await inspect_paper_fx_quote(client._settings, explicit_client_id='47981', from_currency='EUR',
             to_currency='USD', client_factory=lambda _: created.append(True))
     assert created == []
+
+
+def test_side_diagnostics_report_both_sides_without_values():
+    from app.services.risk.fx_quote_observation import quote_side_diagnostics
+    now = datetime.now(UTC)
+    ticker = SimpleNamespace(bid=float('nan'), ask=1.2, _etrader_ask_received_price=1.2,
+                             _etrader_ask_received_at=now)
+    client = SimpleNamespace()
+    assert quote_side_diagnostics(client, ticker, 10) == {'bid': 'missing_or_invalid_price', 'ask': 'valid'}
