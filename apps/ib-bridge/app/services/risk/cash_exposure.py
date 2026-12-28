@@ -52,7 +52,10 @@ def estimate_cash_exposure(rows: tuple[AccountValue, ...], quotes: dict[str, FxQ
     for row in rows:
         if not isinstance(row, AccountValue) or row.account != account or row.modelCode != '':
             raise TradingValidationError('Cash observation account or model is ambiguous')
-        if row.tag != 'CashBalance' or row.currency == 'BASE':
+        # IBKR can prefix ledger keys when account-level and currency-ledger
+        # values are both requested. Treat both representations as the same
+        # balance identity so they cannot be counted twice.
+        if row.tag not in ('CashBalance', '$LEDGER-CashBalance') or row.currency == 'BASE':
             continue
         currency = _currency(row.currency)
         if currency in balances:
