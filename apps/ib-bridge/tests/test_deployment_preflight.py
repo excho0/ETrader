@@ -1169,3 +1169,22 @@ def test_systemd_uses_explicit_deployment_checkout(monkeypatch, tmp_path):
         "etrader-compose.service", "/etc/etrader/production.env", "tws", deployment_root=root) == []
     assert deployment_preflight._systemd_launch_findings(
         "etrader-compose.service", "/etc/etrader/production.env", "tws")
+
+
+def test_systemd_wrapper_cannot_hide_different_compose_directory(monkeypatch, tmp_path):
+    root = Path(deployment_preflight.__file__).resolve().parents[3]
+    wrapper = tmp_path / "etrader-compose-up"
+    wrapper.write_text(
+        f"#!/bin/sh\ncd {tmp_path}\nexec /usr/bin/docker compose "
+        "--env-file /etc/etrader/production.env -f docker-compose.yml "
+        "-f docker-compose.production.yml --profile tws --profile mcp up -d --pull always\n",
+        encoding="utf-8",
+    )
+    _systemd_properties(monkeypatch, {
+        "WorkingDirectory": str(root),
+        "EnvironmentFiles": "",
+        "ExecStart": _systemd_exec_start(str(wrapper)),
+    })
+    codes = {item["code"] for item in deployment_preflight._systemd_launch_findings(
+        "etrader-compose.service", "/etc/etrader/production.env", "tws")}
+    assert {"systemd_project_directory_mismatch", "systemd_production_overlay_missing"} <= codes
