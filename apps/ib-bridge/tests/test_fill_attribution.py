@@ -42,8 +42,37 @@ def test_count_rejects_duplicate_reference_and_invalid_response():
     from app.services.risk.fill_attribution import count_attributable_executions
 
     execution, intent, response = evidence()
+    import hashlib
+    import json
+    request = {'client_request_id': 'r1', 'symbol': 'ABC'}
+    encoded = json.dumps({'operation': 'order', 'request': request}, sort_keys=True, separators=(',', ':')).encode()
+    reference = 'ET' + hashlib.sha256(b'etrader-v1\x00order\x00r1').hexdigest()[:24]
+    intent.operation = 'order'
+    intent.request_json = json.dumps(request)
+    intent.fingerprint = hashlib.sha256(encoded).hexdigest()
+    intent.broker_reference = reference
+    execution = execution.model_copy(update={'order_reference': reference})
     intent.response_json = response.model_dump_json()
     assert count_attributable_executions([execution], [intent]) == 1
     assert count_attributable_executions([execution], [intent, intent]) == 0
     intent.response_json = 'invalid'
     assert count_attributable_executions([execution], [intent]) == 0
+
+
+def test_durable_request_fingerprint_and_reference_are_verified():
+    import hashlib
+    import json
+
+    from app.services.risk.fill_attribution import valid_intent_evidence
+
+    request = {'client_request_id': 'r1', 'symbol': 'ABC'}
+    encoded = json.dumps({'operation': 'order', 'request': request}, sort_keys=True, separators=(',', ':')).encode()
+    reference = 'ET' + hashlib.sha256(b'etrader-v1\x00order\x00r1').hexdigest()[:24]
+    intent = SimpleNamespace(operation='order', request_id='r1', request_json=json.dumps(request),
+                             fingerprint=hashlib.sha256(encoded).hexdigest(), broker_reference=reference)
+    assert valid_intent_evidence(intent)
+    intent.request_json = json.dumps({**request, 'symbol': 'XYZ'})
+    assert not valid_intent_evidence(intent)
+    intent.request_json = json.dumps(request)
+    intent.broker_reference = 'ETwrong'
+    assert not valid_intent_evidence(intent)
