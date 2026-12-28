@@ -1881,6 +1881,7 @@ class BrokerExecutionSnapshot(BaseModel):
 
 class BrokerLedgerComparisonResponse(BaseModel):
     """Counts only; execution/account identifiers are deliberately not returned."""
+    attributable_execution_count: int = Field(default=0, ge=0, le=2000)
     broker_mode: Literal["paper", "live"]
     broker_observed_at: datetime
     compared_at: datetime

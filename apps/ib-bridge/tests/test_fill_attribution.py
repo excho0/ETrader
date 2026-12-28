@@ -1,0 +1,49 @@
+from types import SimpleNamespace
+
+import pytest
+
+from app.models.trading import BrokerExecutionObservation, OrderSubmissionResponse
+from app.services.risk.fill_attribution import matches_completed_intent
+
+
+def evidence():
+    execution = BrokerExecutionObservation(execution_id='e1', account='DU1', client_id=2,
+        order_id=10, permanent_id=20, contract_id=30, order_reference='ETabc', security_type='STK',
+        symbol='ABC', local_symbol='ABC', trading_class='', contract_exchange='SMART',
+        execution_exchange='NYSE', expiry='', currency='USD', multiplier='', side='BOT',
+        quantity='1', price='10')
+    intent = SimpleNamespace(state='completed', account='DU1', broker_reference='ETabc', request_id='r1')
+    response = OrderSubmissionResponse(order_id='10', status='Submitted', symbol='ABC', action='BUY',
+        quantity=1, order_type='LMT', time_in_force='DAY', client_request_id='r1',
+        broker_account='DU1', broker_client_id=2, broker_perm_id=20, broker_contract_id=30)
+    return execution, intent, response
+
+
+def test_full_identity_matches_without_claiming_execution_authority():
+    assert matches_completed_intent(*evidence())
+
+
+@pytest.mark.parametrize('change', [
+    {'account': 'DU2'}, {'client_id': 3}, {'permanent_id': None}, {'contract_id': 31},
+    {'order_id': 11}, {'order_reference': None}, {'security_type': 'BAG'}, {'side': 'SLD'}, {'symbol': 'XYZ'},
+])
+def test_incomplete_or_conflicting_execution_is_not_attributed(change):
+    execution, intent, response = evidence()
+    assert not matches_completed_intent(execution.model_copy(update=change), intent, response)
+
+
+def test_pending_intent_is_not_acknowledgement():
+    execution, intent, response = evidence()
+    intent.state = 'pending'
+    assert not matches_completed_intent(execution, intent, response)
+
+
+def test_count_rejects_duplicate_reference_and_invalid_response():
+    from app.services.risk.fill_attribution import count_attributable_executions
+
+    execution, intent, response = evidence()
+    intent.response_json = response.model_dump_json()
+    assert count_attributable_executions([execution], [intent]) == 1
+    assert count_attributable_executions([execution], [intent, intent]) == 0
+    intent.response_json = 'invalid'
+    assert count_attributable_executions([execution], [intent]) == 0
