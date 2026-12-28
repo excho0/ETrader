@@ -1742,6 +1742,10 @@ class BrokerReconciliationResponse(BaseModel):
     connected_mode: str | None = None
     broker_open_order_count: int
     broker_position_count: int
+    # Row counts preserve collisions between accounts and clients. ID lists
+    # below are display summaries and can contain fewer distinct values.
+    unmatched_broker_order_row_count: int = 0
+    unmatched_local_active_row_count: int = 0
     unknown_broker_order_ids: list[str] = []
     stale_local_active_order_ids: list[str] = []
     unexpected_position_symbols: list[str] = []
