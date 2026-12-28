@@ -47,7 +47,13 @@ def matches_completed_intent(execution: BrokerExecutionObservation, intent, resp
                 or (intent.operation == 'order' and (
                     request.get('action') != response.action
                     or request.get('order_type') != response.order_type
-                    or request.get('quantity') != response.quantity))
+                    or request.get('quantity') != response.quantity
+                    or request.get('limit_price') != response.limit_price
+                    or request.get('stop_price') != response.stop_price
+                    or request.get('take_profit_price') != response.take_profit_price
+                    or request.get('time_in_force') != response.time_in_force))
+                or (intent.operation in {'reduce', 'close'}
+                    and request.get('time_in_force') != response.time_in_force)
                 or (intent.operation == 'reduce' and request.get('quantity') != response.quantity)):
             return False
     except (ValueError, TypeError, AttributeError, RecursionError):
