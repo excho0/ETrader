@@ -263,3 +263,24 @@ async def test_missing_venue_cannot_return_a_selected_band():
     )
     assert result.status == "venue_unavailable" and result.band_selection == "unavailable"
     assert result.selected_band is None and not result.authorizes_execution
+
+
+@pytest.mark.parametrize('minimum,increment,expected', [
+    ('0.01', '0.01', ('0.01', '0.01')), (0, float('nan'), (None, None)),
+    (True, '1e200', (None, None)),
+])
+async def test_broker_size_constraints_are_informational(minimum, increment, expected):
+    from decimal import Decimal
+
+    service, client = make_service()
+    discover = client.discover_contracts
+
+    async def with_sizes(query):
+        rows = await discover(query)
+        rows[0].minSize, rows[0].sizeIncrement = minimum, increment
+        return rows
+
+    client.discover_contracts = with_sizes
+    result = await service.resolve_contract_venue_market_rule(query())
+    assert (result.min_size, result.size_increment) == tuple(Decimal(v) if v else None for v in expected)
+    assert not result.authorizes_execution
