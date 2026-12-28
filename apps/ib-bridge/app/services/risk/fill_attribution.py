@@ -79,7 +79,11 @@ def attributable_requests(executions, intents) -> dict[str, str]:
     for intent in intents:
         if intent.broker_reference:
             by_reference[intent.broker_reference].append(intent)
+    from decimal import Decimal, InvalidOperation, localcontext
+
     matches = {}
+    quantities = defaultdict(list)
+    invalid_requests = set()
     for execution in executions:
         candidates = by_reference.get(execution.order_reference, ())
         if len(candidates) != 1:
@@ -92,7 +96,31 @@ def attributable_requests(executions, intents) -> dict[str, str]:
         except (ValidationError, TypeError, ValueError):
             continue
         if matches_completed_intent(execution, intent, response):
-            matches[execution.execution_id] = intent.request_id
+            try:
+                raw = execution.quantity
+                if not isinstance(raw, str) or len(raw) > 64:
+                    invalid_requests.add(intent.request_id)
+                    continue
+                quantity = Decimal(raw)
+                total = Decimal(str(response.quantity))
+                if (not quantity.is_finite() or not total.is_finite() or quantity <= 0 or total <= 0
+                        or abs(quantity.adjusted()) > 18 or abs(total.adjusted()) > 18
+                        or len(quantity.as_tuple().digits) > 32):
+                    invalid_requests.add(intent.request_id)
+                    continue
+            except (InvalidOperation, ValueError, TypeError):
+                invalid_requests.add(intent.request_id)
+                continue
+            quantities[intent.request_id].append((execution.execution_id, quantity, total))
+    # A bounded snapshot can omit fills, so a smaller total proves nothing.
+    # An observed excess or inconsistent submitted quantity invalidates every
+    # candidate for that request rather than attributing a subset arbitrarily.
+    with localcontext() as context:
+        context.prec = 100
+        for request_id, rows in quantities.items():
+            totals = {total for _, _, total in rows}
+            if request_id not in invalid_requests and len(totals) == 1 and sum((qty for _, qty, _ in rows), Decimal(0)) <= next(iter(totals)):
+                matches.update((execution_id, request_id) for execution_id, _, _ in rows)
     return matches
 
 
