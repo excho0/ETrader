@@ -789,6 +789,14 @@ def _systemd_launch_findings(unit: str, env_file: str,
                         if line.strip().startswith("exec ") and "compose" in line]
             if len(commands) != 1:
                 raise ValueError
+            # Nix wrappers may change directory before invoking Compose.
+            # Resolve relative file arguments against that actual directory.
+            directories = [shlex.split(line.strip()) for line in lines if line.strip().startswith("cd ")]
+            if len(directories) > 1 or any(len(parts) != 2 or not Path(parts[1]).is_absolute()
+                                           for parts in directories):
+                raise ValueError
+            if directories:
+                working_directory = directories[0][1]
             tokens = shlex.split(commands[0])
         except (OSError, UnicodeError, ValueError):
             add("systemd_execstart_unknown", "Generated systemd Compose wrapper could not be inspected safely.")
