@@ -221,3 +221,16 @@ def test_reconciliation_history_overflow_fails_without_using_partial_results(ser
     set_broker(service, [])
     with pytest.raises(TradingValidationError, match="history exceeds"):
         asyncio.run(service.reconcile_broker_state())
+
+
+def test_pending_cancel_remains_active_and_scoped(service):
+    trade = SimpleNamespace(order=SimpleNamespace(account="DU1", clientId=3, permId=42),
+                            contract=SimpleNamespace(conId=123, secType="STK"))
+    identity = service._cancellation_identity(trade)
+    service._record_order_lifecycle(order_id="10", source_event_type="order_cancel_requested",
+                                    payload=identity, latest_status="PendingCancel")
+    set_broker(service, [])
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.stale_local_active_order_ids == ["10"]
+    assert identity["broker_account"] == "DU1" and identity["broker_contract_id"] == 123
+    assert not result.reconciliation_complete
