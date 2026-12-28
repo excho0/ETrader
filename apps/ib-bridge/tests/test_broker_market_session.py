@@ -101,3 +101,15 @@ def test_next_transition_uses_complete_broker_coverage_and_merges_windows():
     assert transition('20261224:CLOSED;20261225:2200-0200', 'UTC', now) is None
     assert transition(hours, 'EST', now) is None
     assert transition('20261224:CLOSED;20261225:CLOSED;20261227:0900-1600', 'UTC', now) is None
+
+
+@pytest.mark.parametrize("hours", [
+    "20261224:CLOSED;20261225:20261227:0900-20261227:1600",
+    "20261224:CLOSED;20261225:20261224:0900-20261225:1600",
+    "20261224:CLOSED;20261225:20261225:0900-20261227:1600",
+    "20261224:CLOSED;20261225:20261225:0000-20261226:1200",
+])
+def test_mismatched_or_excessive_schedule_dates_are_unknown(hours):
+    now = datetime.fromisoformat("2026-12-25T12:00:00+00:00")
+    assert TradingService._evaluate_broker_hours(hours, "UTC", now) is None
+    assert TradingService._next_broker_transition(hours, "UTC", now) is None
