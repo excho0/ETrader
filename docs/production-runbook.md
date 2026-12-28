@@ -15,7 +15,7 @@ runtime gate.
 Authenticated bridge health reports a connected Paper session on source
 revision `635fdef21a25c64d02d5d7b3ae69895d52579cc1`. This runtime revision is
 older than current `dev` at
-[`f39f8ab49bedd1042a878cd8f726b0b749728bcc`](https://github.com/excho0/ETrader/commit/f39f8ab49bedd1042a878cd8f726b0b749728bcc).
+[`32e5e2de40624e7b562e827edd61163e440f7078`](https://github.com/excho0/ETrader/commit/32e5e2de40624e7b562e827edd61163e440f7078).
 A read-only SPY quote succeeded after the broker session reconnected, but it
 contained delayed close data only, with no bid/ask. The request-scoped
 portfolio risk snapshot returned one visible position but did not verify broker
@@ -27,7 +27,7 @@ PR [#961](https://github.com/excho0/ETrader/pull/961) fixed the legacy
 `ib_async` market-data registry lookup. PR [#963](https://github.com/excho0/ETrader/pull/963)
 added a non-authorizing legged price estimate for combination fill subsets.
 Both are merged. The latest `dev` candidate is source revision
-`f39f8ab49bedd1042a878cd8f726b0b749728bcc`, with published image
+`32e5e2de40624e7b562e827edd61163e440f7078`, with published image
 `ghcr.io/excho0/etrader/ib-bridge@sha256:a4ce8542581304b2586829cfca57de390bb735ff0f33bba72f86e9b7606d88be`.
 The digest and source revision were verified against GitHub provenance.
 The new candidate still requires a fresh host preflight before deployment. An earlier rootless deployment preflight reported zero
@@ -580,7 +580,7 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision f39f8ab49bedd1042a878cd8f726b0b749728bcc \
+  --expected-revision 32e5e2de40624e7b562e827edd61163e440f7078 \
   --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:a4ce8542581304b2586829cfca57de390bb735ff0f33bba72f86e9b7606d88be \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
