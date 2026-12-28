@@ -124,3 +124,24 @@ def test_cumulative_fill_quantity_cannot_exceed_submitted_quantity():
     assert attributable_requests([first, second.model_copy(update={'quantity': '2'})], [intent]) == {}
     assert attributable_requests([first.model_copy(update={'quantity': 'NaN'})], [intent]) == {}
     assert attributable_requests([first, second.model_copy(update={'quantity': 'NaN'})], [intent]) == {}
+
+
+def test_conflicting_identity_or_duplicate_execution_invalidates_whole_request():
+    import hashlib
+    import json
+
+    from app.services.risk.fill_attribution import attributable_requests
+
+    execution, intent, response = evidence()
+    request = json.loads(intent.request_json)
+    request['client_request_id'] = 'r1'
+    encoded = json.dumps({'operation': 'order', 'request': request}, sort_keys=True, separators=(',', ':')).encode()
+    reference = 'ET' + hashlib.sha256(chr(0).join(('etrader-v1', 'order', 'r1')).encode()).hexdigest()[:24]
+    intent.request_json = json.dumps(request)
+    intent.fingerprint = hashlib.sha256(encoded).hexdigest()
+    intent.broker_reference = reference
+    intent.response_json = response.model_dump_json()
+    first = execution.model_copy(update={'order_reference': reference})
+    conflicting = first.model_copy(update={'execution_id': 'e2', 'contract_id': 31})
+    assert attributable_requests([first, conflicting], [intent]) == {}
+    assert attributable_requests([first, first], [intent]) == {}
