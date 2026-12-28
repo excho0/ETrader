@@ -396,6 +396,7 @@ class TradingService:
                 raise TradingValidationError("Combination contract market-rule resolution requires explicit leg identity")
             response = dict(con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol or "",
                             currency=contract.currency or "", exchange=query.exchange, reference_price=query.reference_price,
+                            reference_quantity=query.reference_quantity,
                             band_selection="unavailable" if query.reference_price is not None else "not_requested")
             for output, attribute in (("min_size", "minSize"), ("size_increment", "sizeIncrement")):
                 raw = getattr(detail, attribute, None)
@@ -407,6 +408,12 @@ class TradingService:
                         response[output] = value
                 except (InvalidOperation, ValueError):
                     pass
+            if query.reference_quantity is not None and response.get("min_size") is not None:
+                response["quantity_meets_minimum"] = query.reference_quantity >= response["min_size"]
+                if response.get("size_increment") is not None:
+                    from app.services.risk.price_grid import price_on_observed_grid
+                    response["reference_quantity_on_grid"] = price_on_observed_grid(
+                        query.reference_quantity, response["min_size"], response["size_increment"])
             exchanges_raw = getattr(detail, "validExchanges", None) or ""
             rules_raw = getattr(detail, "marketRuleIds", None) or ""
             if not isinstance(exchanges_raw, str) or not isinstance(rules_raw, str):

@@ -273,7 +273,9 @@ class ContractVenueMarketRuleRequest(BaseModel):
     reference_price: Decimal | None = Field(default=None, allow_inf_nan=False,
                                              gt=Decimal("-1e100"), lt=Decimal("1e100"))
 
-    @field_validator("reference_price", mode="before")
+    reference_quantity: Decimal | None = Field(default=None, gt=0, lt=Decimal("1e100"), allow_inf_nan=False)
+
+    @field_validator("reference_price", "reference_quantity", mode="before")
     @classmethod
     def reject_boolean_price(cls, value):
         if isinstance(value, bool) or (isinstance(value, str) and len(value) > 128):
@@ -303,6 +305,9 @@ class ContractVenueMarketRuleResponse(BaseModel):
     reference_price_on_grid: bool | None = None
     min_size: Decimal | None = None
     size_increment: Decimal | None = None
+    reference_quantity: Decimal | None = None
+    quantity_meets_minimum: bool | None = None
+    reference_quantity_on_grid: bool | None = None
     observed_at: datetime | None = None
     from_cache: bool | None = None
     authorizes_execution: Literal[False] = False
