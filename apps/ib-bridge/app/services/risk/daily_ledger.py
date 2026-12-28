@@ -465,6 +465,7 @@ class DailyExposureLedger:
                           "A zero difference is not reconciliation, order status, or permission to trade."}
 
     def confirm_terminal(self, account: str, request_id: str, status: str, at: datetime) -> None:
+        _request_id(request_id)
         if status not in {"filled", "cancelled", "rejected"}:
             raise LedgerError("A broker-confirmed terminal status is required")
         if at.tzinfo is None or at.utcoffset() is None:
