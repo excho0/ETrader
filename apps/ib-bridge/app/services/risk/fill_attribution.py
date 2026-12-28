@@ -34,7 +34,8 @@ def matches_completed_intent(execution: BrokerExecutionObservation, intent, resp
     """Require reference and full broker identity; never infer an order from its ID alone."""
     if (intent.state != 'completed' or not intent.account or intent.account != execution.account
             or not isinstance(intent.broker_reference, str) or not intent.broker_reference
-            or execution.order_reference != intent.broker_reference
+            or execution.order_reference != f'{intent.broker_reference}-0'
+            or response.order_type == 'BRACKET'
             or response.client_request_id != intent.request_id
             or response.broker_account != intent.account
             or response.symbol != execution.symbol
@@ -78,7 +79,9 @@ def attributable_requests(executions, intents) -> dict[str, str]:
     by_reference = defaultdict(list)
     for intent in intents:
         if intent.broker_reference:
-            by_reference[intent.broker_reference].append(intent)
+            # Single-order adapters append the leg index. Other legs require
+            # separate durable identities and cannot be attributed here.
+            by_reference[f'{intent.broker_reference}-0'].append(intent)
     from decimal import Decimal, InvalidOperation, localcontext
 
     from collections import Counter
