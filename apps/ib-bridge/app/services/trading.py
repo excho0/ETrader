@@ -1782,7 +1782,18 @@ class TradingService:
         except LedgerError as exc:
             self._logger.warning("Broker ledger comparison unavailable: %s", type(exc).__name__)
             raise TradingValidationError("Local execution evidence is unavailable or ambiguous") from exc
+        from app.services.risk.fill_attribution import count_attributable_executions
+        references = {row.order_reference for row in snapshot.executions if row.order_reference}
+        intents = []
+        # Keep SQL parameter counts bounded and include all states to detect collisions.
+        ordered = sorted(references)
+        for offset in range(0, len(ordered), 500):
+            intents.extend(SubmissionIntent.select().where(
+                (SubmissionIntent.account == snapshot.account)
+                & SubmissionIntent.broker_reference.in_(ordered[offset:offset + 500])))
+        attributable = count_attributable_executions(snapshot.executions, intents)
         return BrokerLedgerComparisonResponse(
+            attributable_execution_count=attributable,
             broker_mode=snapshot.broker_mode,
             broker_observed_at=snapshot.observed_at,
             compared_at=result["compared_at"],
