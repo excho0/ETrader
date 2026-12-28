@@ -2221,7 +2221,9 @@ class TradingService:
                        "open" if is_open is True else "closed" if is_open is False else "unknown")
             return MarketSessionStatusResponse(market="BROKER_CONTRACT", timezone=timezone or None,
                 current_time=now.isoformat(), session=session, is_open=is_open, liquid_open=liquid_open,
-                contract_id=con_id, exchange=exchange, source="broker_schedule")
+                contract_id=con_id, exchange=exchange, source="broker_schedule",
+                next_session_transition=(transition.isoformat() if (transition := self._next_broker_transition(
+                    getattr(item, "tradingHours", ""), timezone, now)) is not None else None))
         except TradingValidationError:
             raise
         except Exception:
@@ -2507,17 +2509,15 @@ class TradingService:
         return valid[0]
 
     @classmethod
-    def _evaluate_broker_hours(cls, hours: str, timezone_name: str, now: datetime) -> bool | None:
+    def _broker_hours_windows(cls, hours: str, timezone_name: str, now: datetime):
         if not hours or not timezone_name or now.tzinfo is None or now.utcoffset() is None:
             return None
-        # Fixed-offset abbreviations can be ambiguous about daylight saving.
         if timezone_name.upper() in {'EST', 'EDT', 'CST', 'CDT', 'MST', 'MDT', 'PST', 'PDT'}:
             return None
         try:
             timezone = ZoneInfo(timezone_name)
         except Exception:
             return None
-        local_now = now.astimezone(timezone)
         covered = set()
         windows = []
         for segment in str(hours).split(';'):
@@ -2544,12 +2544,50 @@ class TradingService:
                 if start_at is None or end_at is None or start_at.astimezone(UTC) >= end_at.astimezone(UTC):
                     return None
                 windows.append((start_at.astimezone(UTC), end_at.astimezone(UTC)))
+        return covered, windows, now.astimezone(timezone).date()
+
+    @classmethod
+    def _evaluate_broker_hours(cls, hours: str, timezone_name: str, now: datetime) -> bool | None:
+        parsed = cls._broker_hours_windows(hours, timezone_name, now)
+        if parsed is None:
+            return None
+        covered, windows, local_date = parsed
         instant = now.astimezone(UTC)
         if any(start <= instant < end for start, end in windows):
             return True
-        # A previous day's overnight window might otherwise be missing.
-        if {local_now.date(), local_now.date() - timedelta(days=1)} <= covered:
+        if {local_date, local_date - timedelta(days=1)} <= covered:
             return False
+        return None
+
+    @classmethod
+    def _next_broker_transition(cls, hours: str, timezone_name: str, now: datetime) -> datetime | None:
+        parsed = cls._broker_hours_windows(hours, timezone_name, now)
+        if parsed is None:
+            return None
+        covered, windows, local_date = parsed
+        if not {local_date, local_date - timedelta(days=1)} <= covered:
+            return None
+        # Merge touching and overlapping intervals so their boundaries do not
+        # falsely appear as a market close or reopen.
+        merged = []
+        for start, end in sorted(windows):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            else:
+                merged.append((start, end))
+        instant = now.astimezone(UTC)
+        boundaries = sorted(point for window in merged for point in window if point > instant)
+        for point in boundaries:
+            # Require continuous date coverage through the transition and the
+            # previous day for overnight sessions.
+            zone = ZoneInfo(timezone_name)
+            end_date = point.astimezone(zone).date()
+            day = local_date - timedelta(days=1)
+            while day <= end_date and day in covered:
+                day += timedelta(days=1)
+            if day > end_date:
+                return point
+            return None
         return None
 
     def _contract_is_open_now(self, details: "ContractDetails") -> bool | None:
