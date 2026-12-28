@@ -175,3 +175,19 @@ def test_http_broker_ledger_comparison_requires_read_access():
                             headers={'Authorization': 'Bearer read-only-test-token'})
     assert response.status_code == 200
     assert response.json()['authorizes_live_execution'] is False
+
+
+def test_comparison_uses_verified_request_attribution_without_mutation(ledger):
+    from app.services.risk.broker_intake import _prepare_stock_observations
+    from dataclasses import replace
+
+    observed = snapshot(execution('linked.01'))
+    fill = replace(_prepare_stock_observations(ledger, observed, account='DU1')[0], request_id='request-1')
+    ledger.record_fills('DU1', [fill])
+    before = ledger.snapshot('DU1', NOW)
+    assert compare_stock_observations(ledger, observed, account='DU1')['conflicting_count'] == 1
+    result = compare_stock_observations(ledger, observed, account='DU1', request_ids={'linked.01': 'request-1'})
+    assert result['exact_evidence_count'] == 1 and not result['reconciled']
+    assert ledger.snapshot('DU1', NOW) == before
+    with pytest.raises(LedgerError, match='unobserved'):
+        compare_stock_observations(ledger, observed, account='DU1', request_ids={'other': 'request-1'})
