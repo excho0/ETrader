@@ -40,6 +40,18 @@ def matches_completed_intent(execution: BrokerExecutionObservation, intent, resp
             or response.symbol != execution.symbol
             or {'BOT': 'BUY', 'BUY': 'BUY', 'SLD': 'SELL', 'SELL': 'SELL'}.get(execution.side) != response.action):
         return False
+    try:
+        request = json.loads(intent.request_json)
+        if (request.get('symbol') != response.symbol
+                or request.get('instrument_type') != response.instrument_type.value
+                or (intent.operation == 'order' and (
+                    request.get('action') != response.action
+                    or request.get('order_type') != response.order_type
+                    or request.get('quantity') != response.quantity))
+                or (intent.operation == 'reduce' and request.get('quantity') != response.quantity)):
+            return False
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return False
     pairs = ((execution.client_id, response.broker_client_id),
              (execution.permanent_id, response.broker_perm_id),
              (execution.contract_id, response.broker_contract_id))
