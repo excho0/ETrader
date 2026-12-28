@@ -159,6 +159,11 @@ class DailyExposureLedger:
                 account TEXT NOT NULL, request_id TEXT NOT NULL, amount INTEGER NOT NULL,
                 status TEXT NOT NULL, created_at TEXT NOT NULL, terminal_at TEXT,
                 PRIMARY KEY(account, request_id), FOREIGN KEY(account) REFERENCES exposure_account(account))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS exposure_pair_evidence (
+                account TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                first_amount INTEGER NOT NULL, second_amount INTEGER NOT NULL,
+                PRIMARY KEY(account, request_id),
+                FOREIGN KEY(account, request_id) REFERENCES exposure_reservation(account, request_id))""")
             db.execute("""CREATE TABLE IF NOT EXISTS exposure_fill (
                 account TEXT NOT NULL, execution_id TEXT NOT NULL, request_id TEXT,
                 trading_day TEXT NOT NULL, amount INTEGER NOT NULL, executed_at TEXT NOT NULL,
@@ -269,6 +274,10 @@ class DailyExposureLedger:
             day = _day(at, timezone)
             existing = db.execute("SELECT amount, status FROM exposure_reservation WHERE account=? AND request_id=?", (account, request_id)).fetchone()
             if existing:
+                pair_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='exposure_pair_evidence'").fetchone()
+                if pair_table and db.execute("SELECT 1 FROM exposure_pair_evidence WHERE account=? AND request_id=?",
+                                             (account, request_id)).fetchone():
+                    raise LedgerError("Pair reservation cannot be reused as a single reservation")
                 if existing[0] != amount_units:
                     raise LedgerError("Request ID already exists with a different amount")
                 if existing[1] != "active":
@@ -279,6 +288,43 @@ class DailyExposureLedger:
                 raise LedgerError("Conservative daily exposure limit exceeded")
             db.execute("INSERT INTO exposure_reservation VALUES (?, ?, ?, 'active', ?, NULL)",
                        (account, request_id, amount_units, at.astimezone(UTC).isoformat()))
+
+    def reserve_pair(self, account: str, request_id: str, leg_amounts: tuple[str, str],
+                     limit: str, at: datetime, *, fingerprint: str) -> None:
+        """Reserve both OCA legs atomically. This is not execution authorization."""
+        if (not isinstance(request_id, str) or not request_id.strip() or request_id != request_id.strip()
+                or len(request_id) > 256 or not isinstance(fingerprint, str)
+                or len(fingerprint) != 64 or any(c not in "0123456789abcdef" for c in fingerprint)):
+            raise LedgerError("A bounded request ID and SHA-256 fingerprint are required")
+        if not isinstance(leg_amounts, tuple) or len(leg_amounts) != 2:
+            raise LedgerError("Exactly two leg amounts are required")
+        amounts = tuple(_units(value) for value in leg_amounts)
+        total = sum(amounts)
+        if total > 2**63 - 1:
+            raise LedgerError("Combined reservation exceeds supported range")
+        limit_units = _units(limit)
+        with self._transaction() as db:
+            _, timezone = self._config(db, account)
+            day = _day(at, timezone)
+            # Separate evidence prevents a legacy single reservation from
+            # being silently reused for a different pair with the same total.
+            existing = db.execute("SELECT amount, status FROM exposure_reservation WHERE account=? AND request_id=?",
+                                  (account, request_id)).fetchone()
+            evidence = db.execute("SELECT fingerprint, first_amount, second_amount FROM exposure_pair_evidence "
+                                  "WHERE account=? AND request_id=?", (account, request_id)).fetchone()
+            if existing:
+                if existing != (total, "active") or evidence != (fingerprint, *amounts):
+                    raise LedgerError("Pair request identity differs or is terminal")
+                return
+            if evidence:
+                raise LedgerError("Pair evidence exists without a reservation")
+            reserved, filled = self._totals(db, account, day)
+            if reserved + filled + total > limit_units:
+                raise LedgerError("Conservative daily exposure limit exceeded")
+            db.execute("INSERT INTO exposure_reservation VALUES (?, ?, ?, 'active', ?, NULL)",
+                       (account, request_id, total, at.astimezone(UTC).isoformat()))
+            db.execute("INSERT INTO exposure_pair_evidence VALUES (?, ?, ?, ?, ?)",
+                       (account, request_id, fingerprint, *amounts))
 
     def record_fill(self, account: str, execution_id: str, request_id: str | None, amount: str, executed_at: datetime) -> None:
         self.record_fills(account, [ExposureFill(execution_id, request_id, amount, executed_at)])
