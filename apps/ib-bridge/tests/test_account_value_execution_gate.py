@@ -64,3 +64,13 @@ async def test_oca_path_remains_blocked_if_oca_gate_is_removed(monkeypatch):
                                      approval_mandate_id='pair-mandate')
     with pytest.raises(TradingValidationError, match='independently verified'):
         await service._submit_position_exit_oca_locked(request, _binding=(1, 'DU123'))
+
+
+def test_broker_send_cannot_bypass_account_value_gate():
+    from app.core.config import Settings
+    from app.services.ib_client import IBGatewayClient
+    from ib_async import Contract, Order
+
+    client = IBGatewayClient(Settings(env="test"))
+    with pytest.raises(TradingValidationError, match="independently verified"):
+        client._place_bound_paper_order(Contract(), Order(), (1, "DU123"))

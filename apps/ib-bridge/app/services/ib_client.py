@@ -710,6 +710,10 @@ class IBGatewayClient:
                                  account_observed_at: datetime | None = None,
                                  fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None,
                                  require_account_observation: bool = False) -> Trade:
+        # Enforce the account-wide gate at the broker boundary as well as the
+        # service layer. No internal caller may bypass unverified risk data.
+        from app.services.risk.account_value_execution_gate import require_verified_account_values
+        require_verified_account_values()
         from app.services.oca_safety import is_prepared_oca, require_oca_leg_terms
         if getattr(order, "ocaGroup", "") or is_prepared_oca():
             if not order_reference or getattr(order, "orderRef", "") not in ("", order_reference):

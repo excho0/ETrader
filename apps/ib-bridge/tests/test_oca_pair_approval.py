@@ -685,3 +685,10 @@ async def test_oca_reference_is_bound_before_send_validation(db, monkeypatch):
                 client._place_bound_paper_order(Contract(conId=123), Order(ocaGroup="pair", orderRef="other"),
                                                (1, "DU123"), f"{reference}-0")
     assert checked == [f"{reference}-0"]
+
+
+@pytest.fixture(autouse=True)
+def allow_isolated_fake_broker_boundary(monkeypatch):
+    # These tests exercise downstream mechanics with fake brokers only.
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)
