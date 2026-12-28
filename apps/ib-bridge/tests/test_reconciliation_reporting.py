@@ -189,3 +189,17 @@ def test_unscoped_event_does_not_supersede_scoped_identity(service):
     service._record_order_lifecycle(order_id="10", source_event_type="submission",
                                     payload={}, latest_status="Filled")
     assert len(service._reconciliation_lifecycle_rows()) == 2
+
+
+def test_unmatched_row_counts_preserve_colliding_order_ids(service):
+    for account in ("DU1", "DU2"):
+        service._record_order_lifecycle(order_id="10", source_event_type="submission",
+            payload=dict(broker_account=account, broker_client_id=3, broker_perm_id=42, broker_contract_id=123),
+            latest_status="Submitted")
+    set_broker(service, [10, 10])
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.unknown_broker_order_ids == ["10"]
+    assert result.stale_local_active_order_ids == ["10"]
+    assert result.unmatched_broker_order_row_count == 2
+    assert result.unmatched_local_active_row_count == 2
+    assert not result.reconciliation_complete
