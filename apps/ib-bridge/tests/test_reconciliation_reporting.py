@@ -167,3 +167,25 @@ def test_scoped_position_identity_matches_without_symbol_fallback(service):
     result = asyncio.run(service.reconcile_broker_state())
     assert result.unexpected_position_symbols == []
     assert not result.reconciliation_complete
+
+
+def test_unscoped_terminal_event_cannot_hide_another_active_order(service):
+    service._record_order_lifecycle(order_id="10", source_event_type="submission",
+                                    payload={}, latest_status="Submitted")
+    service._record_order_lifecycle(order_id="10", source_event_type="submission",
+                                    payload={}, latest_status="Cancelled")
+    set_broker(service, [])
+    rows = service._reconciliation_lifecycle_rows()
+    assert len(rows) == 2
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.stale_local_active_order_ids == ["10"]
+    assert not result.reconciliation_complete
+
+
+def test_unscoped_event_does_not_supersede_scoped_identity(service):
+    service._record_order_lifecycle(order_id="10", source_event_type="submission",
+        payload=dict(broker_account="DU1", broker_client_id=3, broker_perm_id=42, broker_contract_id=123),
+        latest_status="Submitted")
+    service._record_order_lifecycle(order_id="10", source_event_type="submission",
+                                    payload={}, latest_status="Filled")
+    assert len(service._reconciliation_lifecycle_rows()) == 2
