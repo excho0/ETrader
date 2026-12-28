@@ -308,3 +308,20 @@ async def test_reference_quantity_observation(quantity, meets, grid):
 def test_invalid_reference_quantity(quantity):
     with pytest.raises(ValidationError):
         ContractVenueMarketRuleRequest(con_id=123, exchange='NYSE', reference_quantity=quantity)
+
+
+async def test_minimum_size_is_not_assumed_to_be_quantity_grid_origin():
+    service, client = make_service()
+    discover = client.discover_contracts
+
+    async def with_sizes(query):
+        rows = await discover(query)
+        rows[0].minSize, rows[0].sizeIncrement = '0.015', '0.01'
+        return rows
+
+    client.discover_contracts = with_sizes
+    result = await service.resolve_contract_venue_market_rule(
+        ContractVenueMarketRuleRequest(con_id=123, exchange='NYSE', reference_quantity='0.025'))
+    assert result.quantity_meets_minimum is True
+    assert result.reference_quantity_on_grid is None
+    assert not result.authorizes_execution

@@ -412,8 +412,15 @@ class TradingService:
                 response["quantity_meets_minimum"] = query.reference_quantity >= response["min_size"]
                 if response.get("size_increment") is not None:
                     from app.services.risk.price_grid import price_on_observed_grid
-                    response["reference_quantity_on_grid"] = price_on_observed_grid(
-                        query.reference_quantity, response["min_size"], response["size_increment"])
+                    # Minimum size is a lower bound, not a documented grid origin.
+                    # Only infer alignment when the minimum itself is a multiple
+                    # of the increment from zero.
+                    increment = response["size_increment"]
+                    minimum = response["min_size"]
+                    if (query.reference_quantity >= minimum
+                            and price_on_observed_grid(minimum, Decimal(0), increment) is True):
+                        response["reference_quantity_on_grid"] = price_on_observed_grid(
+                            query.reference_quantity, Decimal(0), increment)
             exchanges_raw = getattr(detail, "validExchanges", None) or ""
             rules_raw = getattr(detail, "marketRuleIds", None) or ""
             if not isinstance(exchanges_raw, str) or not isinstance(rules_raw, str):
