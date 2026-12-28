@@ -72,6 +72,7 @@ from app.models.trading import (
     ExecutionReportResponse,
     BrokerExecutionSnapshot,
     BrokerLedgerComparisonResponse,
+    DailyExposureReadResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
     HistoricalBarsResponse,
@@ -866,6 +867,20 @@ async def broker_execution_snapshot(account: str | None = None) -> BrokerExecuti
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_broker_execution_snapshot(requested_account=account)
+
+
+@mcp.tool(
+    name="trading_daily_exposure",
+    title="Daily Exposure Ledger",
+    description="Read local gross fills and reservations for a broker account. Not reconciled or an execution authorization.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "risk", "risk_tier": "safe", "side_effects": "none"},
+)
+async def daily_exposure(account: str | None = None) -> DailyExposureReadResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_daily_exposure_read(requested_account=account)
 
 
 @mcp.tool(
