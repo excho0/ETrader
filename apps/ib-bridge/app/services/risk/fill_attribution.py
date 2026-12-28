@@ -1,5 +1,33 @@
 """Read-only correlation of broker executions with durable submission evidence."""
+import hashlib
+import hmac
+import json
+
 from app.models.trading import BrokerExecutionObservation
+
+
+def valid_intent_evidence(intent) -> bool:
+    """Verify the persisted request fingerprint and deterministic broker reference."""
+    if (intent.operation not in {'order', 'reduce', 'close'}
+            or not isinstance(intent.request_id, str) or not intent.request_id.strip()
+            or intent.request_id != intent.request_id.strip()
+            or not isinstance(intent.request_json, str) or len(intent.request_json) > 65536
+            or not isinstance(intent.fingerprint, str) or not isinstance(intent.broker_reference, str)):
+        return False
+    try:
+        request = json.loads(intent.request_json)
+        if not isinstance(request, dict) or request.get('client_request_id') != intent.request_id:
+            return False
+        encoded = json.dumps({'operation': intent.operation, 'request': request},
+                             sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+        digest = hashlib.sha256(encoded).hexdigest()
+        reference = 'ET' + hashlib.sha256(
+            ('etrader-v1\0' + intent.operation + '\0' + intent.request_id).encode()).hexdigest()[:24]
+        return (hmac.compare_digest(digest, intent.fingerprint)
+                and hmac.compare_digest(reference, intent.broker_reference))
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        return False
+
 
 
 def matches_completed_intent(execution: BrokerExecutionObservation, intent, response) -> bool:
@@ -39,6 +67,8 @@ def count_attributable_executions(executions, intents) -> int:
         if len(candidates) != 1:
             continue
         intent = candidates[0]
+        if not valid_intent_evidence(intent):
+            continue
         try:
             response = OrderSubmissionResponse.model_validate_json(intent.response_json)
         except (ValidationError, TypeError, ValueError):
