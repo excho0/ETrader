@@ -15,7 +15,7 @@ runtime gate.
 Authenticated bridge health reports a connected Paper session on source
 revision `635fdef21a25c64d02d5d7b3ae69895d52579cc1`. This runtime revision is
 older than current `dev` at
-[`6e77042462a029c67203d7aaedb695d64518f2b3`](https://github.com/excho0/ETrader/commit/6e77042462a029c67203d7aaedb695d64518f2b3).
+[`f39f8ab49bedd1042a878cd8f726b0b749728bcc`](https://github.com/excho0/ETrader/commit/f39f8ab49bedd1042a878cd8f726b0b749728bcc).
 A read-only SPY quote succeeded after the broker session reconnected, but it
 contained delayed close data only, with no bid/ask. The request-scoped
 portfolio risk snapshot returned one visible position but did not verify broker
@@ -27,10 +27,10 @@ PR [#961](https://github.com/excho0/ETrader/pull/961) fixed the legacy
 `ib_async` market-data registry lookup. PR [#963](https://github.com/excho0/ETrader/pull/963)
 added a non-authorizing legged price estimate for combination fill subsets.
 Both are merged. The latest `dev` candidate is source revision
-`6e77042462a029c67203d7aaedb695d64518f2b3`, with published image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:068a7aeaa41f846f60eae68dfe44f5cee01d75cfe4c78e3261bc0008f55c4d0d`.
-The digest and source revision were verified against the image metadata and
-GitHub provenance. A fresh rootless deployment preflight reported zero
+`f39f8ab49bedd1042a878cd8f726b0b749728bcc`, with published image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a4ce8542581304b2586829cfca57de390bb735ff0f33bba72f86e9b7606d88be`.
+The digest and source revision were verified against GitHub provenance.
+The new candidate still requires a fresh host preflight before deployment. An earlier rootless deployment preflight reported zero
 candidate image/data blockers and zero loaded-systemd blockers. It found one
 current-runtime blocker because the active bridge revision differs, and one
 deployment blocker because the protected Production Compose model could not
@@ -580,8 +580,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision 6e77042462a029c67203d7aaedb695d64518f2b3 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:068a7aeaa41f846f60eae68dfe44f5cee01d75cfe4c78e3261bc0008f55c4d0d \
+  --expected-revision f39f8ab49bedd1042a878cd8f726b0b749728bcc \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:a4ce8542581304b2586829cfca57de390bb735ff0f33bba72f86e9b7606d88be \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service
