@@ -69,8 +69,8 @@ def matches_completed_intent(execution: BrokerExecutionObservation, intent, resp
             and execution.security_type == 'STK' and str(response.instrument_type.value) == 'stock')
 
 
-def count_attributable_executions(executions, intents) -> int:
-    """Count unique candidate matches for diagnostics only. No ledger writes."""
+def attributable_requests(executions, intents) -> dict[str, str]:
+    """Return verified candidate request IDs for read-only comparison only."""
     from collections import defaultdict
     from pydantic import ValidationError
     from app.models.trading import OrderSubmissionResponse
@@ -79,7 +79,7 @@ def count_attributable_executions(executions, intents) -> int:
     for intent in intents:
         if intent.broker_reference:
             by_reference[intent.broker_reference].append(intent)
-    count = 0
+    matches = {}
     for execution in executions:
         candidates = by_reference.get(execution.order_reference, ())
         if len(candidates) != 1:
@@ -91,5 +91,10 @@ def count_attributable_executions(executions, intents) -> int:
             response = OrderSubmissionResponse.model_validate_json(intent.response_json)
         except (ValidationError, TypeError, ValueError):
             continue
-        count += matches_completed_intent(execution, intent, response)
-    return count
+        if matches_completed_intent(execution, intent, response):
+            matches[execution.execution_id] = intent.request_id
+    return matches
+
+
+def count_attributable_executions(executions, intents) -> int:
+    return len(attributable_requests(executions, intents))
