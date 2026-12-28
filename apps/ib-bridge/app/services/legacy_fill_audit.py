@@ -3,7 +3,7 @@ import hashlib
 import json
 from collections import Counter
 
-from app.models.trading import LegacyFillAuditResponse
+from app.models.trading import LegacyFillAuditResponse, LegacyMissingAuditResponse
 
 
 def audit_legacy_fills(rows, *, truncated: bool) -> LegacyFillAuditResponse:
@@ -27,3 +27,14 @@ def audit_legacy_fills(rows, *, truncated: bool) -> LegacyFillAuditResponse:
     return LegacyFillAuditResponse(inspected_count=inspected, filled_claim_count=filled,
         missing_permanent_id_count=missing, invalid_payload_count=invalid,
         repeated_payload_count=sum(count - 1 for count in counts.values()), truncated=truncated)
+
+
+def audit_legacy_missing(rows, *, truncated: bool) -> LegacyMissingAuditResponse:
+    inspected = statuses = events = filled = 0
+    for row in rows:
+        inspected += 1
+        statuses += row.latest_status == "BrokerMissing"
+        events += row.source_event_type == "broker_reconcile_missing"
+        filled += row.latest_status == "Filled"
+    return LegacyMissingAuditResponse(inspected_count=inspected, missing_status_count=statuses,
+        missing_event_count=events, filled_claim_count=filled, truncated=truncated)

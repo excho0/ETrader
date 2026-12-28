@@ -1685,6 +1685,18 @@ class LegacyFillAuditResponse(BaseModel):
                    "Independent broker history is required to establish final order status.")
 
 
+class LegacyMissingAuditResponse(BaseModel):
+    inspected_count: int = Field(ge=0)
+    missing_status_count: int = Field(ge=0)
+    missing_event_count: int = Field(ge=0)
+    filled_claim_count: int = Field(ge=0)
+    truncated: bool
+    broker_reconciled: Literal[False] = False
+    authorizes_trading: Literal[False] = False
+    notice: str = ("BrokerMissing records describe absence from an incomplete observation. "
+                   "They do not prove cancellation, completion or absence of an order.")
+
+
 class OrderLifecycleEventResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType | None = InstrumentType.STOCK
     event_id: str
