@@ -1838,6 +1838,12 @@ class TradingService:
             ))
         return reports
 
+    async def get_legacy_fill_audit(self):
+        from app.services.legacy_fill_audit import audit_legacy_fills
+        rows = list(OrderLifecycleRecord.select().where(OrderLifecycleRecord.source_event_type == "broker_fill")
+                    .order_by(OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()).limit(2001))
+        return audit_legacy_fills(rows[:2000], truncated=len(rows) > 2000)
+
     async def get_order_history(self, limit: int = 50, symbol: str | None = None) -> list[OrderLifecycleEventResponse]:
         query = cast(
             ModelSelect,
