@@ -1670,6 +1670,33 @@ class OrderStatusResponse(BaseModel):
     message: str | None = None
 
 
+class LegacyFillAuditResponse(BaseModel):
+    """Inventory of legacy local observations, without broker identity claims."""
+    inspected_count: int = Field(ge=0)
+    filled_claim_count: int = Field(ge=0)
+    missing_permanent_id_count: int = Field(ge=0)
+    repeated_payload_count: int = Field(ge=0)
+    invalid_payload_count: int = Field(ge=0)
+    truncated: bool
+    broker_reconciled: Literal[False] = False
+    authorizes_trading: Literal[False] = False
+    notice: str = ("Legacy fill events may lack account, client and execution identity. "
+                   "Repeated payloads are not proof of duplicate executions. "
+                   "Independent broker history is required to establish final order status.")
+
+
+class LegacyMissingAuditResponse(BaseModel):
+    inspected_count: int = Field(ge=0)
+    missing_status_count: int = Field(ge=0)
+    missing_event_count: int = Field(ge=0)
+    filled_claim_count: int = Field(ge=0)
+    truncated: bool
+    broker_reconciled: Literal[False] = False
+    authorizes_trading: Literal[False] = False
+    notice: str = ("BrokerMissing records describe absence from an incomplete observation. "
+                   "They do not prove cancellation, completion or absence of an order.")
+
+
 class OrderLifecycleEventResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType | None = InstrumentType.STOCK
     event_id: str

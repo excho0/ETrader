@@ -1838,6 +1838,20 @@ class TradingService:
             ))
         return reports
 
+    async def get_legacy_missing_audit(self):
+        from app.services.legacy_fill_audit import audit_legacy_missing
+        rows = list(OrderLifecycleRecord.select().where(
+            (OrderLifecycleRecord.source_event_type == "broker_reconcile_missing")
+            | (OrderLifecycleRecord.latest_status == "BrokerMissing"))
+            .order_by(OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()).limit(2001))
+        return audit_legacy_missing(rows[:2000], truncated=len(rows) > 2000)
+
+    async def get_legacy_fill_audit(self):
+        from app.services.legacy_fill_audit import audit_legacy_fills
+        rows = list(OrderLifecycleRecord.select().where(OrderLifecycleRecord.source_event_type == "broker_fill")
+                    .order_by(OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()).limit(2001))
+        return audit_legacy_fills(rows[:2000], truncated=len(rows) > 2000)
+
     async def get_order_history(self, limit: int = 50, symbol: str | None = None) -> list[OrderLifecycleEventResponse]:
         query = cast(
             ModelSelect,
@@ -2221,7 +2235,9 @@ class TradingService:
                        "open" if is_open is True else "closed" if is_open is False else "unknown")
             return MarketSessionStatusResponse(market="BROKER_CONTRACT", timezone=timezone or None,
                 current_time=now.isoformat(), session=session, is_open=is_open, liquid_open=liquid_open,
-                contract_id=con_id, exchange=exchange, source="broker_schedule")
+                contract_id=con_id, exchange=exchange, source="broker_schedule",
+                next_session_transition=(transition.isoformat() if (transition := self._next_broker_transition(
+                    getattr(item, "tradingHours", ""), timezone, now)) is not None else None))
         except TradingValidationError:
             raise
         except Exception:
@@ -2507,17 +2523,15 @@ class TradingService:
         return valid[0]
 
     @classmethod
-    def _evaluate_broker_hours(cls, hours: str, timezone_name: str, now: datetime) -> bool | None:
+    def _broker_hours_windows(cls, hours: str, timezone_name: str, now: datetime):
         if not hours or not timezone_name or now.tzinfo is None or now.utcoffset() is None:
             return None
-        # Fixed-offset abbreviations can be ambiguous about daylight saving.
         if timezone_name.upper() in {'EST', 'EDT', 'CST', 'CDT', 'MST', 'MDT', 'PST', 'PDT'}:
             return None
         try:
             timezone = ZoneInfo(timezone_name)
         except Exception:
             return None
-        local_now = now.astimezone(timezone)
         covered = set()
         windows = []
         for segment in str(hours).split(';'):
@@ -2543,13 +2557,57 @@ class TradingService:
                 end_at = cls._parse_ib_hours_timestamp(end, day, timezone)
                 if start_at is None or end_at is None or start_at.astimezone(UTC) >= end_at.astimezone(UTC):
                     return None
+                # A segment describes its own local date. Explicit overnight
+                # ends may fall on the next date, but unrelated dates cannot
+                # establish coverage for this segment.
+                if (start_at.date() != date or end_at.date() not in (date, date + timedelta(days=1))
+                        or end_at.astimezone(UTC) - start_at.astimezone(UTC) > timedelta(hours=26)):
+                    return None
                 windows.append((start_at.astimezone(UTC), end_at.astimezone(UTC)))
+        return covered, windows, now.astimezone(timezone).date()
+
+    @classmethod
+    def _evaluate_broker_hours(cls, hours: str, timezone_name: str, now: datetime) -> bool | None:
+        parsed = cls._broker_hours_windows(hours, timezone_name, now)
+        if parsed is None:
+            return None
+        covered, windows, local_date = parsed
         instant = now.astimezone(UTC)
         if any(start <= instant < end for start, end in windows):
             return True
-        # A previous day's overnight window might otherwise be missing.
-        if {local_now.date(), local_now.date() - timedelta(days=1)} <= covered:
+        if {local_date, local_date - timedelta(days=1)} <= covered:
             return False
+        return None
+
+    @classmethod
+    def _next_broker_transition(cls, hours: str, timezone_name: str, now: datetime) -> datetime | None:
+        parsed = cls._broker_hours_windows(hours, timezone_name, now)
+        if parsed is None:
+            return None
+        covered, windows, local_date = parsed
+        if not {local_date, local_date - timedelta(days=1)} <= covered:
+            return None
+        # Merge touching and overlapping intervals so their boundaries do not
+        # falsely appear as a market close or reopen.
+        merged = []
+        for start, end in sorted(windows):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            else:
+                merged.append((start, end))
+        instant = now.astimezone(UTC)
+        boundaries = sorted(point for window in merged for point in window if point > instant)
+        for point in boundaries:
+            # Require continuous date coverage through the transition and the
+            # previous day for overnight sessions.
+            zone = ZoneInfo(timezone_name)
+            end_date = point.astimezone(zone).date()
+            day = local_date - timedelta(days=1)
+            while day <= end_date and day in covered:
+                day += timedelta(days=1)
+            if day > end_date:
+                return point
+            return None
         return None
 
     def _contract_is_open_now(self, details: "ContractDetails") -> bool | None:
@@ -6072,7 +6130,10 @@ class TradingService:
                     and type(perm) is int and perm > 0 and type(contract) is int and contract > 0):
                 key = (row.order_id, account, client, perm, contract)
             else:
-                key = (row.order_id,)
+                # An unscoped order ID is not globally unique. Preserve each
+                # observation so a later terminal row cannot hide an unrelated
+                # active order with the same ID.
+                key = ("unscoped_event", row.event_id)
             latest.setdefault(key, row)
         return list(latest.values())
 

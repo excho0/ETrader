@@ -1,81 +1,36 @@
 name: Delete merged dev branches
+# Automatic deletion is disabled. GitHub cannot atomically check PR usage
+# and delete a ref. See #377 and .github/WORKFLOWS.md.
 on:
-  pull_request:
-    types: [closed]
-    branches: [dev]
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
   pull-requests: read
-concurrency:
-  group: delete-merged-dev-branch-${{ github.event.pull_request.head.ref }}
-  cancel-in-progress: false
 jobs:
-  delete:
-    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
+  report:
     runs-on: ubuntu-latest
     steps:
-      - name: Let post-merge pull request events settle
-        run: sleep 30
-      - name: Delete unchanged, unprotected source branch when no open PR uses it
+      - name: Report branches associated with merged dev PRs
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           script: |
             const {owner, repo} = context.repo;
-            const pr = context.payload.pull_request;
-            const branch = pr.head.ref;
-            if (branch === 'dev' || branch === 'main') return;
-            const branchIsInUse = async () => {
-              const open = await github.paginate(github.rest.pulls.list, {owner, repo, state: 'open', per_page: 100});
-              return open.some(p => p.base.ref === branch ||
-                (p.head.repo?.full_name === `${owner}/${repo}` && p.head.ref === branch));
-            };
-            if (await branchIsInUse()) {
-              core.info('Branch is still used by an open PR; keeping it.');
-              return;
-            }
-            try {
-              const current = await github.rest.repos.getBranch({owner, repo, branch});
-              if (current.data.protected || current.data.commit.sha !== pr.head.sha) {
-                core.info('Branch is protected or has changed since merge; keeping it.');
-                return;
-              }
-              // Recheck immediately before deletion so PRs opened during the
-              // settle window or API inspection retain their base/head branch.
-              if (await branchIsInUse()) {
-                core.info('A pull request began using the branch before deletion; keeping it.');
-                return;
-              }
-              // REST deleteRef has no expected-SHA condition. Git's explicit
-              // lease makes deletion conditional even if the branch moves after
-              // the API check above. Never put the token in an argument or file.
-              const fs = require('fs'), os = require('os'), path = require('path');
-              const {execFileSync} = require('child_process');
-              const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'etrader-delete-'));
+            const open = await github.paginate(github.rest.pulls.list,
+              {owner, repo, state: 'open', per_page: 100});
+            const closed = await github.paginate(github.rest.pulls.list,
+              {owner, repo, state: 'closed', base: 'dev', per_page: 100});
+            for (const pr of closed) {
+              if (!pr.merged_at || pr.head.repo?.full_name !== `${owner}/${repo}`) continue;
+              const branch = pr.head.ref;
+              if (branch === 'dev' || branch === 'main') continue;
+              if (open.some(p => p.base.ref === branch ||
+                (p.head.repo?.full_name === `${owner}/${repo}` && p.head.ref === branch))) continue;
               try {
-                const auth = Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString('base64');
-                const env = {...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1',
-                  GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
-                  GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}`};
-                execFileSync('git', ['init', '--bare', directory], {stdio: 'pipe', env});
-                try {
-                  execFileSync('git', ['-C', directory, 'push',
-                    `--force-with-lease=refs/heads/${branch}:${pr.head.sha}`,
-                    `https://github.com/${owner}/${repo}.git`, `:refs/heads/${branch}`], {stdio: 'pipe', env});
-                } catch (_) {
-                  // A concurrent push or deletion is an expected safe outcome.
-                  const latest = await github.rest.repos.getBranch({owner, repo, branch});
-                  if (latest.data.commit.sha !== pr.head.sha || latest.data.protected) {
-                    core.info('Branch changed or became protected; keeping it.');
-                    return;
-                  }
-                  throw new Error('Conditional branch deletion failed.');
-                }
-              } finally {
-                fs.rmSync(directory, {recursive: true, force: true});
+                const current = await github.rest.repos.getBranch({owner, repo, branch});
+                if (!current.data.protected && current.data.commit.sha === pr.head.sha)
+                  core.info(`Review manually: ${branch} (merged PR #${pr.number})`);
+              } catch (error) {
+                if (error.status !== 404) throw error;
               }
-            } catch (error) {
-              if (error.status === 404) core.info('Branch is already absent.');
-              else throw error;
             }
+            core.info('Report only. Branch usage can change at any time. No refs were deleted.');

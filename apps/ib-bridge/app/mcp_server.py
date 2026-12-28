@@ -89,6 +89,8 @@ from app.models.trading import (
     OpenPositionRequest,
     OrderAdvisorResponse,
     OrderCancellationResponse,
+    LegacyFillAuditResponse,
+    LegacyMissingAuditResponse,
     OrderLifecycleEventResponse,
     OrderStatusResponse,
     OrderPreviewRequest,
@@ -878,6 +880,34 @@ async def broker_ledger_comparison(account: str | None = None) -> BrokerLedgerCo
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_broker_ledger_comparison(requested_account=account)
+
+
+@mcp.tool(
+    name="trading_legacy_missing_audit",
+    title="Legacy Missing Order Audit",
+    description="Count historical broker-missing claims without inferring final order status.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
+)
+async def legacy_missing_audit() -> LegacyMissingAuditResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_legacy_missing_audit()
+
+
+@mcp.tool(
+    name="trading_legacy_fill_audit",
+    title="Legacy Fill Audit",
+    description="Count legacy fill claims and repeated payloads without exposing identifiers or claiming reconciliation.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
+)
+async def legacy_fill_audit() -> LegacyFillAuditResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_legacy_fill_audit()
 
 
 @mcp.tool(
