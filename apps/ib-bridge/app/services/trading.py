@@ -1834,7 +1834,10 @@ class TradingService:
         if snapshot.broker_mode not in {"paper", "live"}:
             raise TradingValidationError("Broker mode is unavailable for ledger comparison")
         from app.services.risk.fill_attribution import attributable_requests
-        references = {row.order_reference for row in snapshot.executions if row.order_reference}
+        # Broker single-order references include the adapter's exact leg
+        # suffix. The journal stores the unsuffixed request reference.
+        references = {row.order_reference[:-2] for row in snapshot.executions
+                      if isinstance(row.order_reference, str) and row.order_reference.endswith('-0')}
         intents = []
         ordered = sorted(references)
         for offset in range(0, len(ordered), 500):
