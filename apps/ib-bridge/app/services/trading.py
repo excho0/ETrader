@@ -1775,23 +1775,23 @@ class TradingService:
         snapshot = await self.get_broker_execution_snapshot(requested_account=requested_account)
         if snapshot.broker_mode not in {"paper", "live"}:
             raise TradingValidationError("Broker mode is unavailable for ledger comparison")
-        path = self._settings.resolved_daily_exposure_ledger_path(snapshot.broker_mode)
-        try:
-            ledger = DailyExposureLedger(path, broker_mode=snapshot.broker_mode, read_only=True)
-            result = compare_stock_observations(ledger, snapshot, account=snapshot.account)
-        except LedgerError as exc:
-            self._logger.warning("Broker ledger comparison unavailable: %s", type(exc).__name__)
-            raise TradingValidationError("Local execution evidence is unavailable or ambiguous") from exc
-        from app.services.risk.fill_attribution import count_attributable_executions
+        from app.services.risk.fill_attribution import attributable_requests
         references = {row.order_reference for row in snapshot.executions if row.order_reference}
         intents = []
-        # Keep SQL parameter counts bounded and include all states to detect collisions.
         ordered = sorted(references)
         for offset in range(0, len(ordered), 500):
             intents.extend(SubmissionIntent.select().where(
                 (SubmissionIntent.account == snapshot.account)
                 & SubmissionIntent.broker_reference.in_(ordered[offset:offset + 500])))
-        attributable = count_attributable_executions(snapshot.executions, intents)
+        matches = attributable_requests(snapshot.executions, intents)
+        path = self._settings.resolved_daily_exposure_ledger_path(snapshot.broker_mode)
+        try:
+            ledger = DailyExposureLedger(path, broker_mode=snapshot.broker_mode, read_only=True)
+            result = compare_stock_observations(ledger, snapshot, account=snapshot.account, request_ids=matches)
+        except LedgerError as exc:
+            self._logger.warning("Broker ledger comparison unavailable: %s", type(exc).__name__)
+            raise TradingValidationError("Local execution evidence is unavailable or ambiguous") from exc
+        attributable = len(matches)
         return BrokerLedgerComparisonResponse(
             attributable_execution_count=attributable,
             broker_mode=snapshot.broker_mode,
