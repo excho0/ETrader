@@ -61,3 +61,26 @@ async def test_service_rechecks_session_and_never_executes():
         await service.preview_replacement(OrderReplaceRequest(order_id="12"))
     with pytest.raises(TradingValidationError, match="replacement is blocked"):
         await service.replace_order(OrderReplaceRequest(order_id="12"))
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("ocaGroup", "group"), ("parentId", 1), ("parentPermId", 2),
+    ("conditions", [object()]), ("algoStrategy", "Adaptive"),
+    ("outsideRth", True), ("goodTillDate", "20261231 16:00:00"),
+    ("whatIf", True), ("cashQty", 100), ("triggerMethod", 2),
+    ("smartComboRoutingParams", [object()]), ("deactivate", True),
+])
+def test_rejects_unrepresented_order_features(field, value):
+    row = trade()
+    setattr(row.order, field, value)
+    with pytest.raises(TradingValidationError):
+        observe_replacement([row], "DU_TEST", 4, OrderReplaceRequest(order_id="12"))
+
+
+def test_accepts_default_ib_order_features():
+    from ib_async import LimitOrder
+    row = trade()
+    row.order = LimitOrder("BUY", 10, 20, orderId=12, clientId=4, permId=99,
+                           account="DU_TEST", tif="DAY")
+    result = observe_replacement([row], "DU_TEST", 4, OrderReplaceRequest(order_id="12"))
+    assert result.proposed_quantity == 10 and not result.authorizes_execution

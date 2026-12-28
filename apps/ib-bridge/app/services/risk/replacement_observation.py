@@ -1,8 +1,35 @@
 """Non-authorizing observations of simple broker order changes."""
 import math
+from decimal import Decimal
 
 from app.core.errors import TradingValidationError
 from app.models.trading import OrderReplaceRequest, ReplacementObservation
+
+
+def _simple_order(order) -> bool:
+    """Only observe order features represented by the replacement preview."""
+    # Linked, conditional, routed-algorithm and special-session orders need
+    # separate semantics. IB unset numeric values are accepted only where
+    # explicitly listed as normal defaults.
+    empty_fields = (
+        "ocaGroup", "goodAfterTime", "goodTillDate", "activeStartTime", "activeStopTime",
+        "algoStrategy", "hedgeType", "faGroup", "faMethod", "faPercentage",
+        "adjustedOrderType", "autoCancelDate", "modelCode", "cashQty",
+    )
+    if any(getattr(order, name, None) not in (None, "", 0) for name in empty_fields):
+        return False
+    zero_fields = ("parentId", "parentPermId", "ocaType", "triggerMethod")
+    if any(type(getattr(order, name, 0)) is not int or getattr(order, name, 0) != 0
+           for name in zero_fields):
+        return False
+    flags = ("outsideRth", "hidden", "allOrNone", "blockOrder", "sweepToFill",
+             "whatIf", "deactivate", "includeOvernight", "includeEarly", "notHeld",
+             "randomizePrice", "randomizeSize", "conditionsCancelOrder")
+    if any(getattr(order, name, False) is not False for name in flags):
+        return False
+    lists = ("conditions", "algoParams", "smartComboRoutingParams", "orderComboLegs",
+             "orderMiscOptions")
+    return all(getattr(order, name, None) in (None, []) for name in lists)
 
 
 def observe_replacement(trades: list, account: str, client_id: int, request: OrderReplaceRequest) -> ReplacementObservation:
@@ -15,11 +42,23 @@ def observe_replacement(trades: list, account: str, client_id: int, request: Ord
         raise TradingValidationError("A unique account and client scoped open order is required")
     trade = matches[0]
     order, contract, status = trade.order, trade.contract, trade.orderStatus
+    def number(value):
+        if type(value) not in (int, float, Decimal):
+            return None
+        try:
+            converted = float(value)
+        except (ValueError, OverflowError):
+            return None
+        return converted if math.isfinite(converted) and 0 <= converted < 1e100 else None
+
     def positive(value):
-        return type(value) in (int, float) and 0 < value < 1e100 and math.isfinite(value)
+        parsed = number(value)
+        return parsed is not None and parsed > 0
+
     def nonnegative(value):
-        return type(value) in (int, float) and 0 <= value < 1e100 and math.isfinite(value)
-    if (type(getattr(order, "permId", None)) is not int or order.permId <= 0
+        return number(value) is not None
+    if (not _simple_order(order)
+        or type(getattr(order, "permId", None)) is not int or order.permId <= 0
         or type(getattr(contract, "conId", None)) is not int or contract.conId <= 0
         or getattr(contract, "secType", "") != "STK"
         or getattr(order, "action", "") not in {"BUY", "SELL"}
@@ -33,13 +72,14 @@ def observe_replacement(trades: list, account: str, client_id: int, request: Ord
     for name, expected in (("orderId", order.orderId), ("clientId", client_id), ("permId", order.permId)):
         if getattr(status, name, None) != expected:
             raise TradingValidationError("Broker order status identity does not match the order")
-    total, filled, remaining = order.totalQuantity, status.filled, status.remaining
+    total, filled, remaining = number(order.totalQuantity), number(status.filled), number(status.remaining)
     if not math.isclose(total, filled + remaining, rel_tol=1e-9, abs_tol=1e-9) or remaining <= 0:
         raise TradingValidationError("Broker fill quantities are inconsistent or no quantity remains")
     is_limit = order.orderType == "LMT"
     price = getattr(order, "lmtPrice" if is_limit else "auxPrice", None)
     if not positive(price) or (is_limit and request.stop_price is not None) or (not is_limit and request.limit_price is not None):
         raise TradingValidationError("Price is unavailable or change does not match order type")
+    price = number(price)
     proposed_total = request.quantity if request.quantity is not None else total
     if proposed_total <= filled:
         raise TradingValidationError("Proposed quantity must exceed already filled quantity")
