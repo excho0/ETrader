@@ -425,7 +425,11 @@ class TradingService:
                 eligible = [band for band in resolved.increments
                             if Decimal(str(band.low_edge)) <= query.reference_price]
                 if eligible:
-                    response.update(band_selection="selected", selected_band=eligible[-1])
+                    from app.services.risk.price_grid import price_on_observed_grid
+                    band = eligible[-1]
+                    response.update(band_selection="selected", selected_band=band,
+                                    reference_price_on_grid=price_on_observed_grid(
+                                        query.reference_price, band.low_edge, band.increment))
                 else:
                     response.update(band_selection="below_first_band")
             return ContractVenueMarketRuleResponse(**response, market_rule_id=rule_id,
