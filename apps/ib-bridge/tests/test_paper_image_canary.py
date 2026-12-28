@@ -1,0 +1,35 @@
+import pytest
+
+from scripts.paper_image_canary import run_canary
+
+IMAGE = "ghcr.io/excho0/etrader/ib-bridge@sha256:" + "a" * 64
+REV = "b" * 40
+
+
+@pytest.mark.parametrize("args", [
+    ("latest", REV, "etrader_net", 1, 2),
+    (IMAGE, "short", "etrader_net", 1, 2),
+    (IMAGE, REV, "etrader_net", 1, 1),
+    (IMAGE, REV, "etrader_net", 0, 2),
+])
+def test_rejects_invalid_canary_inputs(args):
+    with pytest.raises(ValueError):
+        run_canary(*args)
+
+
+def test_canary_cleans_up_on_mismatched_revision(monkeypatch):
+    import subprocess
+    calls = []
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == "exec":
+            return subprocess.CompletedProcess(cmd, 0, '{"health":{"connected":true,"connected_mode":"paper","build_revision":"wrong"},"account_count":1}')
+        return subprocess.CompletedProcess(cmd, 0)
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="revision"):
+        run_canary(IMAGE, REV, "etrader_net", 1, 2)
+    assert calls[-1][1:3] == ["rm", "-f"]
+    cmd = calls[0]
+    assert "--read-only" in cmd and "-p" not in cmd
+    assert "IB_READ_ONLY=true" in cmd and "ALLOW_LIVE_ORDERS=false" in cmd
+    assert "ALLOW_PAPER_ORDERS=false" in cmd

@@ -1,0 +1,91 @@
+"""Run an isolated, read-only Paper image canary. Never submits orders."""
+import argparse
+import json
+import os
+import re
+import secrets
+import subprocess
+import time
+
+
+def run_canary(image: str, revision: str, network: str, client_id: int, observer_id: int) -> dict:
+    if not re.fullmatch(r"ghcr\.io/excho0/etrader/ib-bridge@sha256:[0-9a-f]{64}", image):
+        raise ValueError("A digest-pinned ETrader image is required")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("A full source revision is required")
+    if (not re.fullmatch(r"[a-zA-Z0-9_.-]+", network) or
+            not all(type(i) is int and 0 < i < 2147483647 for i in (client_id, observer_id))
+            or client_id == observer_id):
+        raise ValueError("An explicit network and two distinct unused client IDs are required")
+    name = "etrader-paper-canary-" + secrets.token_hex(8)
+    env = os.environ.copy()
+    env.update(AUTH_AGENT_TOKEN=secrets.token_urlsafe(40), AUTH_EXECUTE_TOKEN=secrets.token_urlsafe(40))
+    settings = dict(ENV="prod", AUTH_ENABLED="true", MCP_HTTP_LOCALHOST_AUTH_BYPASS="false",
+                    MCP_STDIO_AUTH_BYPASS="false", IB_BROKER_BACKEND="tws", IB_TWS_HOST="ib-tws",
+                    IB_TWS_PORT="7499", IB_TARGET_MODE="paper", IB_READ_ONLY="true",
+                    ALLOW_PAPER_ORDERS="false", ALLOW_LIVE_ORDERS="false",
+                    ENABLE_PAPER_MARGIN_PREVIEW="false", IB_CLIENT_ID=str(client_id),
+                    IB_EXECUTION_OBSERVER_CLIENT_ID=str(observer_id), DATABASE_PATH="/tmp/etrader.sqlite")
+    cmd = ["docker", "run", "-d", "--rm", "--name", name, "--network", network,
+           "--read-only", "--tmpfs", "/tmp:rw,nosuid,size=64m,mode=1777",
+           "--tmpfs", "/app/data:rw,nosuid,size=64m,mode=1777", "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges"]
+    for key, value in settings.items():
+        cmd.extend(["-e", key + "=" + value])
+    for key in ("AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN"):
+        cmd.extend(["-e", key])
+    probe = """import json, os, urllib.request, urllib.error
+headers={'Authorization':'Bearer '+os.environ['AUTH_AGENT_TOKEN']}
+out={}
+for path in ['health/details','trading/broker/reconcile','trading/instruments/supported']:
+ req=urllib.request.Request('http://127.0.0.1:8040/api/v1/'+path,headers=headers)
+ data=json.load(urllib.request.urlopen(req,timeout=12))
+ if path=='health/details':
+  out['health']={k:data.get(k) for k in ['status','connected','connected_mode','build_revision']}
+  out['account_count']=len(data.get('managed_accounts') or [])
+ elif path.endswith('reconcile'):
+  out['reconciliation']={k:data.get(k) for k in ['healthy','reconciliation_complete']}
+ else: out['instrument_type_count']=len(data.get('supported_instrument_types') or [])
+print(json.dumps(out))
+"""
+    started = False
+    try:
+        result = subprocess.run(cmd + [image], env=env, capture_output=True, timeout=120)
+        if result.returncode:
+            raise RuntimeError("Canary container could not start")
+        started = True
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            result = subprocess.run(["docker", "exec", name, "python", "-c", probe],
+                                    capture_output=True, text=True, timeout=45)
+            if result.returncode == 0:
+                data = json.loads(result.stdout)
+                health = data.get("health", {})
+                if health.get("connected") and health.get("connected_mode") == "paper":
+                    if health.get("build_revision") != revision or data.get("account_count") != 1:
+                        raise RuntimeError("Canary revision or account count did not match")
+                    return data | {"independent_account_verified": False, "authorizes_trading": False}
+            time.sleep(2)
+        raise RuntimeError("Paper connectivity was not verified before timeout")
+    finally:
+        if started:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("image", "revision", "network"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument("--client-id", type=int, required=True)
+    parser.add_argument("--observer-id", type=int, required=True)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(run_canary(**vars(args))))
+    except (ValueError, RuntimeError, subprocess.SubprocessError, OSError) as exc:
+        print(json.dumps({"status": "unavailable", "error_type": type(exc).__name__}))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
