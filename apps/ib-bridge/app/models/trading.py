@@ -1887,6 +1887,17 @@ class BrokerExecutionSnapshot(BaseModel):
                    "Contract metadata, combination legs and delta-neutral terms may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
+class ReservationAuditResponse(BaseModel):
+    reservation_count: int = Field(ge=0)
+    linked_reservation_count: int = Field(ge=0)
+    unlinked_fill_count: int = Field(ge=0)
+    unknown_request_fill_count: int = Field(ge=0)
+    over_reservation_count: int = Field(ge=0)
+    terminal_without_linked_fill_count: int = Field(ge=0)
+    reconciled: Literal[False] = False
+    authorizes_execution: Literal[False] = False
+
+
 class DailyExposureReadResponse(BaseModel):
     broker_mode: Literal["paper", "live"]
     currency: str
@@ -1894,11 +1905,13 @@ class DailyExposureReadResponse(BaseModel):
     reserved_micros: int = Field(ge=0)
     filled_micros: int = Field(ge=0)
     observed_at: datetime
+    reservation_audit: ReservationAuditResponse
     reconciled: Literal[False] = False
     authorizes_execution: Literal[False] = False
     authorizes_live_execution: Literal[False] = False
     notice: str = ("Local gross fills and full reservations may overlap. Broker coverage and "
-                   "reconciliation are unverified. Amounts are base-currency millionths.")
+                   "reconciliation are unverified. Totals and audit are separate local snapshots. "
+                   "Amounts are base-currency millionths.")
 
 
 class BrokerLedgerComparisonResponse(BaseModel):
