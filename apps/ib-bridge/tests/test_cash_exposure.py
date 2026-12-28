@@ -91,3 +91,19 @@ def test_account_observation_binding_and_completion():
                    {'observed_at': now - timedelta(seconds=11)}, {'observed_at': now + timedelta(seconds=1)}):
         with pytest.raises(TradingValidationError):
             estimate_observed_cash_exposure(replace(observation, **change), {}, **args)
+
+
+def test_signed_assets_use_liquidation_side_while_gross_remains_conservative():
+    now = datetime.now(UTC)
+    result = estimate([row('USD', '10')], {'USD': quote(now)}, now)
+    assert result.signed_base == Decimal('34')
+    assert result.gross_absolute_base == Decimal('35')
+
+
+def test_inverse_signed_assets_and_liabilities_use_different_sides():
+    now = datetime.now(UTC)
+    inverse = replace(quote(now), inverse=True, contract_base='ILS', contract_quote='USD', bid=0.25, ask=0.5)
+    asset = estimate([row('USD', '10')], {'USD': inverse}, now)
+    liability = estimate([row('USD', '-10')], {'USD': inverse}, now)
+    assert asset.signed_base == 20 and asset.gross_absolute_base == 40
+    assert liability.signed_base == -40 and liability.gross_absolute_base == 40
