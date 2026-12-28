@@ -8,7 +8,7 @@ from app.services.risk.fill_attribution import matches_completed_intent
 
 def evidence():
     execution = BrokerExecutionObservation(execution_id='e1', account='DU1', client_id=2,
-        order_id=10, permanent_id=20, contract_id=30, order_reference='ETabc', security_type='STK',
+        order_id=10, permanent_id=20, contract_id=30, order_reference='ETabc-0', security_type='STK',
         symbol='ABC', local_symbol='ABC', trading_class='', contract_exchange='SMART',
         execution_exchange='NYSE', expiry='', currency='USD', multiplier='', side='BOT',
         quantity='1', price='10')
@@ -24,6 +24,17 @@ def evidence():
 
 def test_full_identity_matches_without_claiming_execution_authority():
     assert matches_completed_intent(*evidence())
+
+
+@pytest.mark.parametrize('reference', ['ETabc', 'ETabc-1', 'ETabc-00', 'ETabc-0-extra'])
+def test_only_the_exact_single_order_leg_reference_matches(reference):
+    execution, intent, response = evidence()
+    assert not matches_completed_intent(execution.model_copy(update={'order_reference': reference}), intent, response)
+
+
+def test_bracket_cannot_be_attributed_as_a_single_order():
+    execution, intent, response = evidence()
+    assert not matches_completed_intent(execution, intent, response.model_copy(update={'order_type': 'BRACKET'}))
 
 
 @pytest.mark.parametrize('change', [
@@ -55,7 +66,7 @@ def test_count_rejects_duplicate_reference_and_invalid_response():
     intent.request_json = json.dumps(request)
     intent.fingerprint = hashlib.sha256(encoded).hexdigest()
     intent.broker_reference = reference
-    execution = execution.model_copy(update={'order_reference': reference})
+    execution = execution.model_copy(update={'order_reference': reference + '-0'})
     intent.response_json = response.model_dump_json()
     assert count_attributable_executions([execution], [intent]) == 1
     assert count_attributable_executions([execution], [intent, intent]) == 0
@@ -118,7 +129,7 @@ def test_cumulative_fill_quantity_cannot_exceed_submitted_quantity():
     intent.fingerprint = hashlib.sha256(encoded).hexdigest()
     intent.broker_reference = reference
     intent.response_json = response.model_dump_json()
-    first = execution.model_copy(update={'order_reference': reference, 'quantity': '2'})
+    first = execution.model_copy(update={'order_reference': reference + '-0', 'quantity': '2'})
     second = first.model_copy(update={'execution_id': 'e2', 'quantity': '1'})
     assert attributable_requests([first, second], [intent]) == {'e1': 'r1', 'e2': 'r1'}
     assert attributable_requests([first, second.model_copy(update={'quantity': '2'})], [intent]) == {}
@@ -141,7 +152,7 @@ def test_conflicting_identity_or_duplicate_execution_invalidates_whole_request()
     intent.fingerprint = hashlib.sha256(encoded).hexdigest()
     intent.broker_reference = reference
     intent.response_json = response.model_dump_json()
-    first = execution.model_copy(update={'order_reference': reference})
+    first = execution.model_copy(update={'order_reference': reference + '-0'})
     conflicting = first.model_copy(update={'execution_id': 'e2', 'contract_id': 31})
     assert attributable_requests([first, conflicting], [intent]) == {}
     assert attributable_requests([first, first], [intent]) == {}
