@@ -474,6 +474,44 @@ class DailyExposureLedger:
             if prior[0] == "active":
                 db.execute("UPDATE exposure_reservation SET status=?, terminal_at=? WHERE account=? AND request_id=?", (status, at.astimezone(UTC).isoformat(), account, request_id))
 
+    def audit_reservations(self, account: str) -> dict[str, int | bool]:
+        """Inspect recorded attribution without releasing or authorizing anything.
+
+        A linked fill is local evidence only. Missing fills and terminal states
+        cannot establish broker completeness.
+        """
+        with self._read_transaction() as db:
+            self._config(db, account)
+            reservations = {}
+            for request_id, amount, status in db.execute(
+                    "SELECT request_id, amount, status FROM exposure_reservation WHERE account=?", (account,)):
+                if type(amount) is not int or amount <= 0 or status not in {"active", "filled", "cancelled", "rejected"}:
+                    raise LedgerError("Reservation evidence is invalid")
+                reservations[request_id] = (amount, status)
+            linked = {}
+            unlinked = unknown = 0
+            for request_id, amount in db.execute(
+                    "SELECT request_id, amount FROM exposure_fill WHERE account=?", (account,)):
+                if type(amount) is not int or amount <= 0:
+                    raise LedgerError("Fill evidence is invalid")
+                if request_id is None:
+                    unlinked += 1
+                elif request_id not in reservations:
+                    unknown += 1
+                else:
+                    linked[request_id] = linked.get(request_id, 0) + amount
+            return {
+                "reservation_count": len(reservations),
+                "linked_reservation_count": len(linked),
+                "unlinked_fill_count": unlinked,
+                "unknown_request_fill_count": unknown,
+                "over_reservation_count": sum(amount > reservations[key][0] for key, amount in linked.items()),
+                "terminal_without_linked_fill_count": sum(
+                    status != "active" and key not in linked for key, (_, status) in reservations.items()),
+                "reconciled": False,
+                "authorizes_execution": False,
+            }
+
     def snapshot(self, account: str, at: datetime) -> dict[str, object]:
         with self._read_transaction() as db:
             currency, timezone = self._config(db, account)
