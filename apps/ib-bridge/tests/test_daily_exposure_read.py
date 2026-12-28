@@ -57,3 +57,14 @@ async def test_daily_read_rejects_session_change(tmp_path):
     broker.managed_accounts = accounts
     with pytest.raises(TradingValidationError, match="session changed"):
         await svc.get_daily_exposure_read()
+
+
+async def test_daily_read_sanitizes_corrupt_sqlite_error(tmp_path):
+    svc, _ = setup(tmp_path)
+    broken = tmp_path / "broken.sqlite"
+    broken.write_bytes(b"not a sqlite database")
+    broken.chmod(0o600)
+    svc._settings.daily_exposure_ledger_path_paper = str(broken)
+    with pytest.raises(TradingValidationError, match="ledger is unavailable") as caught:
+        await svc.get_daily_exposure_read()
+    assert str(broken) not in str(caught.value)

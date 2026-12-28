@@ -224,7 +224,10 @@ class DailyExposureLedger:
         self._assert_file_identity()
         _check_sidecars(Path(self.path))
         uri = Path(self.path).as_uri() + "?mode=ro"
-        db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        try:
+            db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        except sqlite3.DatabaseError:
+            raise LedgerError("Execution ledger cannot be opened for reading") from None
         try:
             self._assert_file_identity()
             db.execute("PRAGMA query_only=ON")
@@ -235,6 +238,12 @@ class DailyExposureLedger:
             self._assert_file_identity()
             self._assert_mode_identity(db)
             db.rollback()
+        except sqlite3.DatabaseError:
+            try:
+                db.rollback()
+            except sqlite3.DatabaseError:
+                pass
+            raise LedgerError("Execution ledger read failed") from None
         except BaseException:
             db.rollback()
             raise
