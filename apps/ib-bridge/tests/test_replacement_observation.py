@@ -84,3 +84,26 @@ def test_accepts_default_ib_order_features():
                            account="DU_TEST", tif="DAY")
     result = observe_replacement([row], "DU_TEST", 4, OrderReplaceRequest(order_id="12"))
     assert result.proposed_quantity == 10 and not result.authorizes_execution
+
+
+def test_remaining_price_quantity_accounts_for_partial_fills():
+    result = observe_replacement([trade()], "DU_TEST", 4,
+        OrderReplaceRequest(order_id="12", quantity=8, limit_price=30))
+    assert not result.quantity_increased
+    assert result.original_remaining_price_quantity == 140
+    assert result.proposed_remaining_price_quantity == 150
+    assert result.remaining_price_quantity_increased
+    assert not result.authorizes_execution
+
+
+def test_remaining_price_quantity_can_decrease_without_quantity_change():
+    result = observe_replacement([trade()], "DU_TEST", 4,
+        OrderReplaceRequest(order_id="12", limit_price=19))
+    assert result.proposed_remaining_price_quantity == 133
+    assert not result.remaining_price_quantity_increased
+
+
+def test_rejects_out_of_range_proposed_price():
+    with pytest.raises(TradingValidationError, match="supported range"):
+        observe_replacement([trade()], "DU_TEST", 4,
+            OrderReplaceRequest(order_id="12", limit_price=1e200))
