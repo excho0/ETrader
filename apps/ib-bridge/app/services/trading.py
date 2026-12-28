@@ -2543,6 +2543,12 @@ class TradingService:
                 end_at = cls._parse_ib_hours_timestamp(end, day, timezone)
                 if start_at is None or end_at is None or start_at.astimezone(UTC) >= end_at.astimezone(UTC):
                     return None
+                # A segment describes its own local date. Explicit overnight
+                # ends may fall on the next date, but unrelated dates cannot
+                # establish coverage for this segment.
+                if (start_at.date() != date or end_at.date() not in (date, date + timedelta(days=1))
+                        or end_at.astimezone(UTC) - start_at.astimezone(UTC) > timedelta(hours=26)):
+                    return None
                 windows.append((start_at.astimezone(UTC), end_at.astimezone(UTC)))
         return covered, windows, now.astimezone(timezone).date()
 
