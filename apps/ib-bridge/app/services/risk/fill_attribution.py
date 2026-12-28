@@ -81,6 +81,10 @@ def attributable_requests(executions, intents) -> dict[str, str]:
             by_reference[intent.broker_reference].append(intent)
     from decimal import Decimal, InvalidOperation, localcontext
 
+    from collections import Counter
+
+    executions = list(executions)
+    execution_ids = Counter(execution.execution_id for execution in executions)
     matches = {}
     quantities = defaultdict(list)
     invalid_requests = set()
@@ -95,23 +99,26 @@ def attributable_requests(executions, intents) -> dict[str, str]:
             response = OrderSubmissionResponse.model_validate_json(intent.response_json)
         except (ValidationError, TypeError, ValueError):
             continue
-        if matches_completed_intent(execution, intent, response):
-            try:
-                raw = execution.quantity
-                if not isinstance(raw, str) or len(raw) > 64:
-                    invalid_requests.add(intent.request_id)
-                    continue
-                quantity = Decimal(raw)
-                total = Decimal(str(response.quantity))
-                if (not quantity.is_finite() or not total.is_finite() or quantity <= 0 or total <= 0
-                        or abs(quantity.adjusted()) > 18 or abs(total.adjusted()) > 18
-                        or len(quantity.as_tuple().digits) > 32):
-                    invalid_requests.add(intent.request_id)
-                    continue
-            except (InvalidOperation, ValueError, TypeError):
+        if (execution_ids[execution.execution_id] != 1
+                or not matches_completed_intent(execution, intent, response)):
+            invalid_requests.add(intent.request_id)
+            continue
+        try:
+            raw = execution.quantity
+            if not isinstance(raw, str) or len(raw) > 64:
                 invalid_requests.add(intent.request_id)
                 continue
-            quantities[intent.request_id].append((execution.execution_id, quantity, total))
+            quantity = Decimal(raw)
+            total = Decimal(str(response.quantity))
+            if (not quantity.is_finite() or not total.is_finite() or quantity <= 0 or total <= 0
+                    or abs(quantity.adjusted()) > 18 or abs(total.adjusted()) > 18
+                    or len(quantity.as_tuple().digits) > 32):
+                invalid_requests.add(intent.request_id)
+                continue
+        except (InvalidOperation, ValueError, TypeError):
+            invalid_requests.add(intent.request_id)
+            continue
+        quantities[intent.request_id].append((execution.execution_id, quantity, total))
     # A bounded snapshot can omit fills, so a smaller total proves nothing.
     # An observed excess or inconsistent submitted quantity invalidates every
     # candidate for that request rather than attributing a subset arbitrarily.
