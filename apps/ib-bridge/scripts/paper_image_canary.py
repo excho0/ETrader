@@ -35,9 +35,6 @@ def run_canary(image: str, revision: str, network: str, client_id: int, observer
            "--security-opt", "no-new-privileges"]
     for key, value in settings.items():
         cmd.extend(["-e", key + "=" + value])
-    if expected_account is not None:
-        env["EXPECTED_PAPER_ACCOUNT"] = expected_account
-        cmd.extend(["-e", "EXPECTED_PAPER_ACCOUNT"])
     for key in ("AUTH_AGENT_TOKEN", "AUTH_EXECUTE_TOKEN"):
         cmd.extend(["-e", key])
     probe = """import json, os, urllib.request, urllib.error
@@ -50,7 +47,7 @@ for path in ['health/details','trading/broker/reconcile','trading/instruments/su
   out['health']={k:data.get(k) for k in ['status','connected','connected_mode','build_revision']}
   accounts=data.get('managed_accounts') or []
   out['account_count']=len(accounts)
-  out['account_matches']=bool(os.environ.get('EXPECTED_PAPER_ACCOUNT')) and accounts == [os.environ['EXPECTED_PAPER_ACCOUNT']]
+  out['_managed_accounts']=accounts
  elif path.endswith('reconcile'):
   out['reconciliation']={k:data.get(k) for k in ['healthy','reconciliation_complete']}
  else: out['instrument_type_count']=len(data.get('supported_instrument_types') or [])
@@ -72,7 +69,10 @@ print(json.dumps(out))
                 if health.get("connected") and health.get("connected_mode") == "paper":
                     if health.get("build_revision") != revision or data.get("account_count") != 1:
                         raise RuntimeError("Canary revision or account count did not match")
-                    matched = data.pop("account_matches", False)
+                    # Compare in this process. Never pass the expected identity
+                    # into Docker's persistent container configuration.
+                    accounts = data.pop("_managed_accounts", None)
+                    matched = expected_account is not None and accounts == [expected_account]
                     if expected_account is not None and not matched:
                         raise RuntimeError("Paper account did not match the independently supplied identity")
                     return data | {"independent_account_verified": matched, "authorizes_trading": False}
