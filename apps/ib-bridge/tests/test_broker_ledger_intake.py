@@ -198,3 +198,20 @@ def test_oversized_snapshot_rejected_before_processing(ledger):
     with pytest.raises(LedgerError, match='inconsistent snapshot'):
         ingest_stock_observations(ledger, data, account='DU1')
     assert ledger.snapshot('DU1', NOW)['filled_micros'] == 0
+
+
+@pytest.mark.parametrize("value", [" 1", "1 ", "+1", "1_000", "１", "1,000", "1.", ".5", "1\n"])
+@pytest.mark.parametrize("field", ["quantity", "price"])
+def test_non_broker_numeric_syntax_rejects_entire_snapshot(ledger, field, value):
+    data = snapshot(execution("good.01"), execution("bad.01", **{field: value}))
+    with pytest.raises(LedgerError):
+        ingest_stock_observations(ledger, data, account="DU1")
+    with pytest.raises(LedgerError):
+        compare_stock_observations(ledger, data, account="DU1")
+    assert ledger.snapshot("DU1", NOW)["filled_micros"] == 0
+
+
+def test_scientific_decimal_broker_values_are_supported(ledger):
+    data = snapshot(execution(quantity="1e1", price="2.5E+1"))
+    assert ingest_stock_observations(ledger, data, account="DU1") == 1
+    assert ledger.snapshot("DU1", NOW)["filled_micros"] == 250_000_000
