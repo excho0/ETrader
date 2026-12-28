@@ -107,3 +107,18 @@ def test_inverse_signed_assets_and_liabilities_use_different_sides():
     liability = estimate([row('USD', '-10')], {'USD': inverse}, now)
     assert asset.signed_base == 20 and asset.gross_absolute_base == 40
     assert liability.signed_base == -40 and liability.gross_absolute_base == 40
+
+
+def test_prefixed_ledger_balances_are_valued_without_counting_aggregate_rows():
+    now = datetime.now(UTC)
+    result = estimate([row('ILS', '100', '$LEDGER-CashBalance'),
+                       row('USD', '-10', '$LEDGER-CashBalance'),
+                       row('BASE', '999', '$LEDGER-CashBalance')], {'USD': quote(now)}, now)
+    assert result.signed_base == 65 and result.gross_absolute_base == 135
+    assert result.currency_count == 2 and not result.authorizes_execution
+
+
+def test_prefixed_and_unprefixed_balance_for_same_currency_is_ambiguous():
+    with pytest.raises(TradingValidationError, match='Duplicate cash balance'):
+        estimate([row('ILS', '100'), row('ILS', '100', '$LEDGER-CashBalance')],
+                 {}, datetime.now(UTC))
