@@ -116,6 +116,7 @@ from app.models.trading import (
     BrokerExecutionLegObservation,
     BrokerExecutionSnapshot,
     BrokerLedgerComparisonResponse,
+    DailyExposureReadResponse,
     PaperMarginPreviewRequest,
     PaperMarginPreviewResponse,
     ExecutionQualityResponse,
@@ -1796,6 +1797,34 @@ class TradingService:
                                        observed_count_is_lower_bound=truncated and isinstance(observed, BoundedExecutions),
                                        truncated=truncated, executions=rows,
                                        possible_correction_groups=possible_correction_groups)
+
+    async def get_daily_exposure_read(self, requested_account: str | None = None) -> DailyExposureReadResponse:
+        """Read a pre-provisioned local ledger for one stable broker account."""
+        async with self._request_lock:
+            generation, accounts = await self._capture_risk_accounts()
+            if (not accounts or any(not isinstance(a, str) or not a.strip() or a != a.strip() for a in accounts)
+                    or len(set(accounts)) != len(accounts)):
+                raise TradingValidationError("Broker accounts are unavailable or ambiguous")
+            account = requested_account if requested_account is not None else (accounts[0] if len(accounts) == 1 else None)
+            mode = self._client.connected_mode
+            broker = self._client.ib
+            if not account or account not in accounts or mode not in {"paper", "live"}:
+                raise TradingValidationError("Select a verified broker account and mode")
+            if mode == "paper" and not account.startswith("DU"):
+                raise TradingValidationError("Paper account identity is invalid")
+            at = datetime.now(UTC)
+            try:
+                ledger = DailyExposureLedger(self._settings.resolved_daily_exposure_ledger_path(mode),
+                                             broker_mode=mode, read_only=True)
+                state = ledger.snapshot(account, at)
+            except LedgerError:
+                raise TradingValidationError("Local exposure ledger is unavailable or invalid") from None
+            await self._verify_risk_session(generation, accounts, "Broker session changed during ledger read")
+            if self._client.ib is not broker or self._client.connected_mode != mode:
+                raise TradingValidationError("Broker session changed during ledger read")
+            return DailyExposureReadResponse(broker_mode=mode, currency=state["currency"],
+                trading_day=state["trading_day"], reserved_micros=state["reserved_micros"],
+                filled_micros=state["filled_micros"], observed_at=at)
 
     async def get_broker_ledger_comparison(
         self, requested_account: str | None = None,
