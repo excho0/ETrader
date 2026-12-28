@@ -1887,6 +1887,20 @@ class BrokerExecutionSnapshot(BaseModel):
                    "Contract metadata, combination legs and delta-neutral terms may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
+class DailyExposureReadResponse(BaseModel):
+    broker_mode: Literal["paper", "live"]
+    currency: str
+    trading_day: str
+    reserved_micros: int = Field(ge=0)
+    filled_micros: int = Field(ge=0)
+    observed_at: datetime
+    reconciled: Literal[False] = False
+    authorizes_execution: Literal[False] = False
+    authorizes_live_execution: Literal[False] = False
+    notice: str = ("Local gross fills and full reservations may overlap. Broker coverage and "
+                   "reconciliation are unverified. Amounts are base-currency millionths.")
+
+
 class BrokerLedgerComparisonResponse(BaseModel):
     """Counts only; execution/account identifiers are deliberately not returned."""
     attributable_execution_count: int = Field(default=0, ge=0, le=2000)
