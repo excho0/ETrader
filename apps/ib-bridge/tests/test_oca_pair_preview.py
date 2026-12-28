@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -169,7 +170,6 @@ async def test_pair_can_be_below_partial_thresholds_without_authorization():
 
 
 def test_pair_policy_rejects_nonfinite_estimate_and_preserves_known_approval():
-    from decimal import Decimal
     from app.services.oca_pair_policy import estimate_pair_policy
     service, _ = service_for()
     profile = service._policy_profile()
@@ -197,7 +197,6 @@ def test_pair_approval_and_authorization_cannot_be_constructed_as_true():
 
 
 def test_pair_policy_propagates_blocked_leg():
-    from decimal import Decimal
     from app.services.oca_pair_policy import estimate_pair_policy
     service, _ = service_for()
     leg = ExecutionGuardrailsResponse(symbol='AAPL', action='SELL', quantity=1, order_type='LMT',
@@ -292,3 +291,34 @@ def test_account_observation_age_configuration_is_bounded(age):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         Settings(env='test', risk_account_observation_max_age_seconds=age)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('max_observation_age_seconds', float('nan')),
+    ('max_observation_age_seconds', float('inf')),
+    ('max_observation_age_seconds', 0),
+    ('quantity', 0),
+    ('quantity', float('nan')),
+    ('quantity', True),
+    ('position_if_both', Decimal('NaN')),
+    ('current_position', float('inf')),
+])
+async def test_pair_exposure_rejects_invalid_numeric_evidence(field, value):
+    from app.services.oca_pair_policy import estimate_pair_exposure
+
+    service, _ = service_for()
+    preview = await service.preview_position_exit_oca(request())
+    exposure = await service.get_symbol_exposure()
+    risk = await service.get_account_risk_snapshot()
+    values = dict(take_profit=preview.take_profit_guardrails, stop_loss=preview.stop_loss_guardrails,
+        pair=SimpleNamespace(base_currency='USD', combined_notional=1320),
+        exposure=exposure, account_risk=risk, quantity=6, position_if_both=Decimal(-4),
+        profile=service._policy_profile(), max_observation_age_seconds=30)
+    if field == 'current_position':
+        values['exposure'] = exposure.model_copy(update={'current_position': value})
+    else:
+        values[field] = value
+    result = estimate_pair_exposure(**values)
+    assert result.position_base is None
+    assert result.gross_proxy_base is None
+    assert result.blockers == ['Pair exposure inputs are invalid']
