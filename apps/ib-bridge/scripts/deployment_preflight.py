@@ -797,6 +797,9 @@ def _systemd_launch_findings(unit: str, env_file: str,
                 raise ValueError
             if directories:
                 working_directory = directories[0][1]
+                if Path(working_directory).resolve() != root:
+                    add("systemd_wrapper_directory_mismatch",
+                        "Generated Compose wrapper changes to a different deployment directory.")
             tokens = shlex.split(commands[0])
         except (OSError, UnicodeError, ValueError):
             add("systemd_execstart_unknown", "Generated systemd Compose wrapper could not be inspected safely.")
