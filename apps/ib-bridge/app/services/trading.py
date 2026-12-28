@@ -1838,6 +1838,14 @@ class TradingService:
             ))
         return reports
 
+    async def get_legacy_missing_audit(self):
+        from app.services.legacy_fill_audit import audit_legacy_missing
+        rows = list(OrderLifecycleRecord.select().where(
+            (OrderLifecycleRecord.source_event_type == "broker_reconcile_missing")
+            | (OrderLifecycleRecord.latest_status == "BrokerMissing"))
+            .order_by(OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()).limit(2001))
+        return audit_legacy_missing(rows[:2000], truncated=len(rows) > 2000)
+
     async def get_legacy_fill_audit(self):
         from app.services.legacy_fill_audit import audit_legacy_fills
         rows = list(OrderLifecycleRecord.select().where(OrderLifecycleRecord.source_event_type == "broker_fill")
