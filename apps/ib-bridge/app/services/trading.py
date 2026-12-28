@@ -6130,7 +6130,10 @@ class TradingService:
                     and type(perm) is int and perm > 0 and type(contract) is int and contract > 0):
                 key = (row.order_id, account, client, perm, contract)
             else:
-                key = (row.order_id,)
+                # An unscoped order ID is not globally unique. Preserve each
+                # observation so a later terminal row cannot hide an unrelated
+                # active order with the same ID.
+                key = ("unscoped_event", row.event_id)
             latest.setdefault(key, row)
         return list(latest.values())
 
