@@ -203,3 +203,21 @@ def test_unmatched_row_counts_preserve_colliding_order_ids(service):
     assert result.unmatched_broker_order_row_count == 2
     assert result.unmatched_local_active_row_count == 2
     assert not result.reconciliation_complete
+
+
+def test_reconciliation_history_overflow_fails_without_using_partial_results(service, monkeypatch):
+    from app.services import trading
+
+    class OversizedQuery:
+        def order_by(self, *args):
+            return self
+
+        def iterator(self):
+            # Even ignored legacy rows count toward the resource budget.
+            for _ in range(100_001):
+                yield SimpleNamespace(source_event_type="broker_fill", latest_status="Filled")
+
+    monkeypatch.setattr(trading.OrderLifecycleRecord, "select", lambda: OversizedQuery())
+    set_broker(service, [])
+    with pytest.raises(TradingValidationError, match="history exceeds"):
+        asyncio.run(service.reconcile_broker_state())
