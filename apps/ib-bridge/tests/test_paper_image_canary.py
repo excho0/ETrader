@@ -56,3 +56,18 @@ def test_account_mismatch_fails_without_disclosure(monkeypatch):
     with pytest.raises(RuntimeError, match="did not match"):
         run_canary(IMAGE, REV, "etrader_net", 1, 2, expected_account="DU123456")
     assert calls[-1][1:3] == ["rm", "-f"]
+
+
+def test_cleanup_after_docker_start_timeout(monkeypatch):
+    import subprocess
+    calls = []
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == "run":
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return subprocess.CompletedProcess(cmd, 0)
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_canary(IMAGE, REV, "etrader_net", 1, 2)
+    name = calls[0][calls[0].index("--name") + 1]
+    assert calls[-1] == ["docker", "rm", "-f", name]
