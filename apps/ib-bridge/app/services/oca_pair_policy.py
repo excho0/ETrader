@@ -62,6 +62,18 @@ class OcaPairExposureEstimate:
 def estimate_pair_exposure(*, take_profit, stop_loss, pair, exposure, account_risk, quantity, position_if_both, profile,
                            max_observation_age_seconds):
     """Calculate partial position and gross proxies from observed, non-atomic inputs."""
+    def finite_number(value):
+        try:
+            return type(value) in (int, float) and math.isfinite(value)
+        except OverflowError:
+            return False
+
+    if (not finite_number(max_observation_age_seconds) or max_observation_age_seconds <= 0
+            or not finite_number(quantity) or quantity <= 0
+            or not isinstance(position_if_both, Decimal) or not position_if_both.is_finite()
+            or not finite_number(exposure.current_position)):
+        return OcaPairExposureEstimate(None, None, None, ['Pair exposure inputs are invalid'])
+
     blockers = []
     position_base = concentration = gross = None
     currency = pair.base_currency
