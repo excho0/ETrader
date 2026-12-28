@@ -98,3 +98,29 @@ def test_response_must_match_persisted_order_terms():
 def test_conflicting_persisted_order_terms_are_rejected(change):
     execution, intent, response = evidence()
     assert not matches_completed_intent(execution, intent, response.model_copy(update=change))
+
+
+def test_cumulative_fill_quantity_cannot_exceed_submitted_quantity():
+    import hashlib
+    import json
+
+    from app.services.risk.fill_attribution import attributable_requests
+
+    execution, intent, response = evidence()
+    request = json.loads(intent.request_json)
+    request['quantity'] = 3
+    request['client_request_id'] = 'r1'
+    request['time_in_force'] = 'DAY'
+    response = response.model_copy(update={'quantity': 3})
+    encoded = json.dumps({'operation': 'order', 'request': request}, sort_keys=True, separators=(',', ':')).encode()
+    reference = 'ET' + hashlib.sha256(b'etrader-v1\x00order\x00r1').hexdigest()[:24]
+    intent.request_json = json.dumps(request)
+    intent.fingerprint = hashlib.sha256(encoded).hexdigest()
+    intent.broker_reference = reference
+    intent.response_json = response.model_dump_json()
+    first = execution.model_copy(update={'order_reference': reference, 'quantity': '2'})
+    second = first.model_copy(update={'execution_id': 'e2', 'quantity': '1'})
+    assert attributable_requests([first, second], [intent]) == {'e1': 'r1', 'e2': 'r1'}
+    assert attributable_requests([first, second.model_copy(update={'quantity': '2'})], [intent]) == {}
+    assert attributable_requests([first.model_copy(update={'quantity': 'NaN'})], [intent]) == {}
+    assert attributable_requests([first, second.model_copy(update={'quantity': 'NaN'})], [intent]) == {}
