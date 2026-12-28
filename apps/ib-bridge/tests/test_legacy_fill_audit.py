@@ -15,3 +15,15 @@ def test_inventory_does_not_infer_identity_or_status():
     assert (result.repeated_payload_count, result.missing_permanent_id_count, result.invalid_payload_count) == (1, 1, 1)
     assert result.truncated and not result.broker_reconciled and not result.authorizes_trading
     assert "12" not in result.model_dump_json()
+
+
+def test_legacy_missing_inventory_preserves_uncertainty():
+    from app.services.legacy_fill_audit import audit_legacy_missing
+    rows = [SimpleNamespace(source_event_type="broker_reconcile_missing", latest_status="BrokerMissing"),
+            SimpleNamespace(source_event_type="other", latest_status="BrokerMissing"),
+            SimpleNamespace(source_event_type="broker_reconcile_missing", latest_status="Filled")]
+    result = audit_legacy_missing(rows, truncated=False)
+    assert result.inspected_count == 3
+    assert result.missing_status_count == result.missing_event_count == 2
+    assert result.filled_claim_count == 1
+    assert not result.broker_reconciled and not result.authorizes_trading
