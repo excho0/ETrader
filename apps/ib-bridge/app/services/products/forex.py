@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from uuid import uuid4
-
 from ib_async import Contract, Forex, Order
 
 from app.models.trading import InstrumentContractSpec
@@ -196,7 +194,7 @@ class ForexProductAdapter(ProductAdapter):
         require_verified_oca_controls(broker_reference, binding)
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id, "CASH")
-        oca_group = f"etrader-exit-{qualified_contract.symbol}{qualified_contract.currency}-{uuid4()}"
+        oca_group = f"etrader-exit-{broker_reference}"
 
         take_profit = Order()
         take_profit.action = "SELL"

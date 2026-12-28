@@ -72,6 +72,7 @@ from app.models.trading import (
     ExecutionReportResponse,
     BrokerExecutionSnapshot,
     BrokerLedgerComparisonResponse,
+    DailyExposureReadResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
     HistoricalBarsResponse,
@@ -89,11 +90,14 @@ from app.models.trading import (
     OpenPositionRequest,
     OrderAdvisorResponse,
     OrderCancellationResponse,
+    LegacyFillAuditResponse,
+    LegacyMissingAuditResponse,
     OrderLifecycleEventResponse,
     OrderStatusResponse,
     OrderPreviewRequest,
     OrderPreviewResponse,
     OrderReplaceRequest,
+    ReplacementObservation,
     OrderSubmissionResponse,
     PolicyProfileResponse,
     PortfolioRiskSnapshotResponse,
@@ -866,6 +870,20 @@ async def broker_execution_snapshot(account: str | None = None) -> BrokerExecuti
 
 
 @mcp.tool(
+    name="trading_daily_exposure",
+    title="Daily Exposure Ledger",
+    description="Read local gross fills and reservations for a broker account. Not reconciled or an execution authorization.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "risk", "risk_tier": "safe", "side_effects": "none"},
+)
+async def daily_exposure(account: str | None = None) -> DailyExposureReadResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_daily_exposure_read(requested_account=account)
+
+
+@mcp.tool(
     name="trading_broker_ledger_comparison",
     title="Broker Ledger Comparison",
     description="Compare a bounded account-scoped broker execution observation with local ledger evidence; IDs are omitted and this never reconciles or authorizes trading.",
@@ -877,6 +895,34 @@ async def broker_ledger_comparison(account: str | None = None) -> BrokerLedgerCo
     require_mcp_scopes(READ_SCOPE)
     async with current_trading_service() as service:
         return await service.get_broker_ledger_comparison(requested_account=account)
+
+
+@mcp.tool(
+    name="trading_legacy_missing_audit",
+    title="Legacy Missing Order Audit",
+    description="Count historical broker-missing claims without inferring final order status.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
+)
+async def legacy_missing_audit() -> LegacyMissingAuditResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_legacy_missing_audit()
+
+
+@mcp.tool(
+    name="trading_legacy_fill_audit",
+    title="Legacy Fill Audit",
+    description="Count legacy fill claims and repeated payloads without exposing identifiers or claiming reconciliation.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
+)
+async def legacy_fill_audit() -> LegacyFillAuditResponse:
+    require_mcp_scopes(READ_SCOPE)
+    async with current_trading_service() as service:
+        return await service.get_legacy_fill_audit()
 
 
 @mcp.tool(
@@ -2133,6 +2179,26 @@ async def close_symbol_position(
                 client_request_id=client_request_id,
             )
         )
+
+
+@mcp.tool(
+    name="trading_preview_replacement",
+    title="Observe proposed order replacement",
+    description="Read a scoped open stock order and compare proposed fields. This cannot authorize or modify an order.",
+    annotations=READ_ONLY,
+    structured_output=True,
+    meta={"category": "orders", "risk_tier": "safe", "side_effects": "none"},
+)
+async def preview_replacement(
+    order_id: str, quantity: float | None = None, limit_price: float | None = None,
+    stop_price: float | None = None, time_in_force: str | None = None,
+) -> ReplacementObservation:
+    require_mcp_scopes(PREVIEW_SCOPE)
+    async with current_trading_service() as service:
+        return await service.preview_replacement(OrderReplaceRequest(
+            order_id=order_id, quantity=quantity, limit_price=limit_price,
+            stop_price=stop_price, time_in_force=time_in_force,
+        ))
 
 
 @mcp.tool(

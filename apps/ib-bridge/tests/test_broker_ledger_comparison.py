@@ -147,6 +147,41 @@ async def test_service_comparison_is_counts_only_and_never_authorizes(tmp_path):
     assert 'account' not in public
 
 
+@pytest.mark.asyncio
+async def test_service_finds_unsuffixed_journal_reference(tmp_path):
+    import hashlib
+    import json
+
+    from peewee import SqliteDatabase
+
+    from app.db import SubmissionIntent
+    from app.models.trading import OrderSubmissionResponse
+
+    db = SqliteDatabase(':memory:')
+    request = dict(client_request_id='r1', symbol='ABC', instrument_type='stock',
+                   action='BUY', order_type='LMT', quantity=2, time_in_force='DAY')
+    fingerprint = hashlib.sha256(json.dumps({'operation': 'order', 'request': request},
+        sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    reference = 'ET' + hashlib.sha256(b'etrader-v1\0order\0r1').hexdigest()[:24]
+    response = OrderSubmissionResponse(order_id='10', status='Submitted', symbol='ABC', action='BUY',
+        quantity=2, order_type='LMT', time_in_force='DAY', client_request_id='r1',
+        broker_account='DU1', broker_client_id=2, broker_perm_id=20, broker_contract_id=7)
+    with db.bind_ctx([SubmissionIntent]):
+        db.create_tables([SubmissionIntent])
+        SubmissionIntent.create(request_id='r1', fingerprint=fingerprint, operation='order',
+            account='DU1', request_json=json.dumps(request), broker_reference=reference,
+            state='completed', response_json=response.model_dump_json())
+        ledger = DailyExposureLedger(str(tmp_path / 'daily-exposure-paper.sqlite3'), broker_mode='paper')
+        ledger.configure('DU1', 'USD', 'America/New_York')
+        service = TradingService(Settings(env='test', data_dir=str(tmp_path)))
+        observed = execution('private.01', order_reference=reference + '-0', client_id=2,
+                             order_id=10, permanent_id=20)
+        service.get_broker_execution_snapshot = AsyncMock(return_value=snapshot(observed))
+        result = await service.get_broker_ledger_comparison('DU1')
+        assert result.attributable_execution_count == 1
+        assert not result.authorizes_trading
+
+
 def test_http_broker_ledger_comparison_requires_read_access():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -175,3 +210,19 @@ def test_http_broker_ledger_comparison_requires_read_access():
                             headers={'Authorization': 'Bearer read-only-test-token'})
     assert response.status_code == 200
     assert response.json()['authorizes_live_execution'] is False
+
+
+def test_comparison_uses_verified_request_attribution_without_mutation(ledger):
+    from app.services.risk.broker_intake import _prepare_stock_observations
+    from dataclasses import replace
+
+    observed = snapshot(execution('linked.01'))
+    fill = replace(_prepare_stock_observations(ledger, observed, account='DU1')[0], request_id='request-1')
+    ledger.record_fills('DU1', [fill])
+    before = ledger.snapshot('DU1', NOW)
+    assert compare_stock_observations(ledger, observed, account='DU1')['conflicting_count'] == 1
+    result = compare_stock_observations(ledger, observed, account='DU1', request_ids={'linked.01': 'request-1'})
+    assert result['exact_evidence_count'] == 1 and not result['reconciled']
+    assert ledger.snapshot('DU1', NOW) == before
+    with pytest.raises(LedgerError, match='unobserved'):
+        compare_stock_observations(ledger, observed, account='DU1', request_ids={'other': 'request-1'})

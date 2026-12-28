@@ -108,9 +108,9 @@ async def test_independent_service_runtimes_cannot_check_risk_concurrently(db):
             entered.set()
             await release.wait()
         return SimpleNamespace(policy_decision='allowed', con_id=123, account_summary_source="request_scoped", account_summary_observed_at=datetime.now(UTC))
-    async def submit(request, *_args, **_kwargs):
+    async def submit(request, binding, *_args, **_kwargs):
         return OrderSubmissionResponse(order_id='1', status='Submitted', symbol='ABC', action='BUY', quantity=1,
-                                       order_type='LMT', time_in_force='DAY')
+                                       order_type='LMT', time_in_force='DAY', broker_account=binding[1], client_request_id=request.client_request_id)
     async def audit(*args): pass
     for service in (first, second):
         service._capture_paper_order_binding = binding
