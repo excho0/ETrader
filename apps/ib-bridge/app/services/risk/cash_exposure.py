@@ -71,7 +71,7 @@ def estimate_cash_exposure(rows: tuple[AccountValue, ...], quotes: dict[str, FxQ
     with localcontext() as ctx:
         ctx.prec = 80
         for currency, amount in balances.items():
-            rate = Decimal(1)
+            rate = signed_rate = Decimal(1)
             if currency != base and amount != 0:
                 quote = quotes.get(currency)
                 if (not isinstance(quote, FxQuoteObservation) or quote.account != account
@@ -90,10 +90,14 @@ def estimate_cash_exposure(rows: tuple[AccountValue, ...], quotes: dict[str, FxQ
                     if not 0 <= age <= max_age_seconds:
                         raise TradingValidationError('Stale cash conversion quote')
                 # Conservative magnitude for liabilities as well as assets.
-                rate = (Decimal(1) / Decimal(str(quote.bid)) if quote.inverse else Decimal(str(quote.ask)))
-            value = amount * rate
-            signed += value
-            gross += abs(value)
+                bid, ask = Decimal(str(quote.bid)), Decimal(str(quote.ask))
+                rate = Decimal(1) / bid if quote.inverse else ask
+                # Signed liquidation uses the side received for an asset and
+                # the side paid to cover a liability.
+                signed_rate = ((Decimal(1) / ask if amount > 0 else Decimal(1) / bid)
+                               if quote.inverse else (bid if amount > 0 else ask))
+            signed += amount * signed_rate
+            gross += abs(amount * rate)
     return CashExposure(base, gross, signed, len(balances))
 
 
