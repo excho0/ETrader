@@ -84,9 +84,21 @@ def observe_replacement(trades: list, account: str, client_id: int, request: Ord
     if proposed_total <= filled:
         raise TradingValidationError("Proposed quantity must exceed already filled quantity")
     proposed_price = (request.limit_price if is_limit else request.stop_price) or price
+    # Compare the unfilled quantities only. Stop prices are triggers and neither
+    # price guarantees a fill. These products are not base-currency exposure.
+    if number(proposed_total) is None or number(proposed_price) is None:
+        raise TradingValidationError("Proposed quantity or price exceeds supported range")
+    original_product = (Decimal(str(total)) - Decimal(str(filled))) * Decimal(str(price))
+    proposed_product = (Decimal(str(proposed_total)) - Decimal(str(filled))) * Decimal(str(proposed_price))
+    original_value, proposed_value = float(original_product), float(proposed_product)
+    if not math.isfinite(original_value) or not math.isfinite(proposed_value):
+        raise TradingValidationError("Remaining price-quantity estimate exceeds supported range")
     return ReplacementObservation(account=account, client_id=client_id, order_id=request.order_id,
         perm_id=order.permId, contract_id=contract.conId, action=order.action, order_type=order.orderType,
         observed_status=status.status, filled=filled, remaining=remaining, original_quantity=total,
         proposed_quantity=proposed_total, original_price=price, proposed_price=proposed_price,
         original_time_in_force=order.tif, proposed_time_in_force=request.time_in_force or order.tif,
-        quantity_increased=proposed_total > total)
+        quantity_increased=proposed_total > total,
+        original_remaining_price_quantity=original_value,
+        proposed_remaining_price_quantity=proposed_value,
+        remaining_price_quantity_increased=proposed_product > original_product)

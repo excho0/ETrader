@@ -1562,8 +1562,12 @@ class ReplacementObservation(BaseModel):
     original_time_in_force: str
     proposed_time_in_force: str
     quantity_increased: bool
+    original_remaining_price_quantity: float = Field(ge=0, allow_inf_nan=False)
+    proposed_remaining_price_quantity: float = Field(ge=0, allow_inf_nan=False)
+    remaining_price_quantity_increased: bool
     authorizes_execution: Literal[False] = False
-    notice: str = "Observation only. Price, exposure, approval and broker state require independent verification."
+    notice: str = ("Observation only. Remaining price times quantity excludes multipliers, currency conversion, fees and fills. "
+                   "Stop prices are triggers. Price, exposure, approval and broker state require independent verification.")
 
 
 class OcaLegJournalObservation(BaseModel):
