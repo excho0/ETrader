@@ -284,3 +284,27 @@ async def test_broker_size_constraints_are_informational(minimum, increment, exp
     result = await service.resolve_contract_venue_market_rule(query())
     assert (result.min_size, result.size_increment) == tuple(Decimal(v) if v else None for v in expected)
     assert not result.authorizes_execution
+
+
+@pytest.mark.parametrize('quantity,meets,grid', [('0.005', False, None), ('0.01', True, True),
+                                                ('0.03', True, True), ('0.025', True, False)])
+async def test_reference_quantity_observation(quantity, meets, grid):
+    service, client = make_service()
+    discover = client.discover_contracts
+
+    async def with_sizes(query):
+        rows = await discover(query)
+        rows[0].minSize, rows[0].sizeIncrement = '0.01', '0.01'
+        return rows
+
+    client.discover_contracts = with_sizes
+    result = await service.resolve_contract_venue_market_rule(
+        ContractVenueMarketRuleRequest(con_id=123, exchange='NYSE', reference_quantity=quantity))
+    assert result.quantity_meets_minimum is meets and result.reference_quantity_on_grid is grid
+    assert not result.authorizes_execution
+
+
+@pytest.mark.parametrize('quantity', [True, 0, -1, 'NaN', 'Infinity'])
+def test_invalid_reference_quantity(quantity):
+    with pytest.raises(ValidationError):
+        ContractVenueMarketRuleRequest(con_id=123, exchange='NYSE', reference_quantity=quantity)
