@@ -47,10 +47,11 @@ def test_account_mismatch_fails_without_disclosure(monkeypatch):
         calls.append(cmd)
         if cmd[1] == "exec":
             assert kwargs.get("env") is None
-            return subprocess.CompletedProcess(cmd, 0, '{"health":{"connected":true,"connected_mode":"paper","build_revision":"' + REV + '"},"account_count":1,"account_matches":false}')
+            return subprocess.CompletedProcess(cmd, 0, '{"health":{"connected":true,"connected_mode":"paper","build_revision":"' + REV + '"},"account_count":1,"_managed_accounts":["DU999999"]}')
         if cmd[1] == "run":
-            assert kwargs["env"]["EXPECTED_PAPER_ACCOUNT"] == "DU123456"
+            assert "EXPECTED_PAPER_ACCOUNT" not in kwargs["env"]
             assert "DU123456" not in str(cmd)
+            assert "DU123456" not in str(kwargs["env"])
         return subprocess.CompletedProcess(cmd, 0)
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(RuntimeError, match="did not match"):
