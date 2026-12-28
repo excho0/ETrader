@@ -213,3 +213,20 @@ def test_single_cannot_reuse_pair_reservation(ledger):
     ledger.reserve_pair("DU1", "pair", ("10", "10"), "100", now, fingerprint="a" * 64)
     with pytest.raises(LedgerError, match="Pair reservation"):
         ledger.reserve("DU1", "pair", "20", "100", now)
+
+
+def test_reservation_audit_preserves_unknown_and_excess_evidence(ledger):
+    now = datetime.now(UTC)
+    ledger.reserve("DU1", "r1", "20", "100", now)
+    ledger.reserve("DU1", "r2", "20", "100", now)
+    ledger.confirm_terminal("DU1", "r2", "cancelled", now)
+    ledger.record_fill("DU1", "e1", "r1", "15", now)
+    ledger.record_fill("DU1", "e2", "r1", "10", now)
+    ledger.record_fill("DU1", "e3", None, "1", now)
+    ledger.record_fill("DU1", "e4", "unknown", "1", now)
+    reader = DailyExposureLedger(ledger.path, broker_mode="paper", read_only=True)
+    result = reader.audit_reservations("DU1")
+    assert result == dict(reservation_count=2, linked_reservation_count=1, unlinked_fill_count=1,
+                          unknown_request_fill_count=1, over_reservation_count=1,
+                          terminal_without_linked_fill_count=1, reconciled=False, authorizes_execution=False)
+    assert reader.snapshot("DU1", now)["reserved_micros"] == 40_000_000
