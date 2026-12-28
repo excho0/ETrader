@@ -20,6 +20,11 @@ updates:
     schedule:
       interval: weekly
     labels: ['dependencies']
+    # MCP 2 removes APIs used by the bridge. Review transport and auth
+    # compatibility in a dedicated migration before allowing the major bump.
+    ignore:
+      - dependency-name: "mcp"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directory: /apps/ib-bridge
     schedule:
