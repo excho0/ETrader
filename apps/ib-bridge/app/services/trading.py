@@ -397,6 +397,16 @@ class TradingService:
             response = dict(con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol or "",
                             currency=contract.currency or "", exchange=query.exchange, reference_price=query.reference_price,
                             band_selection="unavailable" if query.reference_price is not None else "not_requested")
+            for output, attribute in (("min_size", "minSize"), ("size_increment", "sizeIncrement")):
+                raw = getattr(detail, attribute, None)
+                if type(raw) not in (int, float, Decimal, str) or len(str(raw)) > 128:
+                    continue
+                try:
+                    value = Decimal(str(raw))
+                    if value.is_finite() and 0 < value < Decimal("1e100"):
+                        response[output] = value
+                except (InvalidOperation, ValueError):
+                    pass
             exchanges_raw = getattr(detail, "validExchanges", None) or ""
             rules_raw = getattr(detail, "marketRuleIds", None) or ""
             if not isinstance(exchanges_raw, str) or not isinstance(rules_raw, str):

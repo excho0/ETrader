@@ -301,6 +301,8 @@ class ContractVenueMarketRuleResponse(BaseModel):
     band_selection: Literal["not_requested", "selected", "below_first_band", "unavailable"] = "not_requested"
     selected_band: PriceIncrementItem | None = None
     reference_price_on_grid: bool | None = None
+    min_size: Decimal | None = None
+    size_increment: Decimal | None = None
     observed_at: datetime | None = None
     from_cache: bool | None = None
     authorizes_execution: Literal[False] = False
