@@ -15,7 +15,7 @@ def evidence():
     import json
     intent = SimpleNamespace(state='completed', account='DU1', broker_reference='ETabc', request_id='r1',
         operation='order', request_json=json.dumps({'symbol': 'ABC', 'instrument_type': 'stock',
-                                                    'action': 'BUY', 'order_type': 'LMT', 'quantity': 1}))
+                                                    'action': 'BUY', 'order_type': 'LMT', 'quantity': 1, 'time_in_force': 'DAY'}))
     response = OrderSubmissionResponse(order_id='10', status='Submitted', symbol='ABC', action='BUY',
         quantity=1, order_type='LMT', time_in_force='DAY', client_request_id='r1',
         broker_account='DU1', broker_client_id=2, broker_perm_id=20, broker_contract_id=30)
@@ -48,7 +48,7 @@ def test_count_rejects_duplicate_reference_and_invalid_response():
     import hashlib
     import json
     request = {'client_request_id': 'r1', 'symbol': 'ABC', 'instrument_type': 'stock',
-               'action': 'BUY', 'order_type': 'LMT', 'quantity': 1}
+               'action': 'BUY', 'order_type': 'LMT', 'quantity': 1, 'time_in_force': 'DAY'}
     encoded = json.dumps({'operation': 'order', 'request': request}, sort_keys=True, separators=(',', ':')).encode()
     reference = 'ET' + hashlib.sha256(b'etrader-v1\x00order\x00r1').hexdigest()[:24]
     intent.operation = 'order'
@@ -70,7 +70,7 @@ def test_durable_request_fingerprint_and_reference_are_verified():
     from app.services.risk.fill_attribution import valid_intent_evidence
 
     request = {'client_request_id': 'r1', 'symbol': 'ABC', 'instrument_type': 'stock',
-               'action': 'BUY', 'order_type': 'LMT', 'quantity': 1}
+               'action': 'BUY', 'order_type': 'LMT', 'quantity': 1, 'time_in_force': 'DAY'}
     encoded = json.dumps({'operation': 'order', 'request': request}, sort_keys=True, separators=(',', ':')).encode()
     reference = 'ET' + hashlib.sha256(b'etrader-v1\x00order\x00r1').hexdigest()[:24]
     intent = SimpleNamespace(operation='order', request_id='r1', request_json=json.dumps(request),
@@ -88,6 +88,13 @@ def test_response_must_match_persisted_order_terms():
     execution, intent, response = evidence()
     intent.operation = 'order'
     intent.request_json = json.dumps({'symbol': 'ABC', 'instrument_type': 'stock', 'action': 'BUY',
-                                      'order_type': 'LMT', 'quantity': 1})
+                                      'order_type': 'LMT', 'quantity': 1, 'time_in_force': 'DAY'})
     assert matches_completed_intent(execution, intent, response)
     assert not matches_completed_intent(execution, intent, response.model_copy(update={'quantity': 2}))
+
+
+@pytest.mark.parametrize('change', [{'limit_price': 11}, {'stop_price': 9},
+                                     {'take_profit_price': 12}, {'time_in_force': 'GTC'}])
+def test_conflicting_persisted_order_terms_are_rejected(change):
+    execution, intent, response = evidence()
+    assert not matches_completed_intent(execution, intent, response.model_copy(update=change))
