@@ -2259,7 +2259,7 @@ class TradingService:
         trade_rows: list[Trade] = trades
         position_rows: list[BrokerPosition] = positions
         broker_open_ids = {str(trade.order.orderId) for trade in trade_rows}
-        active_statuses = {"PendingSubmit", "PreSubmitted", "Submitted"}
+        active_statuses = {"PendingSubmit", "ApiPending", "PreSubmitted", "Submitted", "PendingCancel"}
         latest_lifecycle_rows = self._reconciliation_lifecycle_rows()
         local_active = [row for row in latest_lifecycle_rows if row.latest_status in active_statuses]
         def scoped_identity(order_id, account, client, perm, contract):
@@ -5187,6 +5187,16 @@ class TradingService:
             self._runtime.approval_mandates[mandate_id] = mandate
         return self._approval_mandate_response(mandate)
 
+    @staticmethod
+    def _cancellation_identity(trade) -> dict[str, object]:
+        """Preserve visible broker identity without inventing missing fields."""
+        order, contract = trade.order, trade.contract
+        return {"broker_account": getattr(order, "account", None),
+                "broker_client_id": getattr(order, "clientId", None),
+                "broker_perm_id": getattr(order, "permId", None),
+                "broker_contract_id": getattr(contract, "conId", None),
+                "broker_sec_type": getattr(contract, "secType", None)}
+
     async def cancel_order(self, order_id: str) -> OrderCancellationResponse:
         try:
             numeric_id = int(order_id)
@@ -5216,7 +5226,8 @@ class TradingService:
             stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
             time_in_force=str(getattr(trade.order, "tif", "DAY")),
             latest_status=status,
-            payload={"order_id": order_id, "status": status},
+            payload={"order_id": order_id, "status": status,
+                     **self._cancellation_identity(trade)},
         )
         return OrderCancellationResponse(order_id=order_id, status=status)
 
@@ -5241,7 +5252,8 @@ class TradingService:
                         stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
                         time_in_force=str(getattr(trade.order, "tif", "DAY")),
                         latest_status="PendingCancel",
-                        payload={"order_id": order_id, "status": "PendingCancel"},
+                        payload={"order_id": order_id, "status": "PendingCancel",
+                                 **self._cancellation_identity(trade)},
                     )
 
         self._audit_logger.info("orders_cancel_requested count=%s", len(requested_ids))
