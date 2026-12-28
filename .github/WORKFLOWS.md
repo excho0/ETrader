@@ -40,15 +40,15 @@
   The handoff must be verified against a real dev push; if verification fails,
   disable publication and investigate #305. It does not prove image provenance
   or production readiness, deploy the image, or connect a broker.
-- The custom `Delete merged dev branches` workflow is enabled for merged PRs
-  targeting `dev`; GitHub's repository-wide `delete_branch_on_merge` setting
-  remains off. It preserves protected or changed branches and any source branch
-  referenced as the head or base of an open PR, then deletes with an exact SHA
-  lease. The workflow has passed for merged PRs #566 and #567. It cannot make
-  the open-PR check atomic with Git ref deletion, so a narrow race remains if a
-  new PR starts using the branch after the final check; #377 tracks that
-  limitation. Do not infer that a stacked branch is safe to delete solely
-  because its lower PR merged.
+- `Delete merged dev branches` is a manual, read-only report. Automatic
+  deletion is disabled because GitHub cannot atomically check whether a PR
+  uses a branch and delete its ref. The report can identify branches for
+  review, but its results can become stale immediately. Repository-wide
+  `delete_branch_on_merge` must remain off. See #377.
+- For manual cleanup, coordinate with contributors, inspect open PR heads and
+  bases and branch protection immediately before deleting, and record the
+  branch name and SHA so it can be restored if needed. Do not delete branches
+  in use by stacked PRs. A SHA lease alone cannot prevent the PR-usage race.
 
 Workflows take effect after they land on the relevant default branch. This
 repository's existing deployments and credentials require separate migration.
