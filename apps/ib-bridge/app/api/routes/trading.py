@@ -76,6 +76,7 @@ from app.models.trading import (
     OpenPositionRequest,
     OrderAdvisorResponse,
     OrderCancellationResponse,
+    LegacyFillAuditResponse,
     OrderLifecycleEventResponse,
     OrderStatusResponse,
     OrderPreviewRequest,
@@ -386,6 +387,14 @@ async def broker_ledger_comparison(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> BrokerLedgerComparisonResponse:
     return await trading_service.get_broker_ledger_comparison(requested_account=account)
+
+
+@router.get("/orders/history/legacy-fill-audit", response_model=LegacyFillAuditResponse)
+async def legacy_fill_audit(
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> LegacyFillAuditResponse:
+    return await trading_service.get_legacy_fill_audit()
 
 
 @router.get("/orders/history", response_model=list[OrderLifecycleEventResponse])
