@@ -1817,6 +1817,7 @@ class TradingService:
                 ledger = DailyExposureLedger(self._settings.resolved_daily_exposure_ledger_path(mode),
                                              broker_mode=mode, read_only=True)
                 state = ledger.snapshot(account, at)
+                audit = ledger.audit_reservations(account)
             except LedgerError:
                 raise TradingValidationError("Local exposure ledger is unavailable or invalid") from None
             await self._verify_risk_session(generation, accounts, "Broker session changed during ledger read")
@@ -1824,7 +1825,7 @@ class TradingService:
                 raise TradingValidationError("Broker session changed during ledger read")
             return DailyExposureReadResponse(broker_mode=mode, currency=state["currency"],
                 trading_day=state["trading_day"], reserved_micros=state["reserved_micros"],
-                filled_micros=state["filled_micros"], observed_at=at)
+                filled_micros=state["filled_micros"], observed_at=at, reservation_audit=audit)
 
     async def get_broker_ledger_comparison(
         self, requested_account: str | None = None,

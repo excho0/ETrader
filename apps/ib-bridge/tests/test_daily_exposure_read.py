@@ -68,3 +68,17 @@ async def test_daily_read_sanitizes_corrupt_sqlite_error(tmp_path):
     with pytest.raises(TradingValidationError, match="ledger is unavailable") as caught:
         await svc.get_daily_exposure_read()
     assert str(broken) not in str(caught.value)
+
+
+async def test_daily_read_reports_local_attribution_gaps(tmp_path):
+    svc, _ = setup(tmp_path)
+    ledger = DailyExposureLedger(str(tmp_path / "paper.sqlite"), broker_mode="paper")
+    ledger.record_fill("DU1", "external", None, "3", datetime.now(UTC))
+    ledger.record_fill("DU1", "unknown", "missing", "1", datetime.now(UTC))
+    result = await svc.get_daily_exposure_read()
+    assert result.reservation_audit.linked_reservation_count == 1
+    assert result.reservation_audit.unlinked_fill_count == 1
+    assert result.reservation_audit.unknown_request_fill_count == 1
+    assert not result.reservation_audit.reconciled
+    assert not result.authorizes_execution
+    assert "DU1" not in result.model_dump_json()
