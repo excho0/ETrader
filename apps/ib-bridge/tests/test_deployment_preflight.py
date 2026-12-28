@@ -1150,3 +1150,22 @@ def test_deployment_compose_failure_does_not_print_command_output(monkeypatch, t
 
     assert AGENT_SECRET not in str(exc_info.value)
     assert EXEC_SECRET not in str(exc_info.value)
+
+
+def test_systemd_uses_explicit_deployment_checkout(monkeypatch, tmp_path):
+    root = tmp_path.resolve()
+    argv = (
+        f"/usr/bin/docker compose --project-directory {root} "
+        "--env-file /etc/etrader/production.env "
+        f"-f {root}/docker-compose.yml -f {root}/docker-compose.production.yml "
+        "--profile mcp --profile tws up -d --pull always --no-build"
+    )
+    _systemd_properties(monkeypatch, {
+        "WorkingDirectory": str(root),
+        "EnvironmentFiles": "",
+        "ExecStart": _systemd_exec_start(argv, "/usr/bin/docker"),
+    })
+    assert deployment_preflight._systemd_launch_findings(
+        "etrader-compose.service", "/etc/etrader/production.env", "tws", deployment_root=root) == []
+    assert deployment_preflight._systemd_launch_findings(
+        "etrader-compose.service", "/etc/etrader/production.env", "tws")
