@@ -56,12 +56,12 @@ for path in ['health/details','trading/broker/reconcile','trading/instruments/su
  else: out['instrument_type_count']=len(data.get('supported_instrument_types') or [])
 print(json.dumps(out))
 """
-    started = False
     try:
+        # Docker may create the container before the CLI times out. Always
+        # attempt cleanup of our randomly named container after this call.
         result = subprocess.run(cmd + [image], env=env, capture_output=True, timeout=120)
         if result.returncode:
             raise RuntimeError("Canary container could not start")
-        started = True
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             result = subprocess.run(["docker", "exec", name, "python", "-c", probe],
@@ -79,8 +79,7 @@ print(json.dumps(out))
             time.sleep(2)
         raise RuntimeError("Paper connectivity was not verified before timeout")
     finally:
-        if started:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
 
 
 def main() -> int:
