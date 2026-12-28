@@ -1,5 +1,6 @@
 """Partial broker-observation intake; never a reconciliation or order gate."""
 import json
+import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
 
@@ -8,7 +9,8 @@ from app.services.risk.daily_ledger import DailyExposureLedger, ExposureFill, Le
 
 
 def _bounded_positive(value: str) -> Decimal:
-    if not isinstance(value, str) or not value or len(value) > 64:
+    if (not isinstance(value, str) or len(value) > 64
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value, flags=re.ASCII)):
         raise LedgerError("Execution quantity or price is invalid")
     try:
         result = Decimal(value)
