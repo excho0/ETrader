@@ -6118,7 +6118,12 @@ class TradingService:
             OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()
         )
         latest: dict[tuple, OrderLifecycleRecord] = {}
-        for row in query:
+        # A partial history could hide active orders. Bound memory and reject
+        # overflow before using any result for reconciliation.
+        history_limit = 100_000
+        for index, row in enumerate(query.iterator()):
+            if index >= history_limit:
+                raise TradingValidationError("Local reconciliation history exceeds the supported row limit")
             # Legacy observations cannot supersede a broker-acknowledged lifecycle state.
             if row.source_event_type in {"broker_fill", "broker_reconcile_missing"} or row.latest_status == "BrokerMissing":
                 continue
