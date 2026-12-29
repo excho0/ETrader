@@ -226,3 +226,24 @@ def test_comparison_uses_verified_request_attribution_without_mutation(ledger):
     assert ledger.snapshot('DU1', NOW) == before
     with pytest.raises(LedgerError, match='unobserved'):
         compare_stock_observations(ledger, observed, account='DU1', request_ids={'other': 'request-1'})
+
+
+def test_correction_scan_overflow_rejects_comparison_and_write(ledger, monkeypatch):
+    from app.services.risk import daily_ledger
+    ingest_stock_observations(ledger, snapshot(execution('first.01'), execution('second.01')), account='DU1')
+    monkeypatch.setattr(daily_ledger, '_MAX_CORRECTION_SCAN_ROWS', 1)
+    with pytest.raises(LedgerError, match='scan limit'):
+        compare_stock_observations(ledger, snapshot(execution('first.01')), account='DU1')
+    with pytest.raises(LedgerError, match='scan limit'):
+        ingest_stock_observations(ledger, snapshot(execution('third.01')), account='DU1')
+    monkeypatch.setattr(daily_ledger, '_MAX_CORRECTION_SCAN_ROWS', 10)
+    result = compare_stock_observations(ledger, snapshot(), account='DU1')
+    assert result['local_total_count'] == 2
+
+
+def test_correction_scan_limit_prevents_atomic_batch_from_exceeding_capacity(ledger, monkeypatch):
+    from app.services.risk import daily_ledger
+    monkeypatch.setattr(daily_ledger, '_MAX_CORRECTION_SCAN_ROWS', 1)
+    with pytest.raises(LedgerError, match='scan limit'):
+        ingest_stock_observations(ledger, snapshot(execution('first.01'), execution('second.01')), account='DU1')
+    assert compare_stock_observations(ledger, snapshot(), account='DU1')['local_total_count'] == 0
