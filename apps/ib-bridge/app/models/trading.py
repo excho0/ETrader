@@ -1702,6 +1702,8 @@ class LegacyMissingAuditResponse(BaseModel):
     missing_status_count: int = Field(ge=0)
     missing_event_count: int = Field(ge=0)
     filled_claim_count: int = Field(ge=0)
+    missing_scoped_identity_count: int = Field(default=0, ge=0)
+    invalid_payload_count: int = Field(default=0, ge=0)
     truncated: bool
     broker_reconciled: Literal[False] = False
     authorizes_trading: Literal[False] = False
