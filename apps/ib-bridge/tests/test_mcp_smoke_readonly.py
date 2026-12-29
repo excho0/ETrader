@@ -139,3 +139,19 @@ async def test_run_stops_before_authenticated_session_when_anonymous_initialize_
             },
         },
     )]
+
+
+def test_private_prompt_rejects_getpass_echo_fallback(monkeypatch):
+    import warnings
+
+    monkeypatch.setattr('sys.argv', ['mcp_smoke.py', '--prompt-for-expected-account'])
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True)
+    monkeypatch.setattr('sys.stderr.isatty', lambda: True)
+
+    def fallback(_):
+        warnings.warn('No private terminal', mcp_smoke.getpass.GetPassWarning, stacklevel=2)
+        pytest.fail('Echo fallback must not read input')
+
+    monkeypatch.setattr(mcp_smoke.getpass, 'getpass', fallback)
+    with pytest.raises(mcp_smoke.SmokeError, match='private terminal'):
+        mcp_smoke.expected_account_from_args(mcp_smoke.parse_args())
