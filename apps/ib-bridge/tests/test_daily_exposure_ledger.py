@@ -232,6 +232,22 @@ def test_reservation_audit_preserves_unknown_and_excess_evidence(ledger):
     assert reader.snapshot("DU1", now)["reserved_micros"] == 40_000_000
 
 
+@pytest.mark.parametrize('overflow', ['reservation', 'fill'])
+def test_reservation_audit_rejects_truncated_history(ledger, monkeypatch, overflow):
+    from app.services.risk import daily_ledger
+
+    now = datetime.now(UTC)
+    ledger.reserve('DU1', 'r1', '10', '100', now)
+    if overflow == 'reservation':
+        ledger.reserve('DU1', 'r2', '10', '100', now)
+    else:
+        ledger.record_fill('DU1', 'e1', 'r1', '1', now)
+        ledger.record_fill('DU1', 'e2', 'r1', '1', now)
+    monkeypatch.setattr(daily_ledger, '_MAX_AUDIT_ROWS', 1)
+    with pytest.raises(LedgerError, match=f'{overflow.capitalize()} history exceeds'):
+        ledger.audit_reservations('DU1')
+
+
 @pytest.mark.parametrize("request_id", [None, 123, "", " ", " padded", "padded ", "x" * 257])
 def test_single_reservation_rejects_invalid_identity_without_writing(ledger, request_id):
     now = datetime.now(UTC)
