@@ -6,6 +6,18 @@ IMAGE = "ghcr.io/excho0/etrader/ib-bridge@sha256:" + "a" * 64
 REV = "b" * 40
 
 
+def test_private_prompt_requires_terminal(monkeypatch, capsys):
+    import sys
+    from scripts import paper_image_canary
+
+    monkeypatch.setattr(sys, 'argv', ['canary', '--image', IMAGE, '--revision', REV,
+        '--network', 'etrader_net', '--client-id', '1', '--observer-id', '2', '--confirm-account'])
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: False)
+    monkeypatch.setattr(paper_image_canary.getpass, 'getpass', lambda *_: pytest.fail('unexpected prompt'))
+    assert paper_image_canary.main() == 1
+    assert 'unavailable' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("args", [
     ("latest", REV, "etrader_net", 1, 2),
     (IMAGE, "short", "etrader_net", 1, 2),
