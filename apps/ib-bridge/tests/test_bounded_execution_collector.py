@@ -137,6 +137,27 @@ async def test_completed_order_collector_fails_closed_on_unbounded_identity():
         await collector.future
 
 
+async def test_completed_order_collector_ignores_notices_and_other_requests():
+    collector = BoundedCompletedOrderCollector()
+    for code in (2104, 2106, 2158, 2103, 2105, 2157):
+        collector.on_error(-1, code, 'farm status', None)
+    collector.on_error(42, 200, 'execution request error', None)
+    assert not collector.future.done()
+    collector.on_completed(Contract(conId=1), Order(orderId=7, permId=70, clientId=1, account="DU1"),
+                           OrderState(completedStatus="Filled"))
+    collector.on_end()
+    result = await collector.future
+    assert len(result.orders) == 1
+
+
+async def test_completed_order_collector_fails_on_connection_errors():
+    collector = BoundedCompletedOrderCollector()
+    collector.on_error(-1, 1100, 'private connectivity text', None)
+    with pytest.raises(TradingConnectionError, match="completed-order snapshot") as exc:
+        await collector.future
+    assert 'private' not in str(exc.value)
+
+
 class FakeBroker:
     def __init__(self, mode='success'):
         self.mode = mode
