@@ -138,6 +138,11 @@ async def test_legacy_missing_and_fill_do_not_hide_active_lifecycle(service):
                                     latest_status='Filled', symbol='AAPL')
     rows = service._reconciliation_lifecycle_rows()
     assert len(rows) == 1 and rows[0].latest_status == 'Submitted'
+    set_broker(service, [])
+    result = await service.reconcile_broker_state()
+    assert result.legacy_broker_missing_event_count == 1
+    assert result.unmatched_local_active_row_count == 1
+    assert not result.reconciliation_complete
     history = await service.get_order_history()
     missing = next(row for row in history if row.source_event_type == 'broker_reconcile_missing')
     assert missing.latest_status == 'UNKNOWN' and 'does not establish' in missing.notice
@@ -230,6 +235,7 @@ def test_discrepancy_counts_distinguish_missing_identity_from_absence(service):
     set_broker(service, [20])
     result = asyncio.run(service.reconcile_broker_state())
     assert result.local_identity_missing_count == 1
+    assert result.local_missing_identity_fields == {"account": 1, "client": 1, "contract": 1, "permanent": 1}
     assert result.local_identity_not_observed_count == 1
     assert result.broker_identity_missing_count == 1
     assert result.local_identity_ambiguous_count == result.broker_identity_ambiguous_count == 0

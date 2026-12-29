@@ -27,6 +27,7 @@ from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
 from app.services.products.quote_values import generic_quote_values
 from app.services.products.event_contracts import quote_context as event_contract_quote_context
+from app.services.scoped_order_identity import missing_identity_fields, scoped_order_identity
 from app.services.bounded_execution_collector import BoundedExecutions
 from app.services.risk.broker_intake import compare_stock_observations
 from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
@@ -2332,24 +2333,23 @@ class TradingService:
         position_rows: list[BrokerPosition] = positions
         broker_open_ids = {str(trade.order.orderId) for trade in trade_rows}
         active_statuses = {"PendingSubmit", "ApiPending", "PreSubmitted", "Submitted", "PendingCancel"}
-        latest_lifecycle_rows = self._reconciliation_lifecycle_rows()
+        legacy_events: Counter[str] = Counter()
+        latest_lifecycle_rows = self._reconciliation_lifecycle_rows(legacy_events=legacy_events)
         local_active = [row for row in latest_lifecycle_rows if row.latest_status in active_statuses]
-        def scoped_identity(order_id, account, client, perm, contract):
-            if (not isinstance(account, str) or not account.strip() or type(client) is not int or client < 0
-                    or type(perm) is not int or perm <= 0 or type(contract) is not int or contract <= 0):
-                return None
-            return str(order_id), account, client, perm, contract
-
         local_keys = []
+        missing_fields = Counter()
         for row in local_active:
             try:
                 payload = json.loads(row.payload_json)
-                key = scoped_identity(row.order_id, payload.get('broker_account'), payload.get('broker_client_id'),
-                                      payload.get('broker_perm_id'), payload.get('broker_contract_id'))
+                identity = (row.order_id, payload.get('broker_account'), payload.get('broker_client_id'),
+                            payload.get('broker_perm_id'), payload.get('broker_contract_id'))
+                key = scoped_order_identity(*identity)
+                missing_fields.update(missing_identity_fields(*identity))
             except (ValueError, TypeError, AttributeError):
                 key = None
+                missing_fields.update(missing_identity_fields(row.order_id, None, None, None, None))
             local_keys.append(key)
-        broker_keys = [scoped_identity(getattr(t.order, 'orderId', None), getattr(t.order, 'account', None),
+        broker_keys = [scoped_order_identity(getattr(t.order, 'orderId', None), getattr(t.order, 'account', None),
                                       getattr(t.order, 'clientId', None), getattr(t.order, 'permId', None),
                                       (getattr(getattr(t, 'contract', None), 'conId', None)
                                        if getattr(getattr(t, 'contract', None), 'secType', None) != 'BAG' else None))
@@ -2429,6 +2429,8 @@ class TradingService:
             unmatched_broker_order_row_count=unmatched_broker_rows,
             unmatched_local_active_row_count=unmatched_local_rows,
             local_identity_missing_count=local_missing,
+            legacy_broker_missing_event_count=legacy_events['broker_missing'],
+            local_missing_identity_fields=dict(sorted(missing_fields.items())),
             local_identity_ambiguous_count=local_ambiguous,
             local_identity_not_observed_count=local_absent,
             broker_identity_missing_count=broker_missing,
@@ -2621,7 +2623,11 @@ class TradingService:
 
     @classmethod
     def _broker_hours_windows(cls, hours: str, timezone_name: str, now: datetime):
-        if not hours or not timezone_name or now.tzinfo is None or now.utcoffset() is None:
+        # Broker metadata is untrusted. Reject oversized schedules rather than
+        # interpreting a truncated calendar as complete.
+        if (not isinstance(hours, str) or not hours or len(hours) > 16384
+                or not isinstance(timezone_name, str) or not timezone_name or len(timezone_name) > 128
+                or not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None):
             return None
         if timezone_name.upper() in {'EST', 'EDT', 'CST', 'CDT', 'MST', 'MDT', 'PST', 'PDT'}:
             return None
@@ -2631,7 +2637,10 @@ class TradingService:
             return None
         covered = set()
         windows = []
-        for segment in str(hours).split(';'):
+        segments = hours.split(';')
+        if len(segments) > 64:
+            return None
+        for segment in segments:
             if not segment or ':' not in segment:
                 return None
             day, ranges = segment.split(':', 1)
@@ -2646,7 +2655,10 @@ class TradingService:
             covered.add(date)
             if ranges == 'CLOSED':
                 continue
-            for window in ranges.split(','):
+            ranges_list = ranges.split(',')
+            if len(ranges_list) > 32 or len(windows) + len(ranges_list) > 512:
+                return None
+            for window in ranges_list:
                 if window.count('-') != 1:
                     return None
                 start, end = window.split('-', 1)
@@ -6216,7 +6228,7 @@ class TradingService:
             source=source,
         ).execute()
 
-    def _reconciliation_lifecycle_rows(self) -> list[OrderLifecycleRecord]:
+    def _reconciliation_lifecycle_rows(self, *, legacy_events: Counter[str] | None = None) -> list[OrderLifecycleRecord]:
         # Order IDs can be reused across accounts and clients. Keep each
         # complete broker identity's latest event independently.
         query = OrderLifecycleRecord.select().order_by(
@@ -6229,6 +6241,9 @@ class TradingService:
         for index, row in enumerate(query.iterator()):
             if index >= history_limit:
                 raise TradingValidationError("Local reconciliation history exceeds the supported row limit")
+            if legacy_events is not None and (row.source_event_type == "broker_reconcile_missing"
+                                              or row.latest_status == "BrokerMissing"):
+                legacy_events['broker_missing'] += 1
             # Legacy observations cannot supersede a broker-acknowledged lifecycle state.
             if row.source_event_type in {"broker_fill", "broker_reconcile_missing"} or row.latest_status == "BrokerMissing":
                 continue
@@ -6240,13 +6255,9 @@ class TradingService:
                 contract = payload.get("broker_contract_id")
             except (ValueError, TypeError, AttributeError):
                 account = client = perm = contract = None
-            if (isinstance(account, str) and account.strip() and type(client) is int and client >= 0
-                    and type(perm) is int and perm > 0 and type(contract) is int and contract > 0):
-                key = (row.order_id, account, client, perm, contract)
-            else:
-                # An unscoped order ID is not globally unique. Preserve each
-                # observation so a later terminal row cannot hide an unrelated
-                # active order with the same ID.
+            key = scoped_order_identity(row.order_id, account, client, perm, contract)
+            if key is None:
+                # An unscoped order ID is not globally unique.
                 key = ("unscoped_event", row.event_id)
             latest.setdefault(key, row)
         return list(latest.values())

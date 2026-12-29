@@ -138,3 +138,17 @@ def test_ledger_prefixed_exchange_rates_require_positive_finite_values(value):
     left, right = observations()
     with pytest.raises(TradingValidationError, match='numeric data'):
         compare(replace(left, rows=(row('$LEDGER-ExchangeRate', value, 'EUR'),)), right)
+
+
+@pytest.mark.parametrize('value', ['1e999999999', '1e-999999999', '0e999999999', '1e129'])
+def test_extreme_decimal_exponents_are_rejected(value):
+    left, right = observations()
+    with pytest.raises(TradingValidationError, match='numeric data'):
+        compare(replace(left, rows=(row('CashBalance', value, 'EUR'),)), right)
+
+
+def test_bounded_scientific_notation_compares_exactly():
+    left, right = observations()
+    left = replace(left, rows=(row('CashBalance', '1e2', 'EUR'),))
+    right = replace(right, rows=(row('CashBalance', '100.00', 'EUR'),))
+    assert compare(left, right).counts['CashBalance']['matched'] == 1

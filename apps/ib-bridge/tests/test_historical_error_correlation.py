@@ -171,3 +171,27 @@ async def test_concurrent_historical_errors_are_correlated_to_each_request():
     assert 'private' not in str(first) + str(second)
     assert modes == [1, 1, 3, 3]
     assert not event.handlers
+
+
+@pytest.mark.asyncio
+async def test_error_callback_overflow_rejects_even_successful_bars():
+    from app.core.errors import TradingValidationError
+    async def handler(event, call):
+        for request_id in range(257):
+            event.emit(request_id, 162, "private", None)
+        return Bars(999, [object()])
+    client, modes, event = await setup_client(handler)
+    with pytest.raises(TradingValidationError, match="safe limit"):
+        await request(client)
+    assert not event.handlers and len(modes) == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_broker_error_text_is_safe_and_correlated():
+    async def handler(event, call):
+        event.emit(call, 200, None, None)
+        return Bars(call)
+    client, modes, event = await setup_client(handler)
+    with pytest.raises(ValueError, match="200"):
+        await request(client)
+    assert not event.handlers
