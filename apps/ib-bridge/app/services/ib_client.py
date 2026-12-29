@@ -2077,6 +2077,7 @@ class IBGatewayClient:
                     error_code,
                 )
                 captured_errors.append((event_req_id, error_code,
+                                        isinstance(error_string, str) and
                                         self._HISTORICAL_IP_CONFLICT_FRAGMENT in error_string))
 
             self._logger.info(

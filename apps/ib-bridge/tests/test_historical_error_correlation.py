@@ -184,3 +184,14 @@ async def test_error_callback_overflow_rejects_even_successful_bars():
     with pytest.raises(TradingValidationError, match="safe limit"):
         await request(client)
     assert not event.handlers and len(modes) == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_broker_error_text_is_safe_and_correlated():
+    async def handler(event, call):
+        event.emit(call, 200, None, None)
+        return Bars(call)
+    client, modes, event = await setup_client(handler)
+    with pytest.raises(ValueError, match="200"):
+        await request(client)
+    assert not event.handlers
