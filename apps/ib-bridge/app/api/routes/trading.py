@@ -63,6 +63,7 @@ from app.models.trading import (
     ExecutionReportResponse,
     BrokerExecutionSnapshot,
     BrokerLedgerComparisonResponse,
+    DailyExposureReadResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
     HistoricalBarsResponse,
@@ -76,11 +77,14 @@ from app.models.trading import (
     OpenPositionRequest,
     OrderAdvisorResponse,
     OrderCancellationResponse,
+    LegacyFillAuditResponse,
+    LegacyMissingAuditResponse,
     OrderLifecycleEventResponse,
     OrderStatusResponse,
     OrderPreviewRequest,
     OrderPreviewResponse,
     OrderReplaceRequest,
+    ReplacementObservation,
     OrderSubmissionResponse,
     PolicyProfileResponse,
     PortfolioRiskSnapshotResponse,
@@ -377,6 +381,15 @@ async def broker_execution_snapshot(
     return await trading_service.get_broker_execution_snapshot(requested_account=account)
 
 
+@router.get("/risk/daily-exposure", response_model=DailyExposureReadResponse)
+async def daily_exposure(
+    account: str | None = Query(default=None, min_length=1, max_length=64),
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> DailyExposureReadResponse:
+    return await trading_service.get_daily_exposure_read(requested_account=account)
+
+
 @router.get("/orders/executions/ledger-comparison", response_model=BrokerLedgerComparisonResponse,
             description="Compare one bounded broker observation with local stock execution evidence; never reconciles or authorizes trading.")
 async def broker_ledger_comparison(
@@ -385,6 +398,22 @@ async def broker_ledger_comparison(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> BrokerLedgerComparisonResponse:
     return await trading_service.get_broker_ledger_comparison(requested_account=account)
+
+
+@router.get("/orders/history/legacy-missing-audit", response_model=LegacyMissingAuditResponse)
+async def legacy_missing_audit(
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> LegacyMissingAuditResponse:
+    return await trading_service.get_legacy_missing_audit()
+
+
+@router.get("/orders/history/legacy-fill-audit", response_model=LegacyFillAuditResponse)
+async def legacy_fill_audit(
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> LegacyFillAuditResponse:
+    return await trading_service.get_legacy_fill_audit()
 
 
 @router.get("/orders/history", response_model=list[OrderLifecycleEventResponse])
@@ -945,6 +974,15 @@ async def close_position(
     _: object = Depends(require_http_scopes(EXECUTE_SCOPE)),
 ) -> OrderSubmissionResponse:
     return await trading_service.close_symbol_position(request)
+
+
+@router.post("/orders/replace/preview", response_model=ReplacementObservation)
+async def preview_replacement(
+    request: OrderReplaceRequest,
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(PREVIEW_SCOPE)),
+) -> ReplacementObservation:
+    return await trading_service.preview_replacement(request)
 
 
 @router.post("/orders/replace", response_model=OrderSubmissionResponse)

@@ -54,7 +54,7 @@ async def test_contract_schedule_requires_unique_identity_and_stable_session():
     today, yesterday, tomorrow = (now + timedelta(days=n) for n in (0,-1,1))
     day, prev, next_day = (value.strftime('%Y%m%d') for value in (today,yesterday,tomorrow))
     hours = f'{prev}:CLOSED;{day}:{day}:0000-{next_day}:0000'
-    detail = ContractDetails(contract=Contract(conId=123, secType='STK'), timeZoneId='UTC',
+    detail = ContractDetails(contract=Contract(conId=123, secType='STK', exchange='SMART'), timeZoneId='UTC',
                              tradingHours=hours, liquidHours=hours)
     async def connected(): pass
     async def discover(query): return [detail]
@@ -74,3 +74,42 @@ async def test_contract_schedule_requires_unique_identity_and_stable_session():
     service._client.discover_contracts = reconnect
     with pytest.raises(TradingValidationError, match='session changed'):
         await service.get_market_session_status(con_id=123, exchange='SMART')
+
+
+@pytest.mark.asyncio
+async def test_schedule_rejects_different_venue_and_missing_session_identity():
+    detail = ContractDetails(contract=Contract(conId=123, secType='STK', exchange='NYSE'))
+    async def connected(): pass
+    async def discover(query): return [detail]
+    service = TradingService(Settings(env='test'))
+    service._client = SimpleNamespace(ensure_connected=connected, discover_contracts=discover,
+                                      is_connected=lambda: True, _session_generation=1)
+    with pytest.raises(TradingValidationError, match='unique'):
+        await service.get_market_session_status(con_id=123, exchange='SMART')
+    service._client._session_generation = None
+    with pytest.raises(TradingValidationError, match='session identity'):
+        await service.get_market_session_status(con_id=123, exchange='NYSE')
+
+
+def test_next_transition_uses_complete_broker_coverage_and_merges_windows():
+    transition = TradingService._next_broker_transition
+    now = datetime.fromisoformat('2026-12-25T12:00:00+00:00')
+    hours = '20261224:CLOSED;20261225:0900-1300,1300-1600;20261226:CLOSED'
+    assert transition(hours, 'UTC', now) == datetime.fromisoformat('2026-12-25T16:00:00+00:00')
+    assert transition(hours, 'UTC', now.replace(hour=8)) == datetime.fromisoformat('2026-12-25T09:00:00+00:00')
+    assert transition('20261225:0900-1600', 'UTC', now) is None
+    assert transition('20261224:CLOSED;20261225:2200-0200', 'UTC', now) is None
+    assert transition(hours, 'EST', now) is None
+    assert transition('20261224:CLOSED;20261225:CLOSED;20261227:0900-1600', 'UTC', now) is None
+
+
+@pytest.mark.parametrize("hours", [
+    "20261224:CLOSED;20261225:20261227:0900-20261227:1600",
+    "20261224:CLOSED;20261225:20261224:0900-20261225:1600",
+    "20261224:CLOSED;20261225:20261225:0900-20261227:1600",
+    "20261224:CLOSED;20261225:20261225:0000-20261226:1200",
+])
+def test_mismatched_or_excessive_schedule_dates_are_unknown(hours):
+    now = datetime.fromisoformat("2026-12-25T12:00:00+00:00")
+    assert TradingService._evaluate_broker_hours(hours, "UTC", now) is None
+    assert TradingService._next_broker_transition(hours, "UTC", now) is None

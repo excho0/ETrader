@@ -6,7 +6,7 @@ import json
 import logging
 import math
 import re
-from collections import deque
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -30,6 +30,7 @@ from app.services.products.event_contracts import quote_context as event_contrac
 from app.services.bounded_execution_collector import BoundedExecutions
 from app.services.risk.broker_intake import compare_stock_observations
 from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
+from app.services.risk.replacement_observation import observe_replacement
 from app.services.risk.fx_quote_observation import FxQuoteObservation, observe_fx_quote
 from app.db import (
     ApprovalMandateStore,
@@ -115,6 +116,7 @@ from app.models.trading import (
     BrokerExecutionLegObservation,
     BrokerExecutionSnapshot,
     BrokerLedgerComparisonResponse,
+    DailyExposureReadResponse,
     PaperMarginPreviewRequest,
     PaperMarginPreviewResponse,
     ExecutionQualityResponse,
@@ -139,6 +141,7 @@ from app.models.trading import (
     OrderPreviewRequest,
     OrderPreviewResponse,
     OrderReplaceRequest,
+    ReplacementObservation,
     OrderSubmissionResponse,
     PolicyProfileResponse,
     PortfolioRiskItem,
@@ -394,7 +397,31 @@ class TradingService:
                 raise TradingValidationError("Combination contract market-rule resolution requires explicit leg identity")
             response = dict(con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol or "",
                             currency=contract.currency or "", exchange=query.exchange, reference_price=query.reference_price,
+                            reference_quantity=query.reference_quantity,
                             band_selection="unavailable" if query.reference_price is not None else "not_requested")
+            for output, attribute in (("min_size", "minSize"), ("size_increment", "sizeIncrement")):
+                raw = getattr(detail, attribute, None)
+                if type(raw) not in (int, float, Decimal, str) or len(str(raw)) > 128:
+                    continue
+                try:
+                    value = Decimal(str(raw))
+                    if value.is_finite() and 0 < value < Decimal("1e100"):
+                        response[output] = value
+                except (InvalidOperation, ValueError):
+                    pass
+            if query.reference_quantity is not None and response.get("min_size") is not None:
+                response["quantity_meets_minimum"] = query.reference_quantity >= response["min_size"]
+                if response.get("size_increment") is not None:
+                    from app.services.risk.price_grid import price_on_observed_grid
+                    # Minimum size is a lower bound, not a documented grid origin.
+                    # Only infer alignment when the minimum itself is a multiple
+                    # of the increment from zero.
+                    increment = response["size_increment"]
+                    minimum = response["min_size"]
+                    if (query.reference_quantity >= minimum
+                            and price_on_observed_grid(minimum, Decimal(0), increment) is True):
+                        response["reference_quantity_on_grid"] = price_on_observed_grid(
+                            query.reference_quantity, Decimal(0), increment)
             exchanges_raw = getattr(detail, "validExchanges", None) or ""
             rules_raw = getattr(detail, "marketRuleIds", None) or ""
             if not isinstance(exchanges_raw, str) or not isinstance(rules_raw, str):
@@ -423,7 +450,11 @@ class TradingService:
                 eligible = [band for band in resolved.increments
                             if Decimal(str(band.low_edge)) <= query.reference_price]
                 if eligible:
-                    response.update(band_selection="selected", selected_band=eligible[-1])
+                    from app.services.risk.price_grid import price_on_observed_grid
+                    band = eligible[-1]
+                    response.update(band_selection="selected", selected_band=band,
+                                    reference_price_on_grid=price_on_observed_grid(
+                                        query.reference_price, band.low_edge, band.increment))
                 else:
                     response.update(band_selection="below_first_band")
             return ContractVenueMarketRuleResponse(**response, market_rule_id=rule_id,
@@ -1767,20 +1798,63 @@ class TradingService:
                                        truncated=truncated, executions=rows,
                                        possible_correction_groups=possible_correction_groups)
 
+    async def get_daily_exposure_read(self, requested_account: str | None = None) -> DailyExposureReadResponse:
+        """Read a pre-provisioned local ledger for one stable broker account."""
+        async with self._request_lock:
+            generation, accounts = await self._capture_risk_accounts()
+            if (not accounts or any(not isinstance(a, str) or not a.strip() or a != a.strip() for a in accounts)
+                    or len(set(accounts)) != len(accounts)):
+                raise TradingValidationError("Broker accounts are unavailable or ambiguous")
+            account = requested_account if requested_account is not None else (accounts[0] if len(accounts) == 1 else None)
+            mode = self._client.connected_mode
+            broker = self._client.ib
+            if not account or account not in accounts or mode not in {"paper", "live"}:
+                raise TradingValidationError("Select a verified broker account and mode")
+            if mode == "paper" and not account.startswith("DU"):
+                raise TradingValidationError("Paper account identity is invalid")
+            at = datetime.now(UTC)
+            try:
+                ledger = DailyExposureLedger(self._settings.resolved_daily_exposure_ledger_path(mode),
+                                             broker_mode=mode, read_only=True)
+                state = ledger.snapshot(account, at)
+                audit = ledger.audit_reservations(account)
+            except LedgerError:
+                raise TradingValidationError("Local exposure ledger is unavailable or invalid") from None
+            await self._verify_risk_session(generation, accounts, "Broker session changed during ledger read")
+            if self._client.ib is not broker or self._client.connected_mode != mode:
+                raise TradingValidationError("Broker session changed during ledger read")
+            return DailyExposureReadResponse(broker_mode=mode, currency=state["currency"],
+                trading_day=state["trading_day"], reserved_micros=state["reserved_micros"],
+                filled_micros=state["filled_micros"], observed_at=at, reservation_audit=audit)
+
     async def get_broker_ledger_comparison(
         self, requested_account: str | None = None,
     ) -> BrokerLedgerComparisonResponse:
         snapshot = await self.get_broker_execution_snapshot(requested_account=requested_account)
         if snapshot.broker_mode not in {"paper", "live"}:
             raise TradingValidationError("Broker mode is unavailable for ledger comparison")
+        from app.services.risk.fill_attribution import attributable_requests
+        # Broker single-order references include the adapter's exact leg
+        # suffix. The journal stores the unsuffixed request reference.
+        references = {row.order_reference[:-2] for row in snapshot.executions
+                      if isinstance(row.order_reference, str) and row.order_reference.endswith('-0')}
+        intents = []
+        ordered = sorted(references)
+        for offset in range(0, len(ordered), 500):
+            intents.extend(SubmissionIntent.select().where(
+                (SubmissionIntent.account == snapshot.account)
+                & SubmissionIntent.broker_reference.in_(ordered[offset:offset + 500])))
+        matches = attributable_requests(snapshot.executions, intents)
         path = self._settings.resolved_daily_exposure_ledger_path(snapshot.broker_mode)
         try:
             ledger = DailyExposureLedger(path, broker_mode=snapshot.broker_mode, read_only=True)
-            result = compare_stock_observations(ledger, snapshot, account=snapshot.account)
+            result = compare_stock_observations(ledger, snapshot, account=snapshot.account, request_ids=matches)
         except LedgerError as exc:
             self._logger.warning("Broker ledger comparison unavailable: %s", type(exc).__name__)
             raise TradingValidationError("Local execution evidence is unavailable or ambiguous") from exc
+        attributable = len(matches)
         return BrokerLedgerComparisonResponse(
+            attributable_execution_count=attributable,
             broker_mode=snapshot.broker_mode,
             broker_observed_at=snapshot.observed_at,
             compared_at=result["compared_at"],
@@ -1836,6 +1910,20 @@ class TradingService:
             ))
         return reports
 
+    async def get_legacy_missing_audit(self):
+        from app.services.legacy_fill_audit import audit_legacy_missing
+        rows = list(OrderLifecycleRecord.select().where(
+            (OrderLifecycleRecord.source_event_type == "broker_reconcile_missing")
+            | (OrderLifecycleRecord.latest_status == "BrokerMissing"))
+            .order_by(OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()).limit(2001))
+        return audit_legacy_missing(rows[:2000], truncated=len(rows) > 2000)
+
+    async def get_legacy_fill_audit(self):
+        from app.services.legacy_fill_audit import audit_legacy_fills
+        rows = list(OrderLifecycleRecord.select().where(OrderLifecycleRecord.source_event_type == "broker_fill")
+                    .order_by(OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()).limit(2001))
+        return audit_legacy_fills(rows[:2000], truncated=len(rows) > 2000)
+
     async def get_order_history(self, limit: int = 50, symbol: str | None = None) -> list[OrderLifecycleEventResponse]:
         query = cast(
             ModelSelect,
@@ -1848,6 +1936,7 @@ class TradingService:
         for row in reversed(rows):
             payload = _json_object(row.payload_json)
             legacy_fill_event = row.source_event_type == "broker_fill"
+            legacy_missing_event = row.source_event_type == "broker_reconcile_missing" or row.latest_status == "BrokerMissing"
             events.append(
                 OrderLifecycleEventResponse(
                     instrument_type=(None if legacy_fill_event
@@ -1862,19 +1951,21 @@ class TradingService:
                     # the order's final status or its total quantity. Preserve
                     # stored evidence in payload, but do not project it into
                     # authoritative lifecycle fields on read.
-                    quantity=(None if legacy_fill_event
+                    quantity=(None if legacy_fill_event or legacy_missing_event
                               else self._deserialize_optional_float(row.quantity)),
                     limit_price=self._deserialize_optional_float(row.limit_price),
                     stop_price=self._deserialize_optional_float(row.stop_price),
                     time_in_force=row.time_in_force,
-                    latest_status=("UNKNOWN" if legacy_fill_event else row.latest_status),
+                    latest_status=("UNKNOWN" if legacy_fill_event or legacy_missing_event else row.latest_status),
                     client_request_id=row.client_request_id,
                     source_event_type=row.source_event_type,
                     updated_at=cast(datetime, row.updated_at).isoformat(),
                     payload=payload,
                     notice=("Legacy broker_fill event is an observation only; its historical status and quantity "
                             "do not establish final order status or total order quantity."
-                            if legacy_fill_event else None),
+                            if legacy_fill_event else
+                            "Legacy broker-missing observation does not establish cancellation or final order status."
+                            if legacy_missing_event else None),
                 )
             )
         return events
@@ -2198,10 +2289,13 @@ class TradingService:
             async with self._request_lock:
                 await self._client.ensure_connected()
                 generation = self._client._session_generation
+                if type(generation) is not int or generation <= 0:
+                    raise TradingValidationError("Broker session identity is unavailable during schedule lookup")
                 details = await self._client.discover_contracts(ContractDiscoveryRequest(con_id=con_id, exchange=exchange))
                 if not self._client.is_connected() or self._client._session_generation != generation:
                     raise TradingValidationError("Broker session changed during schedule lookup")
-            matches = [item for item in details if item.contract is not None and item.contract.conId == con_id]
+            matches = [item for item in details if item.contract is not None and item.contract.conId == con_id
+                       and str(getattr(item.contract, "exchange", "") or "").upper() == exchange]
             if len(matches) != 1 or matches[0].contract.secType == "BAG":
                 raise TradingValidationError("Contract schedule requires one unique non-combination contract")
             item = matches[0]
@@ -2213,7 +2307,9 @@ class TradingService:
                        "open" if is_open is True else "closed" if is_open is False else "unknown")
             return MarketSessionStatusResponse(market="BROKER_CONTRACT", timezone=timezone or None,
                 current_time=now.isoformat(), session=session, is_open=is_open, liquid_open=liquid_open,
-                contract_id=con_id, exchange=exchange, source="broker_schedule")
+                contract_id=con_id, exchange=exchange, source="broker_schedule",
+                next_session_transition=(transition.isoformat() if (transition := self._next_broker_transition(
+                    getattr(item, "tradingHours", ""), timezone, now)) is not None else None))
         except TradingValidationError:
             raise
         except Exception:
@@ -2223,44 +2319,86 @@ class TradingService:
 
     async def reconcile_broker_state(self) -> BrokerReconciliationResponse:
         async with self._request_lock:
+            connected = self._client.is_connected()
+            generation = getattr(self._client, '_session_generation', None)
+            if connected and (type(generation) is not int or generation < 0):
+                raise TradingValidationError('Broker session identity is unavailable for reconciliation')
             trades = await self._client.open_trades()
             positions = await self._client.positions()
+            if (self._client.is_connected() != connected
+                    or getattr(self._client, '_session_generation', None) != generation):
+                raise TradingValidationError('Broker session changed during reconciliation observation')
         trade_rows: list[Trade] = trades
         position_rows: list[BrokerPosition] = positions
         broker_open_ids = {str(trade.order.orderId) for trade in trade_rows}
-        active_statuses = {"PendingSubmit", "PreSubmitted", "Submitted"}
-        latest_lifecycle_rows = self._latest_order_lifecycle_rows()
-        local_active_ids = {
-            cast(str, row.order_id)
-            for row in latest_lifecycle_rows
-            if cast(str | None, row.latest_status) in active_statuses
-        }
-        unknown_broker_order_ids = sorted(order_id for order_id in broker_open_ids if order_id not in local_active_ids)
+        active_statuses = {"PendingSubmit", "ApiPending", "PreSubmitted", "Submitted", "PendingCancel"}
+        latest_lifecycle_rows = self._reconciliation_lifecycle_rows()
+        local_active = [row for row in latest_lifecycle_rows if row.latest_status in active_statuses]
+        def scoped_identity(order_id, account, client, perm, contract):
+            if (not isinstance(account, str) or not account.strip() or type(client) is not int or client < 0
+                    or type(perm) is not int or perm <= 0 or type(contract) is not int or contract <= 0):
+                return None
+            return str(order_id), account, client, perm, contract
+
+        local_keys = []
+        for row in local_active:
+            try:
+                payload = json.loads(row.payload_json)
+                key = scoped_identity(row.order_id, payload.get('broker_account'), payload.get('broker_client_id'),
+                                      payload.get('broker_perm_id'), payload.get('broker_contract_id'))
+            except (ValueError, TypeError, AttributeError):
+                key = None
+            local_keys.append(key)
+        broker_keys = [scoped_identity(getattr(t.order, 'orderId', None), getattr(t.order, 'account', None),
+                                      getattr(t.order, 'clientId', None), getattr(t.order, 'permId', None),
+                                      (getattr(getattr(t, 'contract', None), 'conId', None)
+                                       if getattr(getattr(t, 'contract', None), 'secType', None) != 'BAG' else None))
+                       for t in trade_rows]
+        local_counts, broker_counts = Counter(local_keys), Counter(broker_keys)
+        matched = {key for key in local_keys if key is not None and local_counts[key] == 1
+                   and broker_counts[key] == 1}
+        unknown_broker_order_ids = sorted({str(t.order.orderId) for t, key in zip(trade_rows, broker_keys, strict=True)
+                                           if key not in matched})
+        unmatched_broker_rows = sum(key not in matched for key in broker_keys)
+        unmatched_local_rows = sum(key not in matched for key in local_keys)
         # The broker observation can be incomplete and order IDs are not globally
         # unique across clients. Never mutate lifecycle history based on absence,
         # and retain discrepancies in the response for the operator.
-        stale_local_active_order_ids = sorted(order_id for order_id in local_active_ids if order_id not in broker_open_ids)
+        stale_local_active_order_ids = sorted({str(row.order_id) for row, key in zip(local_active, local_keys, strict=True)
+                                               if key not in matched})
 
-        tracked_query = cast(
-            ModelSelect,
-            OrderLifecycleRecord.select(OrderLifecycleRecord.symbol).where(OrderLifecycleRecord.symbol.is_null(False)),
-        )
-        tracked_rows: list[OrderLifecycleRecord] = list(tracked_query)
-        tracked_symbols = {
-            symbol
-            for row in tracked_rows
-            if (symbol := cast(str | None, row.symbol)) is not None
-        }
-        unexpected_position_symbols = sorted(
-            item.contract.symbol
-            for item in position_rows
-            if not math.isclose(float(item.position), 0.0) and item.contract.symbol not in tracked_symbols
-        )
+        # Symbols can collide across accounts, venues and products. Only a
+        # recorded account and qualified contract identity can attribute a
+        # position. BAG contract IDs are shared and cannot identify a combo.
+        tracked_positions: set[tuple[str, int, str]] = set()
+        for row in latest_lifecycle_rows:
+            try:
+                payload = json.loads(row.payload_json)
+                account = payload.get("broker_account")
+                con_id = payload.get("broker_contract_id")
+                sec_type = payload.get("broker_sec_type") or payload.get("sec_type")
+                if not sec_type:
+                    # Submission responses identify supported instruments by
+                    # instrument_type. Never infer a combination identity.
+                    sec_type = {"stock": "STK", "forex": "CASH"}.get(payload.get("instrument_type"))
+                if (isinstance(account, str) and account.strip() and type(con_id) is int
+                        and con_id > 0 and isinstance(sec_type, str) and sec_type and sec_type != "BAG"):
+                    tracked_positions.add((account, con_id, sec_type))
+            except (ValueError, TypeError, AttributeError):
+                continue
+        unexpected_position_symbols = sorted({
+            str(getattr(item.contract, "symbol", "") or "UNKNOWN")
+            for item in position_rows if not math.isclose(float(item.position), 0.0)
+            and (getattr(item, "account", None), getattr(item.contract, "conId", None),
+                 getattr(item.contract, "secType", None)) not in tracked_positions
+        })
         summary: list[str] = []
+        if len(broker_open_ids) != len(trade_rows):
+            summary.append("Broker order IDs collide across observations; local order matching is ambiguous")
         if unknown_broker_order_ids:
-            summary.append(f"Broker has {len(unknown_broker_order_ids)} open order(s) missing from local lifecycle history")
+            summary.append(f"Broker has {unmatched_broker_rows} order row(s) without verified local identity matching")
         if stale_local_active_order_ids:
-            summary.append(f"Local lifecycle shows {len(stale_local_active_order_ids)} active order(s) not present at broker")
+            summary.append(f"Local lifecycle has {unmatched_local_rows} active order row(s) without verified broker matching")
         if unexpected_position_symbols:
             summary.append(f"Broker has unexpected positions for symbols: {', '.join(unexpected_position_symbols)}")
         summary.append(
@@ -2271,8 +2409,10 @@ class TradingService:
         return BrokerReconciliationResponse(
             connected=self._client.is_connected(),
             connected_mode=self._client.connected_mode,
-            broker_open_order_count=len(broker_open_ids),
+            broker_open_order_count=len(trade_rows),
             broker_position_count=len([item for item in positions if not math.isclose(float(item.position), 0.0)]),
+            unmatched_broker_order_row_count=unmatched_broker_rows,
+            unmatched_local_active_row_count=unmatched_local_rows,
             unknown_broker_order_ids=unknown_broker_order_ids,
             stale_local_active_order_ids=stale_local_active_order_ids,
             unexpected_position_symbols=unexpected_position_symbols,
@@ -2459,17 +2599,15 @@ class TradingService:
         return valid[0]
 
     @classmethod
-    def _evaluate_broker_hours(cls, hours: str, timezone_name: str, now: datetime) -> bool | None:
+    def _broker_hours_windows(cls, hours: str, timezone_name: str, now: datetime):
         if not hours or not timezone_name or now.tzinfo is None or now.utcoffset() is None:
             return None
-        # Fixed-offset abbreviations can be ambiguous about daylight saving.
         if timezone_name.upper() in {'EST', 'EDT', 'CST', 'CDT', 'MST', 'MDT', 'PST', 'PDT'}:
             return None
         try:
             timezone = ZoneInfo(timezone_name)
         except Exception:
             return None
-        local_now = now.astimezone(timezone)
         covered = set()
         windows = []
         for segment in str(hours).split(';'):
@@ -2495,13 +2633,57 @@ class TradingService:
                 end_at = cls._parse_ib_hours_timestamp(end, day, timezone)
                 if start_at is None or end_at is None or start_at.astimezone(UTC) >= end_at.astimezone(UTC):
                     return None
+                # A segment describes its own local date. Explicit overnight
+                # ends may fall on the next date, but unrelated dates cannot
+                # establish coverage for this segment.
+                if (start_at.date() != date or end_at.date() not in (date, date + timedelta(days=1))
+                        or end_at.astimezone(UTC) - start_at.astimezone(UTC) > timedelta(hours=26)):
+                    return None
                 windows.append((start_at.astimezone(UTC), end_at.astimezone(UTC)))
+        return covered, windows, now.astimezone(timezone).date()
+
+    @classmethod
+    def _evaluate_broker_hours(cls, hours: str, timezone_name: str, now: datetime) -> bool | None:
+        parsed = cls._broker_hours_windows(hours, timezone_name, now)
+        if parsed is None:
+            return None
+        covered, windows, local_date = parsed
         instant = now.astimezone(UTC)
         if any(start <= instant < end for start, end in windows):
             return True
-        # A previous day's overnight window might otherwise be missing.
-        if {local_now.date(), local_now.date() - timedelta(days=1)} <= covered:
+        if {local_date, local_date - timedelta(days=1)} <= covered:
             return False
+        return None
+
+    @classmethod
+    def _next_broker_transition(cls, hours: str, timezone_name: str, now: datetime) -> datetime | None:
+        parsed = cls._broker_hours_windows(hours, timezone_name, now)
+        if parsed is None:
+            return None
+        covered, windows, local_date = parsed
+        if not {local_date, local_date - timedelta(days=1)} <= covered:
+            return None
+        # Merge touching and overlapping intervals so their boundaries do not
+        # falsely appear as a market close or reopen.
+        merged = []
+        for start, end in sorted(windows):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            else:
+                merged.append((start, end))
+        instant = now.astimezone(UTC)
+        boundaries = sorted(point for window in merged for point in window if point > instant)
+        for point in boundaries:
+            # Require continuous date coverage through the transition and the
+            # previous day for overnight sessions.
+            zone = ZoneInfo(timezone_name)
+            end_date = point.astimezone(zone).date()
+            day = local_date - timedelta(days=1)
+            while day <= end_date and day in covered:
+                day += timedelta(days=1)
+            if day > end_date:
+                return point
+            return None
         return None
 
     def _contract_is_open_now(self, details: "ContractDetails") -> bool | None:
@@ -4600,7 +4782,7 @@ class TradingService:
                 raise TradingValidationError("Missing broker correlation reference")
             from app.services.oca_safety import prepared_oca_submission
             try:
-                with prepared_oca_submission(request, account=binding[1], binding=binding):
+                with prepared_oca_submission(request, account=binding[1], binding=binding, contract_id=exposure.con_id):
                     async with self._request_lock:
                         with PaperAcknowledgements(self._client, binding) as ack:
                             oca_group, take_profit_trade, stop_loss_trade = await self._client.place_position_exit_oca(
@@ -4640,6 +4822,8 @@ class TradingService:
                 instrument_type=request.instrument_type,
                 order_id=order_id,
                 status=status,
+                broker_account=binding[1],
+                broker_contract_id=exposure.con_id,
                 symbol=request.symbol,
                 action="SELL",
                 quantity=request.quantity,
@@ -4744,11 +4928,14 @@ class TradingService:
                 fx_quote_times += ((generation, guardrails.fx_conversion_bid_received_at,
                                     guardrails.fx_conversion_ask_received_at),)
             if guardrails.policy_decision == "allowed_with_approval":
-                mandate = await self._consume_matching_approval_mandate(request, guardrails)
+                mandate = await self._consume_matching_approval_mandate(
+                    request, guardrails, journal_operation=_journal_operation,
+                    journal_request=_journal_request, account=binding[1])
                 if mandate is None:
                     raise TradingValidationError("Order requires approval before submission")
-
-            replay = submission_journal.begin(_journal_operation, _journal_request, account=binding[1])
+                replay = None
+            else:
+                replay = submission_journal.begin(_journal_operation, _journal_request, account=binding[1])
             if replay is not None:
                 return replay
             reference = submission_journal.broker_reference(_journal_operation, _journal_request)
@@ -5072,6 +5259,16 @@ class TradingService:
             self._runtime.approval_mandates[mandate_id] = mandate
         return self._approval_mandate_response(mandate)
 
+    @staticmethod
+    def _cancellation_identity(trade) -> dict[str, object]:
+        """Preserve visible broker identity without inventing missing fields."""
+        order, contract = trade.order, trade.contract
+        return {"broker_account": getattr(order, "account", None),
+                "broker_client_id": getattr(order, "clientId", None),
+                "broker_perm_id": getattr(order, "permId", None),
+                "broker_contract_id": getattr(contract, "conId", None),
+                "broker_sec_type": getattr(contract, "secType", None)}
+
     async def cancel_order(self, order_id: str) -> OrderCancellationResponse:
         try:
             numeric_id = int(order_id)
@@ -5101,7 +5298,8 @@ class TradingService:
             stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
             time_in_force=str(getattr(trade.order, "tif", "DAY")),
             latest_status=status,
-            payload={"order_id": order_id, "status": status},
+            payload={"order_id": order_id, "status": status,
+                     **self._cancellation_identity(trade)},
         )
         return OrderCancellationResponse(order_id=order_id, status=status)
 
@@ -5126,7 +5324,8 @@ class TradingService:
                         stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
                         time_in_force=str(getattr(trade.order, "tif", "DAY")),
                         latest_status="PendingCancel",
-                        payload={"order_id": order_id, "status": "PendingCancel"},
+                        payload={"order_id": order_id, "status": "PendingCancel",
+                                 **self._cancellation_identity(trade)},
                     )
 
         self._audit_logger.info("orders_cancel_requested count=%s", len(requested_ids))
@@ -5382,6 +5581,19 @@ class TradingService:
         return normalized, exposure.con_id
 
 
+    async def preview_replacement(self, request: OrderReplaceRequest) -> ReplacementObservation:
+        """Observe a proposed change without modifying the broker order."""
+        async with self._request_lock:
+            generation, accounts = await self._capture_risk_accounts()
+            if len(accounts) != 1 or not isinstance(accounts[0], str) or not accounts[0].strip():
+                raise TradingValidationError("Exactly one managed account is required")
+            client_id = self._settings.ib_client_id
+            if type(client_id) is not int or client_id < 0:
+                raise TradingValidationError("A valid API client ID is required")
+            trades = await self._client.risk_open_trades()
+            await self._verify_risk_session(generation, accounts, "Broker session changed during replacement observation")
+            return observe_replacement(trades, accounts[0], client_id, request)
+
     async def replace_order(self, request: OrderReplaceRequest) -> OrderSubmissionResponse:
         raise TradingValidationError("Order replacement is blocked until broker modification acknowledgement and risk checks are verified")
 
@@ -5500,6 +5712,10 @@ class TradingService:
             instrument_type=request.instrument_type,
             order_id=order_id,
             status=status,
+            broker_account=binding[1],
+            broker_client_id=(trade.order.clientId if bracket_trades is None else None),
+            broker_perm_id=(trade.order.permId if bracket_trades is None and trade.order.permId > 0 else None),
+            broker_contract_id=con_id,
             symbol=request.symbol,
             action=request.action,
             quantity=request.quantity,
@@ -5516,6 +5732,7 @@ class TradingService:
                 trades=bracket_trades,
                 source_event_type="bracket_order_child_submitted",
                 client_request_id=request.client_request_id,
+                account=binding[1],
             )
         return response
 
@@ -5750,6 +5967,8 @@ class TradingService:
         self,
         request: OrderPreviewRequest,
         guardrails: ExecutionGuardrailsResponse,
+        *, journal_operation: str | None = None, journal_request: BaseModel | None = None,
+        account: str | None = None,
     ) -> ApprovalMandate | None:
         connected_mode = self._client.connected_mode or self._settings.ib_target_mode
         estimated_notional = guardrails.estimated_notional_base
@@ -5771,6 +5990,11 @@ class TradingService:
                     candidate.uses_consumed += 1
                     if candidate.uses_consumed >= candidate.max_uses:
                         candidate.status = "consumed"
+                    if journal_operation is not None:
+                        if journal_request is None or not account or account != guardrails.account:
+                            raise TradingValidationError("Verified journal account and request are required")
+                        if submission_journal.begin(journal_operation, journal_request, account=account) is not None:
+                            raise TradingValidationError("Submission changed during approval consumption")
                     self._persist_approval_mandate(candidate)
                     self._insert_audit_event("approval_mandate_consumed", {
                         **candidate.request_context,
@@ -5903,6 +6127,7 @@ class TradingService:
         trades: list[Trade],
         source_event_type: str,
         client_request_id: str | None,
+        account: str,
     ) -> None:
         for index, trade in enumerate(trades):
             role = ("parent", "take_profit", "stop_loss")[index] if index < 3 else f"leg_{index}"
@@ -5919,7 +6144,9 @@ class TradingService:
                 time_in_force=open_order.time_in_force,
                 latest_status=open_order.status,
                 client_request_id=client_request_id,
-                payload={**open_order.model_dump(), "bracket_role": role},
+                payload={**open_order.model_dump(), "bracket_role": role, "broker_account": account,
+                         "broker_client_id": open_order.client_id, "broker_perm_id": trade.order.permId or None,
+                         "broker_contract_id": open_order.con_id},
             )
 
     @staticmethod
@@ -5967,6 +6194,41 @@ class TradingService:
             captured_at=datetime.now(UTC),
             source=source,
         ).execute()
+
+    def _reconciliation_lifecycle_rows(self) -> list[OrderLifecycleRecord]:
+        # Order IDs can be reused across accounts and clients. Keep each
+        # complete broker identity's latest event independently.
+        query = OrderLifecycleRecord.select().order_by(
+            OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()
+        )
+        latest: dict[tuple, OrderLifecycleRecord] = {}
+        # A partial history could hide active orders. Bound memory and reject
+        # overflow before using any result for reconciliation.
+        history_limit = 100_000
+        for index, row in enumerate(query.iterator()):
+            if index >= history_limit:
+                raise TradingValidationError("Local reconciliation history exceeds the supported row limit")
+            # Legacy observations cannot supersede a broker-acknowledged lifecycle state.
+            if row.source_event_type in {"broker_fill", "broker_reconcile_missing"} or row.latest_status == "BrokerMissing":
+                continue
+            try:
+                payload = json.loads(row.payload_json)
+                account = payload.get("broker_account")
+                client = payload.get("broker_client_id")
+                perm = payload.get("broker_perm_id")
+                contract = payload.get("broker_contract_id")
+            except (ValueError, TypeError, AttributeError):
+                account = client = perm = contract = None
+            if (isinstance(account, str) and account.strip() and type(client) is int and client >= 0
+                    and type(perm) is int and perm > 0 and type(contract) is int and contract > 0):
+                key = (row.order_id, account, client, perm, contract)
+            else:
+                # An unscoped order ID is not globally unique. Preserve each
+                # observation so a later terminal row cannot hide an unrelated
+                # active order with the same ID.
+                key = ("unscoped_event", row.event_id)
+            latest.setdefault(key, row)
+        return list(latest.values())
 
     def _latest_order_lifecycle_rows(self) -> list[OrderLifecycleRecord]:
         query = cast(

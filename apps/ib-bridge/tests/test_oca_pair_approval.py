@@ -291,7 +291,7 @@ async def test_pair_send_boundary_requires_matching_prepared_scope(db):
         await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
         with pytest.raises(TradingValidationError, match='blocked'):
             oca_safety.require_verified_oca_controls(reference, (1, 'DU123'))
-        with oca_safety.prepared_oca_submission(order(), account='DU123', binding=(1, 'DU123')):
+        with oca_safety.prepared_oca_submission(order(), account='DU123', binding=(1, 'DU123'), contract_id=123):
             oca_safety.require_verified_oca_controls(reference, (1, 'DU123'))
             oca_safety.require_verified_oca_controls(f'{reference}-0', (1, 'DU123'))
             with pytest.raises(TradingValidationError, match='does not match'):
@@ -407,7 +407,7 @@ async def test_completed_pair_intent_replays_without_new_preview_or_consumption(
     with execution_guard.hold('test_oca_intent'):
         await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, 'DU123'))
     response = OrderSubmissionResponse(order_id='example', status='Submitted', symbol='AAPL', action='SELL',
-        quantity=2, order_type='OCA', time_in_force='DAY', client_request_id='pair-1')
+        quantity=2, order_type='OCA', time_in_force='DAY', client_request_id='pair-1', broker_account='DU123')
     submission_journal.complete('oca', order(), response)
     async def unexpected_preview(_): pytest.fail('completed replay must not request another preview')
     svc.preview_position_exit_oca = unexpected_preview
@@ -624,3 +624,71 @@ async def test_unresolved_observation_reports_local_legs_without_claiming_broker
             submission_journal.replay('oca', order(), account='DU123')
         database.execute_sql('DELETE FROM oca_leg_journal WHERE leg_index = 1')
         assert len(submission_journal.unresolved().intents[0].oca_legs) == 1
+
+
+@pytest.mark.parametrize("leg", [0, 1])
+def test_prepared_pair_checks_actual_broker_leg(db, leg):
+    from app.services import execution_guard, oca_safety, submission_journal
+    from ib_async import Contract, Order
+
+    async def run():
+        svc, created = await approved_intent_service()
+        with execution_guard.hold("test_oca_terms"):
+            await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, "DU123"))
+            reference = submission_journal.broker_reference("oca", order())
+            contract = Contract(conId=123, secType="STK")
+            broker_order = Order(action="SELL", totalQuantity=2, orderType="LMT" if leg == 0 else "STP",
+                                 lmtPrice=110, auxPrice=90, tif="DAY", ocaGroup=f"etrader-exit-{reference}", ocaType=1,
+                                 orderRef=f"{reference}-{leg}")
+            with oca_safety.prepared_oca_submission(order(), account="DU123", binding=(1, "DU123"), contract_id=123):
+                oca_safety.require_oca_leg_terms(contract, broker_order, (1, "DU123"))
+                broker_order.totalQuantity = 3
+                with pytest.raises(TradingValidationError, match="differs"):
+                    oca_safety.require_oca_leg_terms(contract, broker_order, (1, "DU123"))
+                broker_order.totalQuantity = 2
+                for field, value in (("transmit", False), ("parentId", 42), ("outsideRth", True),
+                                     ("allOrNone", True), ("goodTillDate", "20270101"), ("hedgeType", "D")):
+                    previous = getattr(broker_order, field)
+                    setattr(broker_order, field, value)
+                    with pytest.raises(TradingValidationError, match="differs"):
+                        oca_safety.require_oca_leg_terms(contract, broker_order, (1, "DU123"))
+                    setattr(broker_order, field, previous)
+                contract.conId = 456
+                with pytest.raises(TradingValidationError, match="differs"):
+                    oca_safety.require_oca_leg_terms(contract, broker_order, (1, "DU123"))
+    import asyncio
+    asyncio.run(run())
+
+
+async def test_oca_reference_is_bound_before_send_validation(db, monkeypatch):
+    from ib_async import Contract, Order
+    from app.services import execution_guard, oca_safety, submission_journal
+    from app.services.ib_client import IBGatewayClient
+
+    svc, created = await approved_intent_service()
+    client = IBGatewayClient(Settings(env="test"))
+    checked = []
+
+    def validate(contract, broker_order, binding):
+        checked.append(broker_order.orderRef)
+        raise TradingValidationError("stop before broker access")
+
+    monkeypatch.setattr(oca_safety, "require_oca_leg_terms", validate)
+    with execution_guard.hold("test_oca_reference"):
+        await svc._prepare_oca_pair_intent(mandate_id=created.mandate_id, request=order(), binding=(1, "DU123"))
+        reference = submission_journal.broker_reference("oca", order())
+        with oca_safety.prepared_oca_submission(order(), account="DU123", binding=(1, "DU123"), contract_id=123):
+            with pytest.raises(TradingValidationError, match="stop before broker"):
+                client._place_bound_paper_order(Contract(conId=123), Order(ocaGroup="pair"),
+                                               (1, "DU123"), f"{reference}-0")
+            with pytest.raises(TradingValidationError, match="inconsistent"):
+                client._place_bound_paper_order(Contract(conId=123), Order(ocaGroup="pair", orderRef="other"),
+                                               (1, "DU123"), f"{reference}-0")
+    assert checked == [f"{reference}-0"]
+
+
+@pytest.fixture(autouse=True)
+def allow_isolated_fake_broker_boundary(monkeypatch):
+    # These tests exercise downstream mechanics with fake brokers only.
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)
