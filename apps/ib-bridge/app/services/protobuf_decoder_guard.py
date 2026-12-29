@@ -32,18 +32,19 @@ class ProtobufDecoderGuard:
         self.failed = False
         self.guards = {}
         for message_id, entry in self.originals.items():
-            def guarded(proto, _handle=entry.handle, _message_id=message_id):
+            def guarded(proto, _message_id=message_id):
                 try:
                     validator = self.validators.get(_message_id)
                     if validator is not None and not validator(proto):
                         raise ValueError("malformed protobuf callback")
-                    return _handle(proto)
+                    return self.originals[_message_id].handle(proto)
                 except Exception:
                     self.failed = True
                     if guard.on_failure is not None:
                         guard.on_failure(_message_id)
                     raise
 
+            guarded.guard_owner = self
             self.guards[message_id] = type(entry)(entry.protoClass, guarded)
         for message_id, entry in self.guards.items():
             self.dispatch[message_id] = entry
@@ -112,6 +113,21 @@ class ProtobufDecoderGuard:
         for message_id, guarded in self.guards.items():
             if self.dispatch.get(message_id) is guarded:
                 self.dispatch[message_id] = self.originals[message_id]
+            else:
+                # A temporary observer can wrap a session guard. Remove the
+                # session guard from its saved dispatch entry on reconnect.
+                node = self.dispatch.get(message_id)
+                visited = set()
+                while node is not None and id(node) not in visited:
+                    visited.add(id(node))
+                    owner = getattr(node.handle, "guard_owner", None)
+                    if not isinstance(owner, ProtobufDecoderGuard):
+                        break
+                    previous = owner.originals.get(message_id)
+                    if previous is guarded:
+                        owner.originals[message_id] = self.originals[message_id]
+                        break
+                    node = previous
         # The decoder outlives reconnects and each guard wraps the logger and
         # processProtoBuf of the guard installed before it. Take this guard
         # out of both chains even when a later guard still sits on top, or

@@ -79,3 +79,20 @@ def test_guard_below_the_top_splices_itself_out_and_the_rest_keep_working():
     top.restore()
     assert decoder.processProtoBuf == original_process
     assert decoder.logger is original_logger
+
+
+def test_restoring_a_guard_below_an_observer_removes_its_dispatch_validator():
+    decoder = IB().client.decoder
+    entry = decoder._protoDispatch[94]
+    original = type(entry)(entry.protoClass, lambda _: None)
+    decoder._protoDispatch[94] = original
+    calls = []
+    lower = ProtobufDecoderGuard(decoder, (94,), validators={94: lambda _: False})
+    upper = ProtobufDecoderGuard(decoder, (94,), validators={94: lambda _: calls.append(True) or True})
+    lower.restore()
+    proto = decoder._protoDispatch[94].protoClass()
+    decoder._protoDispatch[94].handle(proto)
+    assert calls == [True]
+    assert not lower.failed
+    upper.restore()
+    assert decoder._protoDispatch[94] is original
