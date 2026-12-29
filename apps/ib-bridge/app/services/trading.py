@@ -2621,7 +2621,11 @@ class TradingService:
 
     @classmethod
     def _broker_hours_windows(cls, hours: str, timezone_name: str, now: datetime):
-        if not hours or not timezone_name or now.tzinfo is None or now.utcoffset() is None:
+        # Broker metadata is untrusted. Reject oversized schedules rather than
+        # interpreting a truncated calendar as complete.
+        if (not isinstance(hours, str) or not hours or len(hours) > 16384
+                or not isinstance(timezone_name, str) or not timezone_name or len(timezone_name) > 128
+                or not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None):
             return None
         if timezone_name.upper() in {'EST', 'EDT', 'CST', 'CDT', 'MST', 'MDT', 'PST', 'PDT'}:
             return None
@@ -2631,7 +2635,10 @@ class TradingService:
             return None
         covered = set()
         windows = []
-        for segment in str(hours).split(';'):
+        segments = hours.split(';')
+        if len(segments) > 64:
+            return None
+        for segment in segments:
             if not segment or ':' not in segment:
                 return None
             day, ranges = segment.split(':', 1)
@@ -2646,7 +2653,10 @@ class TradingService:
             covered.add(date)
             if ranges == 'CLOSED':
                 continue
-            for window in ranges.split(','):
+            ranges_list = ranges.split(',')
+            if len(ranges_list) > 32 or len(windows) + len(ranges_list) > 512:
+                return None
+            for window in ranges_list:
                 if window.count('-') != 1:
                     return None
                 start, end = window.split('-', 1)
