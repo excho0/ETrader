@@ -2057,6 +2057,7 @@ class IBGatewayClient:
         async def fetch(*, market_data_type: int) -> list[object]:
             check_session()
             captured_errors: list[tuple[int, int, bool]] = []
+            errors_overflowed = False
 
             def on_error(
                 event_req_id: int,
@@ -2064,7 +2065,11 @@ class IBGatewayClient:
                 error_string: str,
                 _contract: Contract | None,
             ) -> None:
+                nonlocal errors_overflowed
                 if error_code not in {162, 200, 354, 10089, 10167}:
+                    return
+                if len(captured_errors) >= 256:
+                    errors_overflowed = True
                     return
                 self._logger.warning(
                     "Historical bars event error req_id=%s code=%s",
@@ -2107,6 +2112,8 @@ class IBGatewayClient:
                 market_data_type,
                 len(normalized),
             )
+            if errors_overflowed:
+                raise TradingValidationError("Historical error observation exceeded its safe limit")
             request_id = getattr(bars, 'reqId', None)
             matching = [(code, ip_conflict) for event_id, code, ip_conflict in captured_errors
                         if request_id is not None and event_id == request_id]
