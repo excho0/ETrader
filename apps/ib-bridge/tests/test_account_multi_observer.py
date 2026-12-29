@@ -459,4 +459,3 @@ async def test_decoded_rows_for_request_zero_are_accepted():
 
     assert len(observed.rows) == 2
     assert observed.end_marker_seen
-
