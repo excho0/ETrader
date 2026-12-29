@@ -8,6 +8,7 @@ import ipaddress
 import logging
 import os
 import sys
+import warnings
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -130,7 +131,12 @@ def expected_account_from_args(args: argparse.Namespace) -> str | None:
         return args.expected_account
     if not sys.stdin.isatty() or not sys.stderr.isatty():
         raise SmokeError('A terminal is required for the hidden expected-account prompt')
-    return getpass.getpass('Paper account independently confirmed in IBKR (input hidden): ')
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', getpass.GetPassWarning)
+            return getpass.getpass('Paper account independently confirmed in IBKR (input hidden): ')
+    except (getpass.GetPassWarning, EOFError) as exc:
+        raise SmokeError('A private terminal is required for account input') from exc
 
 
 def main() -> int:
