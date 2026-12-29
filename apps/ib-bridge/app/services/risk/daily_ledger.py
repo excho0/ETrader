@@ -66,6 +66,7 @@ def _correction_root(execution_id: str) -> str | None:
 
 
 _MAX_CORRECTION_SCAN_ROWS = 100_000
+_MAX_AUDIT_ROWS = 100_000
 
 
 def _stored_correction_roots(db, account: str) -> tuple[dict[str, str], int]:
@@ -510,13 +511,17 @@ class DailyExposureLedger:
             reservations = {}
             for request_id, amount, status in db.execute(
                     "SELECT request_id, amount, status FROM exposure_reservation WHERE account=?", (account,)):
+                if len(reservations) >= _MAX_AUDIT_ROWS:
+                    raise LedgerError("Reservation history exceeds the supported audit limit")
                 if type(amount) is not int or amount <= 0 or status not in {"active", "filled", "cancelled", "rejected"}:
                     raise LedgerError("Reservation evidence is invalid")
                 reservations[request_id] = (amount, status)
             linked = {}
             unlinked = unknown = 0
-            for request_id, amount in db.execute(
-                    "SELECT request_id, amount FROM exposure_fill WHERE account=?", (account,)):
+            for index, (request_id, amount) in enumerate(db.execute(
+                    "SELECT request_id, amount FROM exposure_fill WHERE account=?", (account,))):
+                if index >= _MAX_AUDIT_ROWS:
+                    raise LedgerError("Fill history exceeds the supported audit limit")
                 if type(amount) is not int or amount <= 0:
                     raise LedgerError("Fill evidence is invalid")
                 if request_id is None:
