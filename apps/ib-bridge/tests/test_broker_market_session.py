@@ -113,3 +113,17 @@ def test_mismatched_or_excessive_schedule_dates_are_unknown(hours):
     now = datetime.fromisoformat("2026-12-25T12:00:00+00:00")
     assert TradingService._evaluate_broker_hours(hours, "UTC", now) is None
     assert TradingService._next_broker_transition(hours, "UTC", now) is None
+
+
+@pytest.mark.parametrize('hours,zone', [
+    ('x' * 16385, 'UTC'),
+    (';'.join(['20261225:CLOSED'] * 65), 'UTC'),
+    ('20261225:' + ','.join(['0900-1600'] * 33), 'UTC'),
+    ('20261225:CLOSED', 'x' * 129),
+    (None, 'UTC'),
+    ('20261225:CLOSED', None),
+])
+def test_schedule_rejects_oversized_or_invalid_metadata(hours, zone):
+    now = datetime(2026, 12, 25, 12, tzinfo=UTC)
+    assert TradingService._evaluate_broker_hours(hours, zone, now) is None
+    assert TradingService._next_broker_transition(hours, zone, now) is None
