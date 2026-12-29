@@ -27,7 +27,7 @@ from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
 from app.services.products.quote_values import generic_quote_values
 from app.services.products.event_contracts import quote_context as event_contract_quote_context
-from app.services.scoped_order_identity import scoped_order_identity
+from app.services.scoped_order_identity import missing_identity_fields, scoped_order_identity
 from app.services.bounded_execution_collector import BoundedExecutions
 from app.services.risk.broker_intake import compare_stock_observations
 from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
@@ -2336,13 +2336,17 @@ class TradingService:
         latest_lifecycle_rows = self._reconciliation_lifecycle_rows()
         local_active = [row for row in latest_lifecycle_rows if row.latest_status in active_statuses]
         local_keys = []
+        missing_fields = Counter()
         for row in local_active:
             try:
                 payload = json.loads(row.payload_json)
-                key = scoped_order_identity(row.order_id, payload.get('broker_account'), payload.get('broker_client_id'),
-                                      payload.get('broker_perm_id'), payload.get('broker_contract_id'))
+                identity = (row.order_id, payload.get('broker_account'), payload.get('broker_client_id'),
+                            payload.get('broker_perm_id'), payload.get('broker_contract_id'))
+                key = scoped_order_identity(*identity)
+                missing_fields.update(missing_identity_fields(*identity))
             except (ValueError, TypeError, AttributeError):
                 key = None
+                missing_fields.update(missing_identity_fields(row.order_id, None, None, None, None))
             local_keys.append(key)
         broker_keys = [scoped_order_identity(getattr(t.order, 'orderId', None), getattr(t.order, 'account', None),
                                       getattr(t.order, 'clientId', None), getattr(t.order, 'permId', None),
@@ -2424,6 +2428,7 @@ class TradingService:
             unmatched_broker_order_row_count=unmatched_broker_rows,
             unmatched_local_active_row_count=unmatched_local_rows,
             local_identity_missing_count=local_missing,
+            local_missing_identity_fields=dict(sorted(missing_fields.items())),
             local_identity_ambiguous_count=local_ambiguous,
             local_identity_not_observed_count=local_absent,
             broker_identity_missing_count=broker_missing,
