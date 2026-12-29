@@ -27,3 +27,17 @@ def test_legacy_missing_inventory_preserves_uncertainty():
     assert result.missing_status_count == result.missing_event_count == 2
     assert result.filled_claim_count == 1
     assert not result.broker_reconciled and not result.authorizes_trading
+
+
+def test_missing_audit_distinguishes_unscoped_and_invalid_payloads():
+    from app.services.legacy_fill_audit import audit_legacy_missing
+
+    def row(payload):
+        return SimpleNamespace(source_event_type="broker_reconcile_missing", latest_status="BrokerMissing",
+                               payload_json=payload)
+
+    scoped = json.dumps(dict(broker_account="DU1", broker_client_id=0, broker_perm_id=12, broker_contract_id=34))
+    result = audit_legacy_missing([row(scoped), row('{}'), row('invalid')], truncated=False)
+    assert result.inspected_count == 3
+    assert result.missing_scoped_identity_count == result.invalid_payload_count == 1
+    assert not result.broker_reconciled
