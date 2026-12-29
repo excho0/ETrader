@@ -10,6 +10,26 @@ For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
 runtime gate.
 
+## Bridge-only rollout — 2026-12-29 (Asia/Jerusalem)
+
+The operator approved recreation of `ib-bridge` only. The running bridge
+reports source `34fd3be91b9849b132c3b21ee24512401c3f092f` and pinned image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:7d2eeef8d51980cdb381d9f842260d55ac32c50adfd20df635a0bbfe97d012a2`.
+Image provenance and the privileged post-rollout preflight were verified.
+The preflight reported zero blockers. TWS retained its original start time.
+
+Authenticated health reported Paper connected with one managed account.
+Reconciliation observed one position and zero open orders, but remained
+incomplete. The local lifecycle comparison reported 49 active rows without
+complete scoped identity. This is a row count, not a count of verified
+outstanding broker orders. Historical records must not be closed based on
+absence from this snapshot. Account identity, broker value freshness and
+account-wide FX completeness still require independent verification.
+No orders or cancellations were sent. LIVE remains disabled.
+
+See [#103](https://github.com/excho0/ETrader/issues/103) and
+[#9](https://github.com/excho0/ETrader/issues/9).
+
 ## Bridge-only rollout — 2026-12-28 (Asia/Jerusalem)
 
 The operator approved recreation of `ib-bridge` only. The running bridge now
