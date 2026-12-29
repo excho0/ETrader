@@ -156,3 +156,23 @@ def test_conflicting_identity_or_duplicate_execution_invalidates_whole_request()
     conflicting = first.model_copy(update={'execution_id': 'e2', 'contract_id': 31})
     assert attributable_requests([first, conflicting], [intent]) == {}
     assert attributable_requests([first, first], [intent]) == {}
+
+
+@pytest.mark.parametrize('quantity', [' 1', '1 ', '1_0', '+1', '1e999999', 'NaN', 'Infinity', '0'])
+def test_attribution_uses_same_quantity_validation_as_ledger(quantity):
+    import hashlib
+    import json
+    from app.services.risk.fill_attribution import attributable_requests
+
+    execution, intent, response = evidence()
+    request = json.loads(intent.request_json)
+    request['client_request_id'] = 'r1'
+    encoded = json.dumps({'operation': 'order', 'request': request}, sort_keys=True, separators=(',', ':')).encode()
+    reference = 'ET' + hashlib.sha256(chr(0).join(('etrader-v1', 'order', 'r1')).encode()).hexdigest()[:24]
+    intent.request_json = json.dumps(request)
+    intent.fingerprint = hashlib.sha256(encoded).hexdigest()
+    intent.broker_reference = reference
+    intent.response_json = response.model_dump_json()
+    execution = execution.model_copy(update={'order_reference': reference + '-0'})
+    assert attributable_requests([execution], [intent]) == {'e1': 'r1'}
+    assert attributable_requests([execution.model_copy(update={'quantity': quantity})], [intent]) == {}

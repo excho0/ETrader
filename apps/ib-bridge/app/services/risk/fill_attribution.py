@@ -82,7 +82,9 @@ def attributable_requests(executions, intents) -> dict[str, str]:
             # Single-order adapters append the leg index. Other legs require
             # separate durable identities and cannot be attributed here.
             by_reference[f'{intent.broker_reference}-0'].append(intent)
-    from decimal import Decimal, InvalidOperation, localcontext
+    from decimal import Decimal, localcontext
+    from app.services.risk.broker_intake import _bounded_positive
+    from app.services.risk.daily_ledger import LedgerError
 
     from collections import Counter
 
@@ -107,18 +109,9 @@ def attributable_requests(executions, intents) -> dict[str, str]:
             invalid_requests.add(intent.request_id)
             continue
         try:
-            raw = execution.quantity
-            if not isinstance(raw, str) or len(raw) > 64:
-                invalid_requests.add(intent.request_id)
-                continue
-            quantity = Decimal(raw)
-            total = Decimal(str(response.quantity))
-            if (not quantity.is_finite() or not total.is_finite() or quantity <= 0 or total <= 0
-                    or abs(quantity.adjusted()) > 18 or abs(total.adjusted()) > 18
-                    or len(quantity.as_tuple().digits) > 32):
-                invalid_requests.add(intent.request_id)
-                continue
-        except (InvalidOperation, ValueError, TypeError):
+            quantity = _bounded_positive(execution.quantity)
+            total = _bounded_positive(str(response.quantity))
+        except (LedgerError, ValueError, TypeError):
             invalid_requests.add(intent.request_id)
             continue
         quantities[intent.request_id].append((execution.execution_id, quantity, total))
