@@ -13,8 +13,12 @@ class RiskExecutionCacheDecoderGuard:
 
     @staticmethod
     def _valid_execution(proto) -> bool:
-        if not (proto.HasField("reqId") and 0 < proto.reqId < 2_147_483_647
-                and proto.HasField("contract") and proto.HasField("execution")):
+        # Fills of live orders arrive with reqId -1 or without one (ib_async
+        # reads a missing reqId as -1); only reqExecutions replies carry a
+        # request ID, and ib_async may hand out request ID 0.
+        if proto.HasField("reqId") and not -1 <= proto.reqId < 2_147_483_647:
+            return False
+        if not (proto.HasField("contract") and proto.HasField("execution")):
             return False
         execution = proto.execution
         if not isinstance(execution.execId, str) or not execution.execId or len(execution.execId) > 256:

@@ -13,14 +13,28 @@ def _decimal_text(value: str) -> bool:
         return False
 
 
+_INT32_MIN = -2_147_483_648
+_INT32_MAX = 2_147_483_647
+
+
+def _valid_order_identity(order_id: int, perm_id: int) -> bool:
+    """API orders have orderId > 0. Orders placed in TWS, mobile or web have
+    orderId 0, or a negative ID when client 0 binds them; ib_async keys those
+    by permId, so they need one."""
+    if not _INT32_MIN <= order_id <= _INT32_MAX:
+        return False
+    return order_id > 0 or perm_id > 0
+
+
 def _valid_open_order(proto) -> bool:
     return (proto.HasField("contract") and proto.HasField("order") and proto.HasField("orderState")
-            and proto.contract.secType != "" and proto.order.orderId > 0
+            and proto.contract.secType != ""
+            and _valid_order_identity(proto.order.orderId, proto.order.permId)
             and proto.order.action in {"BUY", "SELL"})
 
 
 def _valid_order_status(proto) -> bool:
-    return (proto.HasField("orderId") and proto.orderId > 0
+    return (proto.HasField("orderId") and _valid_order_identity(proto.orderId, proto.permId)
             and proto.HasField("status") and bool(proto.status)
             and _decimal_text(proto.filled) and _decimal_text(proto.remaining))
 

@@ -54,7 +54,7 @@ class AccountMultiObserver:
             return (proto.HasField('reqId')
                     and all(proto.HasField(name) for name in ('account', 'key', 'value', 'currency'))
                     and (not proto.HasField('modelCode') or proto.modelCode == '')
-                    and 0 < proto.reqId < 2_147_483_647
+                    and 0 <= proto.reqId < 2_147_483_647
                     and all(isinstance(value, str) and len(value) <= 512 for value in fields)
                     and bool(proto.account) and bool(proto.key))
         self.decoder_guard = ProtobufDecoderGuard(

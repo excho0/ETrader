@@ -107,3 +107,63 @@ def test_restore_preserves_decoder_hooks_replaced_by_another_owner():
 
     assert decoder._protoDispatch[5] is replacement_dispatch
     assert decoder.logger is replacement_logger
+
+
+@pytest.mark.parametrize("order_id", [0, -5], ids=["manual-tws-order", "auto-bound-manual-order"])
+async def test_manual_tws_order_keeps_the_open_order_cache_healthy(order_id):
+    """Orders placed in TWS, mobile or web have orderId 0 (or a negative ID
+    when client 0 auto-binds them); ib_async keys them by permId."""
+    client, broker, guard = make_client()
+    decoder = broker.client.decoder
+
+    proto = decoder._protoDispatch[5].protoClass()
+    proto.contract.conId = 123
+    proto.contract.symbol = "ABC"
+    proto.contract.secType = "STK"
+    proto.contract.exchange = "SMART"
+    proto.contract.currency = "USD"
+    proto.order.orderId = order_id
+    proto.order.permId = 987654
+    proto.order.clientId = 0
+    proto.order.action = "BUY"
+    proto.order.totalQuantity = "1"
+    proto.order.orderType = "LMT"
+    proto.order.lmtPrice = 10.0
+    proto.order.account = "DU1"
+    proto.orderState.status = "Submitted"
+    decoder.processProtoBuf(5, proto.SerializeToString())
+
+    status = decoder._protoDispatch[3].protoClass()
+    status.orderId = order_id
+    status.permId = 987654
+    status.clientId = 0
+    status.status = "Submitted"
+    status.filled = "0"
+    status.remaining = "1"
+    decoder.processProtoBuf(3, status.SerializeToString())
+
+    assert guard.failed is False
+    guard.require_healthy(1)
+    assert [trade.order.permId for trade in broker.openTrades()] == [987654]
+    guard.restore()
+
+
+@pytest.mark.parametrize("message_id", [3, 5])
+async def test_order_without_order_or_perm_id_still_invalidates_the_cache(message_id):
+    client, broker, guard = make_client()
+    decoder = broker.client.decoder
+    proto = decoder._protoDispatch[message_id].protoClass()
+    if message_id == 3:
+        proto.orderId = 0
+        proto.status = "Submitted"
+        proto.filled = "0"
+        proto.remaining = "1"
+    else:
+        proto.contract.secType = "STK"
+        proto.order.orderId = 0
+        proto.order.action = "BUY"
+        proto.orderState.status = "Submitted"
+    decoder.processProtoBuf(message_id, proto.SerializeToString())
+
+    assert guard.failed is True
+    guard.restore()

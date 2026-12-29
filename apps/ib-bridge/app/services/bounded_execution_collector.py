@@ -136,7 +136,13 @@ class BoundedCompletedOrderCollector:
         if not self.future.done():
             self.future.set_result(BoundedCompletedOrders(tuple(self._rows), len(self._rows), False))
 
-    def on_error(self, _request_id: int, _code: int, _message: str, _contract: object) -> None:
+    def on_error(self, request_id: int, code: int, _message: str, _contract: object) -> None:
+        # reqCompletedOrders has no request ID, so its errors arrive with -1.
+        # Errors for other request IDs (the execution request shares this
+        # connection) are not ours, and 2100-2199 are notices such as the
+        # 2104/2106/2158 farm-status lines TWS sends after every connect.
+        if request_id != -1 or 2100 <= code < 2200:
+            return
         if not self.future.done():
             self.future.set_exception(TradingConnectionError("Broker rejected the completed-order snapshot request"))
 

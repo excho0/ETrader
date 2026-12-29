@@ -440,3 +440,22 @@ async def test_missing_optional_model_code_is_empty_but_nonempty_model_is_reject
     client.ib.client.reqAccountUpdatesMulti = wrong_model
     with pytest.raises(TradingConnectionError):
         await observer.observe(account='DU123', ledger_only=True)
+
+
+async def test_decoded_rows_for_request_zero_are_accepted():
+    client = Client()
+    client.next_id = 0
+
+    def request(req_id, account, model, _ledger_only):
+        decoder = client.ib.client.decoder
+        for _ in range(2):
+            process_multi_frame(decoder, ["73", "1", str(req_id), account, model, "CashBalance", "1", "EUR"])
+        process_multi_frame(decoder, ["74", "1", str(req_id)])
+
+    client.ib.client.reqAccountUpdatesMulti = request
+    observer = AccountMultiObserver(client)
+
+    observed = await observer.observe(account="DU123", ledger_only=True)
+
+    assert len(observed.rows) == 2
+    assert observed.end_marker_seen
