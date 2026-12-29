@@ -49,6 +49,27 @@ def _validate_contract(contract, expected_base: str, expected_quote: str) -> int
     return con_id
 
 
+class FxQuoteSideUnavailable(TradingValidationError):
+    """Sanitized side-specific evidence without price or account data."""
+
+    def __init__(self, side: str, category: str):
+        self.side = side
+        self.category = category
+        super().__init__(f"FX quote {side} unavailable: {category}")
+
+
+def quote_side_diagnostics(client, ticker, max_age_seconds: float) -> dict[str, str]:
+    """Classify both sides without exposing values or granting execution authority."""
+    result = {}
+    for side in ("bid", "ask"):
+        try:
+            _side(client, ticker, side, max_age_seconds)
+            result[side] = "valid"
+        except FxQuoteSideUnavailable as exc:
+            result[side] = exc.category
+    return result
+
+
 def _side(client, ticker, side: str, max_age_seconds: float) -> tuple[float, datetime]:
     value = getattr(ticker, side, None)
     receipt = getattr(client, 'ticker_side_receipt', None)
@@ -61,10 +82,12 @@ def _side(client, ticker, side: str, max_age_seconds: float) -> tuple[float, dat
             or not isinstance(observed, (int, float)) or isinstance(observed, bool)
             or not math.isfinite(value) or value <= 0 or value != observed
             or not isinstance(stamp, datetime) or stamp.tzinfo is None or stamp.utcoffset() is None):
-        raise TradingValidationError('FX quote side or receipt timestamp is invalid')
+        raise FxQuoteSideUnavailable(side, 'missing_or_invalid_price' if (
+            type(value) not in (int, float) or not math.isfinite(value) or value <= 0
+        ) else 'missing_or_mismatched_receipt')
     age = (datetime.now(UTC) - stamp.astimezone(UTC)).total_seconds()
     if not math.isfinite(age) or age < 0 or age > max_age_seconds:
-        raise TradingValidationError('FX quote side is stale or in the future')
+        raise FxQuoteSideUnavailable(side, 'stale_or_future')
     return float(value), stamp
 
 
@@ -129,6 +152,12 @@ async def observe_fx_quote(client, *, account: str, from_currency: str, to_curre
         raise TradingValidationError('A live FX quote feed was not received')
     if _validate_contract(getattr(ticker, 'contract', None), base, quote) != con_id:
         raise TradingValidationError('FX quote market data contract does not match the qualified contract')
+    sides = quote_side_diagnostics(client, ticker, client._settings.risk_quote_max_age_seconds)
+    for side, category in sides.items():
+        if category != 'valid':
+            error = FxQuoteSideUnavailable(side, category)
+            error.sides = sides
+            raise error
     bid, bid_at = _side(client, ticker, 'bid', client._settings.risk_quote_max_age_seconds)
     ask, ask_at = _side(client, ticker, 'ask', client._settings.risk_quote_max_age_seconds)
     if bid > ask:

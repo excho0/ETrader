@@ -273,7 +273,9 @@ class ContractVenueMarketRuleRequest(BaseModel):
     reference_price: Decimal | None = Field(default=None, allow_inf_nan=False,
                                              gt=Decimal("-1e100"), lt=Decimal("1e100"))
 
-    @field_validator("reference_price", mode="before")
+    reference_quantity: Decimal | None = Field(default=None, gt=0, lt=Decimal("1e100"), allow_inf_nan=False)
+
+    @field_validator("reference_price", "reference_quantity", mode="before")
     @classmethod
     def reject_boolean_price(cls, value):
         if isinstance(value, bool) or (isinstance(value, str) and len(value) > 128):
@@ -300,6 +302,12 @@ class ContractVenueMarketRuleResponse(BaseModel):
     reference_price: Decimal | None = None
     band_selection: Literal["not_requested", "selected", "below_first_band", "unavailable"] = "not_requested"
     selected_band: PriceIncrementItem | None = None
+    reference_price_on_grid: bool | None = None
+    min_size: Decimal | None = None
+    size_increment: Decimal | None = None
+    reference_quantity: Decimal | None = None
+    quantity_meets_minimum: bool | None = None
+    reference_quantity_on_grid: bool | None = None
     observed_at: datetime | None = None
     from_cache: bool | None = None
     authorizes_execution: Literal[False] = False
@@ -1544,6 +1552,32 @@ class OrderReplaceRequest(BaseModel):
     time_in_force: str | None = Field(default=None, pattern="^(DAY|GTC)$")
 
 
+class ReplacementObservation(BaseModel):
+    account: str
+    client_id: int
+    order_id: str
+    perm_id: int
+    contract_id: int
+    action: str
+    order_type: str
+    observed_status: str
+    filled: float
+    remaining: float
+    original_quantity: float
+    proposed_quantity: float
+    original_price: float
+    proposed_price: float
+    original_time_in_force: str
+    proposed_time_in_force: str
+    quantity_increased: bool
+    original_remaining_price_quantity: float = Field(ge=0, allow_inf_nan=False)
+    proposed_remaining_price_quantity: float = Field(ge=0, allow_inf_nan=False)
+    remaining_price_quantity_increased: bool
+    authorizes_execution: Literal[False] = False
+    notice: str = ("Observation only. Remaining price times quantity excludes multipliers, currency conversion, fees and fills. "
+                   "Stop prices are triggers. Price, exposure, approval and broker state require independent verification.")
+
+
 class OcaLegJournalObservation(BaseModel):
     leg_index: Literal[0, 1]
     broker_reference: str
@@ -1648,6 +1682,33 @@ class OrderStatusResponse(BaseModel):
     message: str | None = None
 
 
+class LegacyFillAuditResponse(BaseModel):
+    """Inventory of legacy local observations, without broker identity claims."""
+    inspected_count: int = Field(ge=0)
+    filled_claim_count: int = Field(ge=0)
+    missing_permanent_id_count: int = Field(ge=0)
+    repeated_payload_count: int = Field(ge=0)
+    invalid_payload_count: int = Field(ge=0)
+    truncated: bool
+    broker_reconciled: Literal[False] = False
+    authorizes_trading: Literal[False] = False
+    notice: str = ("Legacy fill events may lack account, client and execution identity. "
+                   "Repeated payloads are not proof of duplicate executions. "
+                   "Independent broker history is required to establish final order status.")
+
+
+class LegacyMissingAuditResponse(BaseModel):
+    inspected_count: int = Field(ge=0)
+    missing_status_count: int = Field(ge=0)
+    missing_event_count: int = Field(ge=0)
+    filled_claim_count: int = Field(ge=0)
+    truncated: bool
+    broker_reconciled: Literal[False] = False
+    authorizes_trading: Literal[False] = False
+    notice: str = ("BrokerMissing records describe absence from an incomplete observation. "
+                   "They do not prove cancellation, completion or absence of an order.")
+
+
 class OrderLifecycleEventResponse(InstrumentTypeAwareModel):
     instrument_type: InstrumentType | None = InstrumentType.STOCK
     event_id: str
@@ -1689,6 +1750,10 @@ class BrokerReconciliationResponse(BaseModel):
     connected_mode: str | None = None
     broker_open_order_count: int
     broker_position_count: int
+    # Row counts preserve collisions between accounts and clients. ID lists
+    # below are display summaries and can contain fewer distinct values.
+    unmatched_broker_order_row_count: int = 0
+    unmatched_local_active_row_count: int = 0
     unknown_broker_order_ids: list[str] = []
     stale_local_active_order_ids: list[str] = []
     unexpected_position_symbols: list[str] = []
@@ -1822,8 +1887,36 @@ class BrokerExecutionSnapshot(BaseModel):
                    "Contract metadata, combination legs and delta-neutral terms may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
+class ReservationAuditResponse(BaseModel):
+    reservation_count: int = Field(ge=0)
+    linked_reservation_count: int = Field(ge=0)
+    unlinked_fill_count: int = Field(ge=0)
+    unknown_request_fill_count: int = Field(ge=0)
+    over_reservation_count: int = Field(ge=0)
+    terminal_without_linked_fill_count: int = Field(ge=0)
+    reconciled: Literal[False] = False
+    authorizes_execution: Literal[False] = False
+
+
+class DailyExposureReadResponse(BaseModel):
+    broker_mode: Literal["paper", "live"]
+    currency: str
+    trading_day: str
+    reserved_micros: int = Field(ge=0)
+    filled_micros: int = Field(ge=0)
+    observed_at: datetime
+    reservation_audit: ReservationAuditResponse
+    reconciled: Literal[False] = False
+    authorizes_execution: Literal[False] = False
+    authorizes_live_execution: Literal[False] = False
+    notice: str = ("Local gross fills and full reservations may overlap. Broker coverage and "
+                   "reconciliation are unverified. Totals and audit are separate local snapshots. "
+                   "Amounts are base-currency millionths.")
+
+
 class BrokerLedgerComparisonResponse(BaseModel):
     """Counts only; execution/account identifiers are deliberately not returned."""
+    attributable_execution_count: int = Field(default=0, ge=0, le=2000)
     broker_mode: Literal["paper", "live"]
     broker_observed_at: datetime
     compared_at: datetime
@@ -1896,6 +1989,10 @@ class OrderSubmissionResponse(InstrumentTypeAwareModel):
     take_profit_price: float | None = None
     time_in_force: str
     client_request_id: str | None = None
+    broker_account: str | None = None
+    broker_client_id: int | None = None
+    broker_perm_id: int | None = None
+    broker_contract_id: int | None = None
     idempotent_replay: bool = False
 
 

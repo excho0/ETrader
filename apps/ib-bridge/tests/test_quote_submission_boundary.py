@@ -261,3 +261,10 @@ def test_changed_broker_binding_after_guard_persistence_blocks_send(monkeypatch,
     with pytest.raises(TradingValidationError):
         broker._place_bound_paper_order(Contract(conId=10), Order(orderType='LMT'), (1, 'DU123'))
     assert original.sent == [] and replacement.sent == []
+
+
+@pytest.fixture(autouse=True)
+def allow_isolated_fake_broker_boundary(monkeypatch):
+    # These tests exercise downstream mechanics with fake brokers only.
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)

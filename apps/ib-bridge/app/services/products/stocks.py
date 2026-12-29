@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from uuid import uuid4
-
 from ib_async import Contract, Order, Stock
 
 from app.models.trading import InstrumentContractSpec
@@ -234,7 +232,7 @@ class StockProductAdapter(ProductAdapter):
         require_verified_oca_controls(broker_reference, binding)
         qualified_contract = await self.qualify_contract(client, spec)
         client._assert_expected_contract(qualified_contract, expected_con_id, "STK")
-        oca_group = f"etrader-exit-{spec.symbol}-{uuid4()}"
+        oca_group = f"etrader-exit-{broker_reference}"
 
         take_profit = Order()
         take_profit.action = "SELL"

@@ -131,3 +131,10 @@ def test_incomplete_stream_without_account_update_end_marker_is_rejected():
     left, right = observations()
     with pytest.raises(TradingValidationError, match='completion'):
         compare(left, replace(right, end_marker_seen=False))
+
+
+@pytest.mark.parametrize('value', ['0', '-1', 'NaN', 'Infinity'])
+def test_ledger_prefixed_exchange_rates_require_positive_finite_values(value):
+    left, right = observations()
+    with pytest.raises(TradingValidationError, match='numeric data'):
+        compare(replace(left, rows=(row('$LEDGER-ExchangeRate', value, 'EUR'),)), right)

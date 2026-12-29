@@ -52,7 +52,8 @@ class AccountMultiObserver:
         def valid_row(proto):
             fields = (proto.account, proto.modelCode, proto.key, proto.value, proto.currency)
             return (proto.HasField('reqId')
-                    and all(proto.HasField(name) for name in ('account', 'modelCode', 'key', 'value', 'currency'))
+                    and all(proto.HasField(name) for name in ('account', 'key', 'value', 'currency'))
+                    and (not proto.HasField('modelCode') or proto.modelCode == '')
                     and 0 < proto.reqId < 2_147_483_647
                     and all(isinstance(value, str) and len(value) <= 512 for value in fields)
                     and bool(proto.account) and bool(proto.key))

@@ -223,3 +223,10 @@ def test_guard_http_scopes_and_input_validation(tmp_path):
         assert AuditEventRecord.select().where(AuditEventRecord.event_type == 'execution_guard_recovered_pre_effect').count() == 1
     if not database.is_closed():
         database.close()
+
+
+@pytest.fixture(autouse=True)
+def allow_isolated_fake_broker_boundary(monkeypatch):
+    # These tests exercise downstream mechanics with fake brokers only.
+    from app.services.risk import account_value_execution_gate
+    monkeypatch.setattr(account_value_execution_gate, "require_verified_account_values", lambda: None)

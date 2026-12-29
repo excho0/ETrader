@@ -160,3 +160,92 @@ def test_legacy_conflicting_corrections_block_further_ingestion(ledger):
         ledger.record_fills('DU1', [ExposureFill('other.01', None, '3', now)])
     assert ledger.snapshot('DU1', now)['filled_micros'] == 10_000_000
     assert ledger.snapshot('DU1', now)['reconciled'] is False
+
+
+def test_totals_remain_exact_above_sqlite_integer_limit(ledger):
+    now = datetime(2026, 12, 7, 17, tzinfo=UTC)
+    ledger.record_fill("DU1", "large-a", None, "9000000000000", now)
+    ledger.record_fill("DU1", "large-b", None, "9000000000000", now)
+    snapshot = ledger.snapshot("DU1", now)
+    assert snapshot["filled_micros"] == 18_000_000_000_000_000_000
+    with pytest.raises(LedgerError, match="limit exceeded"):
+        ledger.reserve("DU1", "new", "1", "9000000000000", now)
+
+
+def test_pair_reservation_is_atomic_bound_and_survives_restart(ledger):
+    now = datetime.now(UTC)
+    fingerprint = "a" * 64
+    ledger.reserve_pair("DU1", "pair", ("30", "40"), "100", now, fingerprint=fingerprint)
+    reopened = DailyExposureLedger(ledger.path, broker_mode="paper")
+    reopened.reserve_pair("DU1", "pair", ("30", "40"), "100", now, fingerprint=fingerprint)
+    assert reopened.snapshot("DU1", now)["reserved_micros"] == 70_000_000
+    for amounts, digest in [(("40", "30"), fingerprint), (("30", "40"), "b" * 64)]:
+        with pytest.raises(LedgerError):
+            reopened.reserve_pair("DU1", "pair", amounts, "100", now, fingerprint=digest)
+    with pytest.raises(LedgerError):
+        reopened.reserve_pair("DU1", "other", ("20", "20"), "100", now, fingerprint=fingerprint)
+    assert reopened.snapshot("DU1", now)["reserved_micros"] == 70_000_000
+
+
+def test_pair_cannot_reuse_single_reservation(ledger):
+    now = datetime.now(UTC)
+    ledger.reserve("DU1", "single", "20", "100", now)
+    with pytest.raises(LedgerError):
+        ledger.reserve_pair("DU1", "single", ("10", "10"), "100", now, fingerprint="a" * 64)
+
+
+def test_concurrent_pairs_share_daily_limit(ledger):
+    now = datetime.now(UTC)
+    def reserve(i):
+        try:
+            DailyExposureLedger(ledger.path, broker_mode="paper").reserve_pair(
+                "DU1", f"pair-{i}", ("20", "20"), "100", now, fingerprint="a" * 64)
+            return True
+        except LedgerError:
+            return False
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert sum(pool.map(reserve, range(8))) == 2
+    assert ledger.snapshot("DU1", now)["reserved_micros"] == 80_000_000
+
+
+def test_single_cannot_reuse_pair_reservation(ledger):
+    now = datetime.now(UTC)
+    ledger.reserve_pair("DU1", "pair", ("10", "10"), "100", now, fingerprint="a" * 64)
+    with pytest.raises(LedgerError, match="Pair reservation"):
+        ledger.reserve("DU1", "pair", "20", "100", now)
+
+
+def test_reservation_audit_preserves_unknown_and_excess_evidence(ledger):
+    now = datetime.now(UTC)
+    ledger.reserve("DU1", "r1", "20", "100", now)
+    ledger.reserve("DU1", "r2", "20", "100", now)
+    ledger.confirm_terminal("DU1", "r2", "cancelled", now)
+    ledger.record_fill("DU1", "e1", "r1", "15", now)
+    ledger.record_fill("DU1", "e2", "r1", "10", now)
+    ledger.record_fill("DU1", "e3", None, "1", now)
+    ledger.record_fill("DU1", "e4", "unknown", "1", now)
+    reader = DailyExposureLedger(ledger.path, broker_mode="paper", read_only=True)
+    result = reader.audit_reservations("DU1")
+    assert result == dict(reservation_count=2, linked_reservation_count=1, unlinked_fill_count=1,
+                          unknown_request_fill_count=1, over_reservation_count=1,
+                          terminal_without_linked_fill_count=1, reconciled=False, authorizes_execution=False)
+    assert reader.snapshot("DU1", now)["reserved_micros"] == 40_000_000
+
+
+@pytest.mark.parametrize("request_id", [None, 123, "", " ", " padded", "padded ", "x" * 257])
+def test_single_reservation_rejects_invalid_identity_without_writing(ledger, request_id):
+    now = datetime.now(UTC)
+    before = ledger.snapshot("DU1", now)
+    with pytest.raises(LedgerError, match="request ID"):
+        ledger.reserve("DU1", request_id, "10", "100", now)
+    assert ledger.snapshot("DU1", now) == before
+
+
+@pytest.mark.parametrize("request_id", [None, 123, "", " ", " r", "r ", "r" * 257])
+def test_reservation_and_terminal_reject_invalid_request_identity(ledger, request_id):
+    now = datetime.now(UTC)
+    with pytest.raises(LedgerError, match="request ID"):
+        ledger.reserve("DU1", request_id, "10", "100", now)
+    with pytest.raises(LedgerError, match="request ID"):
+        ledger.confirm_terminal("DU1", request_id, "cancelled", now)
+    assert ledger.snapshot("DU1", now)["reserved_micros"] == 0
