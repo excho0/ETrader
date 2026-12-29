@@ -27,6 +27,7 @@ from app.core.error_privacy import connection_failure_category
 from app.core.instrument_types import InstrumentType
 from app.services.products.quote_values import generic_quote_values
 from app.services.products.event_contracts import quote_context as event_contract_quote_context
+from app.services.scoped_order_identity import scoped_order_identity
 from app.services.bounded_execution_collector import BoundedExecutions
 from app.services.risk.broker_intake import compare_stock_observations
 from app.services.risk.daily_ledger import DailyExposureLedger, LedgerError
@@ -2334,22 +2335,16 @@ class TradingService:
         active_statuses = {"PendingSubmit", "ApiPending", "PreSubmitted", "Submitted", "PendingCancel"}
         latest_lifecycle_rows = self._reconciliation_lifecycle_rows()
         local_active = [row for row in latest_lifecycle_rows if row.latest_status in active_statuses]
-        def scoped_identity(order_id, account, client, perm, contract):
-            if (not isinstance(account, str) or not account.strip() or type(client) is not int or client < 0
-                    or type(perm) is not int or perm <= 0 or type(contract) is not int or contract <= 0):
-                return None
-            return str(order_id), account, client, perm, contract
-
         local_keys = []
         for row in local_active:
             try:
                 payload = json.loads(row.payload_json)
-                key = scoped_identity(row.order_id, payload.get('broker_account'), payload.get('broker_client_id'),
+                key = scoped_order_identity(row.order_id, payload.get('broker_account'), payload.get('broker_client_id'),
                                       payload.get('broker_perm_id'), payload.get('broker_contract_id'))
             except (ValueError, TypeError, AttributeError):
                 key = None
             local_keys.append(key)
-        broker_keys = [scoped_identity(getattr(t.order, 'orderId', None), getattr(t.order, 'account', None),
+        broker_keys = [scoped_order_identity(getattr(t.order, 'orderId', None), getattr(t.order, 'account', None),
                                       getattr(t.order, 'clientId', None), getattr(t.order, 'permId', None),
                                       (getattr(getattr(t, 'contract', None), 'conId', None)
                                        if getattr(getattr(t, 'contract', None), 'secType', None) != 'BAG' else None))
@@ -6240,13 +6235,9 @@ class TradingService:
                 contract = payload.get("broker_contract_id")
             except (ValueError, TypeError, AttributeError):
                 account = client = perm = contract = None
-            if (isinstance(account, str) and account.strip() and type(client) is int and client >= 0
-                    and type(perm) is int and perm > 0 and type(contract) is int and contract > 0):
-                key = (row.order_id, account, client, perm, contract)
-            else:
-                # An unscoped order ID is not globally unique. Preserve each
-                # observation so a later terminal row cannot hide an unrelated
-                # active order with the same ID.
+            key = scoped_order_identity(row.order_id, account, client, perm, contract)
+            if key is None:
+                # An unscoped order ID is not globally unique.
                 key = ("unscoped_event", row.event_id)
             latest.setdefault(key, row)
         return list(latest.values())
