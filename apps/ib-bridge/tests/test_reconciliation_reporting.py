@@ -138,6 +138,11 @@ async def test_legacy_missing_and_fill_do_not_hide_active_lifecycle(service):
                                     latest_status='Filled', symbol='AAPL')
     rows = service._reconciliation_lifecycle_rows()
     assert len(rows) == 1 and rows[0].latest_status == 'Submitted'
+    set_broker(service, [])
+    result = await service.reconcile_broker_state()
+    assert result.legacy_broker_missing_event_count == 1
+    assert result.unmatched_local_active_row_count == 1
+    assert not result.reconciliation_complete
     history = await service.get_order_history()
     missing = next(row for row in history if row.source_event_type == 'broker_reconcile_missing')
     assert missing.latest_status == 'UNKNOWN' and 'does not establish' in missing.notice

@@ -2333,7 +2333,8 @@ class TradingService:
         position_rows: list[BrokerPosition] = positions
         broker_open_ids = {str(trade.order.orderId) for trade in trade_rows}
         active_statuses = {"PendingSubmit", "ApiPending", "PreSubmitted", "Submitted", "PendingCancel"}
-        latest_lifecycle_rows = self._reconciliation_lifecycle_rows()
+        legacy_events: Counter[str] = Counter()
+        latest_lifecycle_rows = self._reconciliation_lifecycle_rows(legacy_events=legacy_events)
         local_active = [row for row in latest_lifecycle_rows if row.latest_status in active_statuses]
         local_keys = []
         missing_fields = Counter()
@@ -2428,6 +2429,7 @@ class TradingService:
             unmatched_broker_order_row_count=unmatched_broker_rows,
             unmatched_local_active_row_count=unmatched_local_rows,
             local_identity_missing_count=local_missing,
+            legacy_broker_missing_event_count=legacy_events['broker_missing'],
             local_missing_identity_fields=dict(sorted(missing_fields.items())),
             local_identity_ambiguous_count=local_ambiguous,
             local_identity_not_observed_count=local_absent,
@@ -6226,7 +6228,7 @@ class TradingService:
             source=source,
         ).execute()
 
-    def _reconciliation_lifecycle_rows(self) -> list[OrderLifecycleRecord]:
+    def _reconciliation_lifecycle_rows(self, *, legacy_events: Counter[str] | None = None) -> list[OrderLifecycleRecord]:
         # Order IDs can be reused across accounts and clients. Keep each
         # complete broker identity's latest event independently.
         query = OrderLifecycleRecord.select().order_by(
@@ -6239,6 +6241,9 @@ class TradingService:
         for index, row in enumerate(query.iterator()):
             if index >= history_limit:
                 raise TradingValidationError("Local reconciliation history exceeds the supported row limit")
+            if legacy_events is not None and (row.source_event_type == "broker_reconcile_missing"
+                                              or row.latest_status == "BrokerMissing"):
+                legacy_events['broker_missing'] += 1
             # Legacy observations cannot supersede a broker-acknowledged lifecycle state.
             if row.source_event_type in {"broker_fill", "broker_reconcile_missing"} or row.latest_status == "BrokerMissing":
                 continue
