@@ -33,7 +33,7 @@ def test_missing_audit_distinguishes_unscoped_and_invalid_payloads():
     from app.services.legacy_fill_audit import audit_legacy_missing
 
     def row(payload):
-        return SimpleNamespace(source_event_type="broker_reconcile_missing", latest_status="BrokerMissing",
+        return SimpleNamespace(order_id="10", source_event_type="broker_reconcile_missing", latest_status="BrokerMissing",
                                payload_json=payload)
 
     scoped = json.dumps(dict(broker_account="DU1", broker_client_id=0, broker_perm_id=12, broker_contract_id=34))
@@ -41,3 +41,19 @@ def test_missing_audit_distinguishes_unscoped_and_invalid_payloads():
     assert result.inspected_count == 3
     assert result.missing_scoped_identity_count == result.invalid_payload_count == 1
     assert not result.broker_reconciled
+
+def test_scoped_identity_validation_is_shared_and_does_not_normalize():
+    from app.services.scoped_order_identity import scoped_order_identity
+    assert scoped_order_identity(10, "DU1", 0, 12, 34) == ("10", "DU1", 0, 12, 34)
+    for args in [(None, "DU1", 0, 12, 34), (True, "DU1", 0, 12, 34),
+                 ("10", " DU1", 0, 12, 34), ("10", "DU1", False, 12, 34),
+                 ("10", "DU1", 0, 0, 34), ("10", "DU1", 0, 12, None)]:
+        assert scoped_order_identity(*args) is None
+
+
+def test_missing_audit_requires_order_id_and_exact_account():
+    from app.services.legacy_fill_audit import audit_legacy_missing
+    payload = json.dumps(dict(broker_account=" DU1", broker_client_id=0, broker_perm_id=12, broker_contract_id=34))
+    row = SimpleNamespace(order_id="10", source_event_type="broker_reconcile_missing",
+                          latest_status="BrokerMissing", payload_json=payload)
+    assert audit_legacy_missing([row], truncated=False).missing_scoped_identity_count == 1

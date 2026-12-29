@@ -4,6 +4,7 @@ import json
 from collections import Counter
 
 from app.models.trading import LegacyFillAuditResponse, LegacyMissingAuditResponse
+from app.services.scoped_order_identity import scoped_order_identity
 
 
 def audit_legacy_fills(rows, *, truncated: bool) -> LegacyFillAuditResponse:
@@ -49,10 +50,7 @@ def audit_legacy_missing(rows, *, truncated: bool) -> LegacyMissingAuditResponse
         client = payload.get("broker_client_id")
         permanent = payload.get("broker_perm_id")
         contract = payload.get("broker_contract_id")
-        if (not isinstance(account, str) or not account.strip() or account != account.strip()
-                or type(client) is not int or client < 0
-                or type(permanent) is not int or permanent <= 0
-                or type(contract) is not int or contract <= 0):
+        if scoped_order_identity(getattr(row, "order_id", None), account, client, permanent, contract) is None:
             missing_identity += 1
     return LegacyMissingAuditResponse(inspected_count=inspected, missing_status_count=statuses,
         missing_event_count=events, filled_claim_count=filled, truncated=truncated,
