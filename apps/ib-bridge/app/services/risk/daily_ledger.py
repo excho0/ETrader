@@ -65,6 +65,27 @@ def _correction_root(execution_id: str) -> str | None:
     return root if separator and root and suffix.isascii() and suffix.isdigit() else None
 
 
+_MAX_CORRECTION_SCAN_ROWS = 100_000
+
+
+def _stored_correction_roots(db, account: str) -> tuple[dict[str, str], int]:
+    # Never treat a truncated scan as complete: a later row could contain a
+    # correction of an execution we are about to compare or record.
+    roots: dict[str, str] = {}
+    count = 0
+    for (execution_id,) in db.execute(
+            "SELECT execution_id FROM exposure_fill WHERE account=?", (account,)):
+        count += 1
+        if count > _MAX_CORRECTION_SCAN_ROWS:
+            raise LedgerError("Execution history exceeds the supported correction scan limit")
+        root = _correction_root(execution_id)
+        if root is not None:
+            if root in roots and roots[root] != execution_id:
+                raise LedgerError("Execution corrections require reconciliation")
+            roots[root] = execution_id
+    return roots, count
+
+
 def _secure_directory(directory: Path) -> None:
     """Reject redirectable or publicly writable ancestors (sticky /tmp is allowed)."""
     uid = os.geteuid()
@@ -375,13 +396,7 @@ class DailyExposureLedger:
             _, timezone = self._config(db, account)
             # The prototype has no correction resolution. Detect both existing
             # conflicts and new variants before claiming any successful batch.
-            roots: dict[str, str] = {}
-            for (old_id,) in db.execute("SELECT execution_id FROM exposure_fill WHERE account=?", (account,)):
-                root = _correction_root(old_id)
-                if root is not None:
-                    if root in roots and roots[root] != old_id:
-                        raise LedgerError("Execution corrections require reconciliation")
-                    roots[root] = old_id
+            roots, stored_count = _stored_correction_roots(db, account)
             for fill, amount_units in validated:
                 day = _day(fill.executed_at, timezone)
                 stamp = fill.executed_at.astimezone(UTC).isoformat()
@@ -397,6 +412,9 @@ class DailyExposureLedger:
                     if (prior_evidence[0] if prior_evidence else None) != fill.evidence_json:
                         raise LedgerError("Execution evidence differs or is unavailable; reconcile manually")
                 else:
+                    if stored_count >= _MAX_CORRECTION_SCAN_ROWS:
+                        raise LedgerError("Execution history exceeds the supported correction scan limit")
+                    stored_count += 1
                     db.execute("INSERT INTO exposure_fill VALUES (?, ?, ?, ?, ?, ?)", (account, fill.execution_id, fill.request_id, day, amount_units, stamp))
                     if fill.evidence_json is not None:
                         db.execute("INSERT INTO exposure_fill_evidence VALUES (?, ?, ?)", (account, fill.execution_id, fill.evidence_json))
@@ -427,15 +445,7 @@ class DailyExposureLedger:
         exact = found = 0
         with self._read_transaction() as db:
             _, timezone = self._config(db, account)
-            local_roots: dict[str, str] = {}
-            local_count = 0
-            for (old_id,) in db.execute("SELECT execution_id FROM exposure_fill WHERE account=?", (account,)):
-                local_count += 1
-                root = _correction_root(old_id)
-                if root is not None:
-                    if root in local_roots and local_roots[root] != old_id:
-                        raise LedgerError("Execution corrections require reconciliation")
-                    local_roots[root] = old_id
+            local_roots, local_count = _stored_correction_roots(db, account)
             for fill in fills:
                 root = _correction_root(fill.execution_id)
                 if root is not None and root in local_roots and local_roots[root] != fill.execution_id:
