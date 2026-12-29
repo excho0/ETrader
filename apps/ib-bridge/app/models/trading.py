@@ -1757,6 +1757,7 @@ class BrokerReconciliationResponse(BaseModel):
     unmatched_broker_order_row_count: int = 0
     unmatched_local_active_row_count: int = 0
     local_identity_missing_count: int = 0
+    local_missing_identity_fields: dict[str, int] = Field(default_factory=dict)
     local_identity_ambiguous_count: int = 0
     local_identity_not_observed_count: int = 0
     broker_identity_missing_count: int = 0
