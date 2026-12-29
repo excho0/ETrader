@@ -10,12 +10,33 @@ For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
 runtime gate.
 
-## Current runtime and rollout status — 2026-12-26 (Asia/Jerusalem)
+## Bridge-only rollout — 2026-12-28 (Asia/Jerusalem)
+
+The operator approved recreation of `ib-bridge` only. The running bridge now
+uses source `f39f8ab49bedd1042a878cd8f726b0b749728bcc` and image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a4ce8542581304b2586829cfca57de390bb735ff0f33bba72f86e9b7606d88be`.
+The image provenance was verified. The privileged post-recreate preflight
+reported zero blockers. TWS retained its original start time.
+
+Authenticated health reported a connected Paper session with one managed
+account. Reconciliation reported one visible position, zero visible open
+orders, and `reconciliation_complete=false`. The portfolio snapshot reported
+arithmetic valuation completeness with `broker_value_freshness_verified=false`.
+That arithmetic result does not establish broker freshness or account-wide
+FX coverage. Paper and LIVE submission remain disabled and daily exposure
+accounting is unavailable. No orders or cancellations were sent.
+
+Independent account verification, full reconciliation, FX and freshness
+evidence, and the separate supervised TWS candidate remain outstanding.
+See [#12](https://github.com/excho0/ETrader/issues/12) and
+[#9](https://github.com/excho0/ETrader/issues/9).
+
+## Earlier runtime and rollout status — 2026-12-26 (Asia/Jerusalem)
 
 Authenticated bridge health reports a connected Paper session on source
 revision `635fdef21a25c64d02d5d7b3ae69895d52579cc1`. This runtime revision is
 older than current `dev` at
-[`f76280f0413b62bd43cac1042bc68eb7893fcbf1`](https://github.com/excho0/ETrader/commit/f76280f0413b62bd43cac1042bc68eb7893fcbf1).
+[`f39f8ab49bedd1042a878cd8f726b0b749728bcc`](https://github.com/excho0/ETrader/commit/f39f8ab49bedd1042a878cd8f726b0b749728bcc).
 A read-only SPY quote succeeded after the broker session reconnected, but it
 contained delayed close data only, with no bid/ask. The request-scoped
 portfolio risk snapshot returned one visible position but did not verify broker
@@ -27,10 +48,10 @@ PR [#961](https://github.com/excho0/ETrader/pull/961) fixed the legacy
 `ib_async` market-data registry lookup. PR [#963](https://github.com/excho0/ETrader/pull/963)
 added a non-authorizing legged price estimate for combination fill subsets.
 Both are merged. The latest `dev` candidate is source revision
-`f76280f0413b62bd43cac1042bc68eb7893fcbf1`, with published image
-`ghcr.io/excho0/etrader/ib-bridge@sha256:67b3053fb0390adbef9c7d6d96b20f0739ce195f4c409adf79c81f12dbf2cc7e`.
-The digest and source revision were verified against the image metadata and
-GitHub provenance. A fresh rootless deployment preflight reported zero
+`f39f8ab49bedd1042a878cd8f726b0b749728bcc`, with published image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a4ce8542581304b2586829cfca57de390bb735ff0f33bba72f86e9b7606d88be`.
+The digest and source revision were verified against GitHub provenance.
+The new candidate still requires a fresh host preflight before deployment. An earlier rootless deployment preflight reported zero
 candidate image/data blockers and zero loaded-systemd blockers. It found one
 current-runtime blocker because the active bridge revision differs, and one
 deployment blocker because the protected Production Compose model could not
@@ -580,8 +601,8 @@ digest and intended data directory:
 sudo python3 apps/ib-bridge/scripts/deployment_preflight.py \
   --bridge etrader-ib-bridge \
   --broker etrader-ib-tws \
-  --expected-revision f76280f0413b62bd43cac1042bc68eb7893fcbf1 \
-  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:67b3053fb0390adbef9c7d6d96b20f0739ce195f4c409adf79c81f12dbf2cc7e \
+  --expected-revision f39f8ab49bedd1042a878cd8f726b0b749728bcc \
+  --candidate-image ghcr.io/excho0/etrader/ib-bridge@sha256:a4ce8542581304b2586829cfca57de390bb735ff0f33bba72f86e9b7606d88be \
   --candidate-data-dir /home/void/.local/share/etrader/ib-bridge \
   --deployment-env-file /etc/etrader/production.env --broker-profile tws \
   --systemd-unit etrader-compose.service

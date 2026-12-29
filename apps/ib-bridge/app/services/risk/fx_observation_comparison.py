@@ -56,7 +56,7 @@ def _entries(rows: tuple[AccountValue, ...], account: str) -> dict[tuple[str, st
             amount = Decimal(value)
         except (InvalidOperation, ValueError):
             raise TradingValidationError('FX account observation has invalid numeric data') from None
-        if not amount.is_finite() or (row.tag == 'ExchangeRate' and amount <= 0):
+        if not amount.is_finite() or (row.tag in {'ExchangeRate', '$LEDGER-ExchangeRate'} and amount <= 0):
             raise TradingValidationError('FX account observation has invalid numeric data')
         entries.setdefault((row.tag, currency), []).append(amount)
     return entries

@@ -39,6 +39,12 @@ def _units(value: str) -> int:
         raise LedgerError("Invalid amount") from exc
 
 
+def _request_id(value: str) -> None:
+    if (not isinstance(value, str) or not value.strip() or value != value.strip()
+            or len(value) > 256):
+        raise LedgerError("A bounded request ID is required")
+
+
 def _day(timestamp: datetime, timezone: str) -> str:
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         raise LedgerError("A timezone-aware broker timestamp is required")
@@ -159,6 +165,11 @@ class DailyExposureLedger:
                 account TEXT NOT NULL, request_id TEXT NOT NULL, amount INTEGER NOT NULL,
                 status TEXT NOT NULL, created_at TEXT NOT NULL, terminal_at TEXT,
                 PRIMARY KEY(account, request_id), FOREIGN KEY(account) REFERENCES exposure_account(account))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS exposure_pair_evidence (
+                account TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                first_amount INTEGER NOT NULL, second_amount INTEGER NOT NULL,
+                PRIMARY KEY(account, request_id),
+                FOREIGN KEY(account, request_id) REFERENCES exposure_reservation(account, request_id))""")
             db.execute("""CREATE TABLE IF NOT EXISTS exposure_fill (
                 account TEXT NOT NULL, execution_id TEXT NOT NULL, request_id TEXT,
                 trading_day TEXT NOT NULL, amount INTEGER NOT NULL, executed_at TEXT NOT NULL,
@@ -213,7 +224,10 @@ class DailyExposureLedger:
         self._assert_file_identity()
         _check_sidecars(Path(self.path))
         uri = Path(self.path).as_uri() + "?mode=ro"
-        db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        try:
+            db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        except sqlite3.DatabaseError:
+            raise LedgerError("Execution ledger cannot be opened for reading") from None
         try:
             self._assert_file_identity()
             db.execute("PRAGMA query_only=ON")
@@ -224,6 +238,12 @@ class DailyExposureLedger:
             self._assert_file_identity()
             self._assert_mode_identity(db)
             db.rollback()
+        except sqlite3.DatabaseError:
+            try:
+                db.rollback()
+            except sqlite3.DatabaseError:
+                pass
+            raise LedgerError("Execution ledger read failed") from None
         except BaseException:
             db.rollback()
             raise
@@ -251,19 +271,27 @@ class DailyExposureLedger:
     def _totals(db, account, day):
         # Even a terminal order can have fills not yet received. Until broker
         # execution reconciliation exists, never release any reservation.
-        reserved = db.execute("SELECT COALESCE(SUM(amount),0) FROM exposure_reservation WHERE account=?", (account,)).fetchone()[0]
-        filled = db.execute("SELECT COALESCE(SUM(amount),0) FROM exposure_fill WHERE account=? AND trading_day=?", (account, day)).fetchone()[0]
+        # SQLite SUM uses signed 64-bit integers and can overflow even when
+        # every stored amount is individually valid. Python integers retain
+        # the exact conservative total across arbitrarily many rows.
+        reserved = sum(row[0] for row in db.execute(
+            "SELECT amount FROM exposure_reservation WHERE account=?", (account,)))
+        filled = sum(row[0] for row in db.execute(
+            "SELECT amount FROM exposure_fill WHERE account=? AND trading_day=?", (account, day)))
         return reserved, filled
 
     def reserve(self, account: str, request_id: str, amount: str, limit: str, at: datetime) -> None:
         amount_units, limit_units = _units(amount), _units(limit)
-        if not request_id:
-            raise LedgerError("Request ID is required")
+        _request_id(request_id)
         with self._transaction() as db:
             _, timezone = self._config(db, account)
             day = _day(at, timezone)
             existing = db.execute("SELECT amount, status FROM exposure_reservation WHERE account=? AND request_id=?", (account, request_id)).fetchone()
             if existing:
+                pair_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='exposure_pair_evidence'").fetchone()
+                if pair_table and db.execute("SELECT 1 FROM exposure_pair_evidence WHERE account=? AND request_id=?",
+                                             (account, request_id)).fetchone():
+                    raise LedgerError("Pair reservation cannot be reused as a single reservation")
                 if existing[0] != amount_units:
                     raise LedgerError("Request ID already exists with a different amount")
                 if existing[1] != "active":
@@ -274,6 +302,43 @@ class DailyExposureLedger:
                 raise LedgerError("Conservative daily exposure limit exceeded")
             db.execute("INSERT INTO exposure_reservation VALUES (?, ?, ?, 'active', ?, NULL)",
                        (account, request_id, amount_units, at.astimezone(UTC).isoformat()))
+
+    def reserve_pair(self, account: str, request_id: str, leg_amounts: tuple[str, str],
+                     limit: str, at: datetime, *, fingerprint: str) -> None:
+        """Reserve both OCA legs atomically. This is not execution authorization."""
+        _request_id(request_id)
+        if (not isinstance(fingerprint, str) or len(fingerprint) != 64
+                or any(c not in "0123456789abcdef" for c in fingerprint)):
+            raise LedgerError("A SHA-256 fingerprint is required")
+        if not isinstance(leg_amounts, tuple) or len(leg_amounts) != 2:
+            raise LedgerError("Exactly two leg amounts are required")
+        amounts = tuple(_units(value) for value in leg_amounts)
+        total = sum(amounts)
+        if total > 2**63 - 1:
+            raise LedgerError("Combined reservation exceeds supported range")
+        limit_units = _units(limit)
+        with self._transaction() as db:
+            _, timezone = self._config(db, account)
+            day = _day(at, timezone)
+            # Separate evidence prevents a legacy single reservation from
+            # being silently reused for a different pair with the same total.
+            existing = db.execute("SELECT amount, status FROM exposure_reservation WHERE account=? AND request_id=?",
+                                  (account, request_id)).fetchone()
+            evidence = db.execute("SELECT fingerprint, first_amount, second_amount FROM exposure_pair_evidence "
+                                  "WHERE account=? AND request_id=?", (account, request_id)).fetchone()
+            if existing:
+                if existing != (total, "active") or evidence != (fingerprint, *amounts):
+                    raise LedgerError("Pair request identity differs or is terminal")
+                return
+            if evidence:
+                raise LedgerError("Pair evidence exists without a reservation")
+            reserved, filled = self._totals(db, account, day)
+            if reserved + filled + total > limit_units:
+                raise LedgerError("Conservative daily exposure limit exceeded")
+            db.execute("INSERT INTO exposure_reservation VALUES (?, ?, ?, 'active', ?, NULL)",
+                       (account, request_id, total, at.astimezone(UTC).isoformat()))
+            db.execute("INSERT INTO exposure_pair_evidence VALUES (?, ?, ?, ?, ?)",
+                       (account, request_id, fingerprint, *amounts))
 
     def record_fill(self, account: str, execution_id: str, request_id: str | None, amount: str, executed_at: datetime) -> None:
         self.record_fills(account, [ExposureFill(execution_id, request_id, amount, executed_at)])
@@ -409,6 +474,7 @@ class DailyExposureLedger:
                           "A zero difference is not reconciliation, order status, or permission to trade."}
 
     def confirm_terminal(self, account: str, request_id: str, status: str, at: datetime) -> None:
+        _request_id(request_id)
         if status not in {"filled", "cancelled", "rejected"}:
             raise LedgerError("A broker-confirmed terminal status is required")
         if at.tzinfo is None or at.utcoffset() is None:
@@ -422,6 +488,44 @@ class DailyExposureLedger:
                 raise LedgerError("Conflicting terminal status")
             if prior[0] == "active":
                 db.execute("UPDATE exposure_reservation SET status=?, terminal_at=? WHERE account=? AND request_id=?", (status, at.astimezone(UTC).isoformat(), account, request_id))
+
+    def audit_reservations(self, account: str) -> dict[str, int | bool]:
+        """Inspect recorded attribution without releasing or authorizing anything.
+
+        A linked fill is local evidence only. Missing fills and terminal states
+        cannot establish broker completeness.
+        """
+        with self._read_transaction() as db:
+            self._config(db, account)
+            reservations = {}
+            for request_id, amount, status in db.execute(
+                    "SELECT request_id, amount, status FROM exposure_reservation WHERE account=?", (account,)):
+                if type(amount) is not int or amount <= 0 or status not in {"active", "filled", "cancelled", "rejected"}:
+                    raise LedgerError("Reservation evidence is invalid")
+                reservations[request_id] = (amount, status)
+            linked = {}
+            unlinked = unknown = 0
+            for request_id, amount in db.execute(
+                    "SELECT request_id, amount FROM exposure_fill WHERE account=?", (account,)):
+                if type(amount) is not int or amount <= 0:
+                    raise LedgerError("Fill evidence is invalid")
+                if request_id is None:
+                    unlinked += 1
+                elif request_id not in reservations:
+                    unknown += 1
+                else:
+                    linked[request_id] = linked.get(request_id, 0) + amount
+            return {
+                "reservation_count": len(reservations),
+                "linked_reservation_count": len(linked),
+                "unlinked_fill_count": unlinked,
+                "unknown_request_fill_count": unknown,
+                "over_reservation_count": sum(amount > reservations[key][0] for key, amount in linked.items()),
+                "terminal_without_linked_fill_count": sum(
+                    status != "active" and key not in linked for key, (_, status) in reservations.items()),
+                "reconciled": False,
+                "authorizes_execution": False,
+            }
 
     def snapshot(self, account: str, at: datetime) -> dict[str, object]:
         with self._read_transaction() as db:

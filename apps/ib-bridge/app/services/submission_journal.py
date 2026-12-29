@@ -31,9 +31,11 @@ def broker_reference(operation: str, request: BaseModel) -> str | None:
     return "ET" + digest[:24]
 
 
-def _replay_or_check(request_id: str, fingerprint: str, account: str) -> OrderSubmissionResponse | None:
+def _replay_or_check(request_id: str, fingerprint: str, account: str, operation: str) -> OrderSubmissionResponse | None:
     prior = SubmissionIntent.get_or_none(SubmissionIntent.request_id == request_id)
     if prior is not None:
+        if prior.operation != operation:
+            raise TradingValidationError("Recorded request belongs to a different operation")
         if prior.account != account:
             raise TradingValidationError("The recorded request belongs to a different broker account")
         if prior.fingerprint != fingerprint:
@@ -42,7 +44,14 @@ def _replay_or_check(request_id: str, fingerprint: str, account: str) -> OrderSu
             raise TradingValidationError("This request was rejected before submission; use a new client_request_id")
         if prior.state != "completed" or not prior.response_json:
             raise TradingValidationError("A broker submission outcome is unresolved; reconcile broker state before retrying")
-        return OrderSubmissionResponse.model_validate_json(prior.response_json).model_copy(update={"idempotent_replay": True})
+        try:
+            response = OrderSubmissionResponse.model_validate_json(prior.response_json)
+        except ValueError:
+            raise TradingValidationError("Stored submission response is invalid; reconcile broker state") from None
+        if (response.broker_account != account or response.client_request_id != request_id
+                or prior.operation != operation):
+            raise TradingValidationError("Stored submission response identity is unverified; reconcile broker state")
+        return response.model_copy(update={"idempotent_replay": True})
     if IdempotencyRecord.get_or_none(IdempotencyRecord.client_request_id == request_id):
         raise TradingValidationError("Legacy request ID has no verifiable request fingerprint; use broker reconciliation")
     if SubmissionIntent.select().where(SubmissionIntent.state.not_in(("completed", "not_sent"))).exists():
@@ -55,7 +64,7 @@ def replay(operation: str, request: BaseModel, *, account: str) -> OrderSubmissi
     if not account:
         raise TradingValidationError("Verified broker account is required for replay")
     # A read error must propagate and prevent order creation.
-    return _replay_or_check(request_id, fingerprint, account)
+    return _replay_or_check(request_id, fingerprint, account, operation)
 
 
 def begin(operation: str, request: BaseModel, *, account: str) -> OrderSubmissionResponse | None:
@@ -64,7 +73,7 @@ def begin(operation: str, request: BaseModel, *, account: str) -> OrderSubmissio
         raise TradingValidationError("Verified broker account is required before submission")
     # A second process cannot insert a competing intent while this transaction runs.
     with database.atomic("IMMEDIATE"):
-        result = _replay_or_check(request_id, fingerprint, account)
+        result = _replay_or_check(request_id, fingerprint, account, operation)
         if result is not None:
             return result
         SubmissionIntent.create(request_id=request_id, fingerprint=fingerprint, operation=operation,
@@ -76,11 +85,18 @@ def begin(operation: str, request: BaseModel, *, account: str) -> OrderSubmissio
 def complete(operation: str, request: BaseModel, response: OrderSubmissionResponse) -> None:
     request_id, fingerprint = _identity(operation, request)
     with database.atomic("IMMEDIATE"):
+        intent = SubmissionIntent.get_or_none(SubmissionIntent.request_id == request_id)
+        if (intent is None or intent.fingerprint != fingerprint or intent.operation != operation
+                or intent.state != "pending" or not intent.account
+                or response.broker_account != intent.account or response.client_request_id != request_id):
+            raise TradingValidationError("Submission response does not match the pending account and request")
         count = (SubmissionIntent.update(state="completed", response_json=response.model_dump_json())
                  .where((SubmissionIntent.request_id == request_id) & (SubmissionIntent.fingerprint == fingerprint)
+                        & (SubmissionIntent.operation == operation) & (SubmissionIntent.account == intent.account)
                         & (SubmissionIntent.state == "pending")).execute())
         if count != 1:
             raise TradingValidationError("Submission journal changed unexpectedly; broker reconciliation required")
+
 
 
 def record_pre_send_rejection(operation: str, request: BaseModel, *, account: str, reason: str) -> None:

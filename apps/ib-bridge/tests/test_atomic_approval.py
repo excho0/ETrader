@@ -210,3 +210,19 @@ async def test_approval_and_audit_commit_together(db):
     assert result.status == 'approved' and ApprovalMandateStore.get_by_id('m-1').status == 'approved'
     event = AuditEventRecord.get(AuditEventRecord.event_type == 'approval_mandate_approved')
     assert event.approval_id == 'm-1' and event.actor == 'operator'
+
+
+async def test_journal_failure_rolls_back_approval_consumption(db, monkeypatch):
+    from app.services import submission_journal
+    TradingService._persist_approval_mandate(mandate())
+    s = service()
+    def fail(*args, **kwargs):
+        raise OSError("journal unavailable")
+    monkeypatch.setattr(submission_journal, "begin", fail)
+    payload = request().model_copy(update={"client_request_id": "atomic-1"})
+    with pytest.raises(OSError, match="journal unavailable"):
+        await s._consume_matching_approval_mandate(payload, guards(), journal_operation="order",
+                                                   journal_request=payload, account="DU123")
+    row = ApprovalMandateStore.get_by_id("m-1")
+    assert row.status == "approved" and int(row.uses_consumed) == 0
+    assert AuditEventRecord.select().count() == 0
