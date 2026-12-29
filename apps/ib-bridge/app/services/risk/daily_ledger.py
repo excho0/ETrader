@@ -39,6 +39,12 @@ def _units(value: str) -> int:
         raise LedgerError("Invalid amount") from exc
 
 
+def _request_id(value: str) -> None:
+    if (not isinstance(value, str) or not value.strip() or value != value.strip()
+            or len(value) > 256):
+        raise LedgerError("A bounded request ID is required")
+
+
 def _day(timestamp: datetime, timezone: str) -> str:
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         raise LedgerError("A timezone-aware broker timestamp is required")
@@ -218,7 +224,10 @@ class DailyExposureLedger:
         self._assert_file_identity()
         _check_sidecars(Path(self.path))
         uri = Path(self.path).as_uri() + "?mode=ro"
-        db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        try:
+            db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        except sqlite3.DatabaseError:
+            raise LedgerError("Execution ledger cannot be opened for reading") from None
         try:
             self._assert_file_identity()
             db.execute("PRAGMA query_only=ON")
@@ -229,6 +238,12 @@ class DailyExposureLedger:
             self._assert_file_identity()
             self._assert_mode_identity(db)
             db.rollback()
+        except sqlite3.DatabaseError:
+            try:
+                db.rollback()
+            except sqlite3.DatabaseError:
+                pass
+            raise LedgerError("Execution ledger read failed") from None
         except BaseException:
             db.rollback()
             raise
@@ -267,8 +282,7 @@ class DailyExposureLedger:
 
     def reserve(self, account: str, request_id: str, amount: str, limit: str, at: datetime) -> None:
         amount_units, limit_units = _units(amount), _units(limit)
-        if not request_id:
-            raise LedgerError("Request ID is required")
+        _request_id(request_id)
         with self._transaction() as db:
             _, timezone = self._config(db, account)
             day = _day(at, timezone)
@@ -292,10 +306,10 @@ class DailyExposureLedger:
     def reserve_pair(self, account: str, request_id: str, leg_amounts: tuple[str, str],
                      limit: str, at: datetime, *, fingerprint: str) -> None:
         """Reserve both OCA legs atomically. This is not execution authorization."""
-        if (not isinstance(request_id, str) or not request_id.strip() or request_id != request_id.strip()
-                or len(request_id) > 256 or not isinstance(fingerprint, str)
-                or len(fingerprint) != 64 or any(c not in "0123456789abcdef" for c in fingerprint)):
-            raise LedgerError("A bounded request ID and SHA-256 fingerprint are required")
+        _request_id(request_id)
+        if (not isinstance(fingerprint, str) or len(fingerprint) != 64
+                or any(c not in "0123456789abcdef" for c in fingerprint)):
+            raise LedgerError("A SHA-256 fingerprint is required")
         if not isinstance(leg_amounts, tuple) or len(leg_amounts) != 2:
             raise LedgerError("Exactly two leg amounts are required")
         amounts = tuple(_units(value) for value in leg_amounts)
@@ -460,6 +474,7 @@ class DailyExposureLedger:
                           "A zero difference is not reconciliation, order status, or permission to trade."}
 
     def confirm_terminal(self, account: str, request_id: str, status: str, at: datetime) -> None:
+        _request_id(request_id)
         if status not in {"filled", "cancelled", "rejected"}:
             raise LedgerError("A broker-confirmed terminal status is required")
         if at.tzinfo is None or at.utcoffset() is None:

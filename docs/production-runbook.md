@@ -10,7 +10,28 @@ For the current Paper installation, use the staged
 [Paper hardening migration](paper-security-migration.md) and verify every
 runtime gate.
 
-## Current runtime and rollout status — 2026-12-26 (Asia/Jerusalem)
+## Bridge-only rollout — 2026-12-28 (Asia/Jerusalem)
+
+The operator approved recreation of `ib-bridge` only. The running bridge now
+uses source `f39f8ab49bedd1042a878cd8f726b0b749728bcc` and image
+`ghcr.io/excho0/etrader/ib-bridge@sha256:a4ce8542581304b2586829cfca57de390bb735ff0f33bba72f86e9b7606d88be`.
+The image provenance was verified. The privileged post-recreate preflight
+reported zero blockers. TWS retained its original start time.
+
+Authenticated health reported a connected Paper session with one managed
+account. Reconciliation reported one visible position, zero visible open
+orders, and `reconciliation_complete=false`. The portfolio snapshot reported
+arithmetic valuation completeness with `broker_value_freshness_verified=false`.
+That arithmetic result does not establish broker freshness or account-wide
+FX coverage. Paper and LIVE submission remain disabled and daily exposure
+accounting is unavailable. No orders or cancellations were sent.
+
+Independent account verification, full reconciliation, FX and freshness
+evidence, and the separate supervised TWS candidate remain outstanding.
+See [#12](https://github.com/excho0/ETrader/issues/12) and
+[#9](https://github.com/excho0/ETrader/issues/9).
+
+## Earlier runtime and rollout status — 2026-12-26 (Asia/Jerusalem)
 
 Authenticated bridge health reports a connected Paper session on source
 revision `635fdef21a25c64d02d5d7b3ae69895d52579cc1`. This runtime revision is

@@ -91,3 +91,34 @@ def test_account_observation_binding_and_completion():
                    {'observed_at': now - timedelta(seconds=11)}, {'observed_at': now + timedelta(seconds=1)}):
         with pytest.raises(TradingValidationError):
             estimate_observed_cash_exposure(replace(observation, **change), {}, **args)
+
+
+def test_signed_assets_use_liquidation_side_while_gross_remains_conservative():
+    now = datetime.now(UTC)
+    result = estimate([row('USD', '10')], {'USD': quote(now)}, now)
+    assert result.signed_base == Decimal('34')
+    assert result.gross_absolute_base == Decimal('35')
+
+
+def test_inverse_signed_assets_and_liabilities_use_different_sides():
+    now = datetime.now(UTC)
+    inverse = replace(quote(now), inverse=True, contract_base='ILS', contract_quote='USD', bid=0.25, ask=0.5)
+    asset = estimate([row('USD', '10')], {'USD': inverse}, now)
+    liability = estimate([row('USD', '-10')], {'USD': inverse}, now)
+    assert asset.signed_base == 20 and asset.gross_absolute_base == 40
+    assert liability.signed_base == -40 and liability.gross_absolute_base == 40
+
+
+def test_prefixed_ledger_balances_are_valued_without_counting_aggregate_rows():
+    now = datetime.now(UTC)
+    result = estimate([row('ILS', '100', '$LEDGER-CashBalance'),
+                       row('USD', '-10', '$LEDGER-CashBalance'),
+                       row('BASE', '999', '$LEDGER-CashBalance')], {'USD': quote(now)}, now)
+    assert result.signed_base == 65 and result.gross_absolute_base == 135
+    assert result.currency_count == 2 and not result.authorizes_execution
+
+
+def test_prefixed_and_unprefixed_balance_for_same_currency_is_ambiguous():
+    with pytest.raises(TradingValidationError, match='Duplicate cash balance'):
+        estimate([row('ILS', '100'), row('ILS', '100', '$LEDGER-CashBalance')],
+                 {}, datetime.now(UTC))

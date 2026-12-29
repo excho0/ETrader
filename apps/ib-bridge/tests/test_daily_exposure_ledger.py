@@ -230,3 +230,22 @@ def test_reservation_audit_preserves_unknown_and_excess_evidence(ledger):
                           unknown_request_fill_count=1, over_reservation_count=1,
                           terminal_without_linked_fill_count=1, reconciled=False, authorizes_execution=False)
     assert reader.snapshot("DU1", now)["reserved_micros"] == 40_000_000
+
+
+@pytest.mark.parametrize("request_id", [None, 123, "", " ", " padded", "padded ", "x" * 257])
+def test_single_reservation_rejects_invalid_identity_without_writing(ledger, request_id):
+    now = datetime.now(UTC)
+    before = ledger.snapshot("DU1", now)
+    with pytest.raises(LedgerError, match="request ID"):
+        ledger.reserve("DU1", request_id, "10", "100", now)
+    assert ledger.snapshot("DU1", now) == before
+
+
+@pytest.mark.parametrize("request_id", [None, 123, "", " ", " r", "r ", "r" * 257])
+def test_reservation_and_terminal_reject_invalid_request_identity(ledger, request_id):
+    now = datetime.now(UTC)
+    with pytest.raises(LedgerError, match="request ID"):
+        ledger.reserve("DU1", request_id, "10", "100", now)
+    with pytest.raises(LedgerError, match="request ID"):
+        ledger.confirm_terminal("DU1", request_id, "cancelled", now)
+    assert ledger.snapshot("DU1", now)["reserved_micros"] == 0

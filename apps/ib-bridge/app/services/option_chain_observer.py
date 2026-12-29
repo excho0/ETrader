@@ -15,7 +15,7 @@ MAX_VALUES = 10000
 
 
 def _valid_option_chain_proto(proto) -> bool:
-    if not proto.HasField('reqId') or not 0 < proto.reqId < 2_147_483_647:
+    if not proto.HasField('reqId') or not 0 <= proto.reqId < 2_147_483_647:
         return False
     if (len(proto.expirations) > MAX_VALUES or len(proto.strikes) > MAX_VALUES
             or len(proto.expirations) + len(proto.strikes) > MAX_VALUES):

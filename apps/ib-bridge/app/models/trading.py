@@ -273,7 +273,9 @@ class ContractVenueMarketRuleRequest(BaseModel):
     reference_price: Decimal | None = Field(default=None, allow_inf_nan=False,
                                              gt=Decimal("-1e100"), lt=Decimal("1e100"))
 
-    @field_validator("reference_price", mode="before")
+    reference_quantity: Decimal | None = Field(default=None, gt=0, lt=Decimal("1e100"), allow_inf_nan=False)
+
+    @field_validator("reference_price", "reference_quantity", mode="before")
     @classmethod
     def reject_boolean_price(cls, value):
         if isinstance(value, bool) or (isinstance(value, str) and len(value) > 128):
@@ -300,6 +302,12 @@ class ContractVenueMarketRuleResponse(BaseModel):
     reference_price: Decimal | None = None
     band_selection: Literal["not_requested", "selected", "below_first_band", "unavailable"] = "not_requested"
     selected_band: PriceIncrementItem | None = None
+    reference_price_on_grid: bool | None = None
+    min_size: Decimal | None = None
+    size_increment: Decimal | None = None
+    reference_quantity: Decimal | None = None
+    quantity_meets_minimum: bool | None = None
+    reference_quantity_on_grid: bool | None = None
     observed_at: datetime | None = None
     from_cache: bool | None = None
     authorizes_execution: Literal[False] = False
@@ -1562,8 +1570,12 @@ class ReplacementObservation(BaseModel):
     original_time_in_force: str
     proposed_time_in_force: str
     quantity_increased: bool
+    original_remaining_price_quantity: float = Field(ge=0, allow_inf_nan=False)
+    proposed_remaining_price_quantity: float = Field(ge=0, allow_inf_nan=False)
+    remaining_price_quantity_increased: bool
     authorizes_execution: Literal[False] = False
-    notice: str = "Observation only. Price, exposure, approval and broker state require independent verification."
+    notice: str = ("Observation only. Remaining price times quantity excludes multipliers, currency conversion, fees and fills. "
+                   "Stop prices are triggers. Price, exposure, approval and broker state require independent verification.")
 
 
 class OcaLegJournalObservation(BaseModel):
@@ -1690,6 +1702,8 @@ class LegacyMissingAuditResponse(BaseModel):
     missing_status_count: int = Field(ge=0)
     missing_event_count: int = Field(ge=0)
     filled_claim_count: int = Field(ge=0)
+    missing_scoped_identity_count: int = Field(default=0, ge=0)
+    invalid_payload_count: int = Field(default=0, ge=0)
     truncated: bool
     broker_reconciled: Literal[False] = False
     authorizes_trading: Literal[False] = False
@@ -1738,6 +1752,16 @@ class BrokerReconciliationResponse(BaseModel):
     connected_mode: str | None = None
     broker_open_order_count: int
     broker_position_count: int
+    # Row counts preserve collisions between accounts and clients. ID lists
+    # below are display summaries and can contain fewer distinct values.
+    unmatched_broker_order_row_count: int = 0
+    unmatched_local_active_row_count: int = 0
+    local_identity_missing_count: int = 0
+    local_identity_ambiguous_count: int = 0
+    local_identity_not_observed_count: int = 0
+    broker_identity_missing_count: int = 0
+    broker_identity_ambiguous_count: int = 0
+    broker_identity_not_recorded_count: int = 0
     unknown_broker_order_ids: list[str] = []
     stale_local_active_order_ids: list[str] = []
     unexpected_position_symbols: list[str] = []
@@ -1871,8 +1895,36 @@ class BrokerExecutionSnapshot(BaseModel):
                    "Contract metadata, combination legs and delta-neutral terms may be missing or incomplete; this observation does not reconcile the ledger or establish order status.")
 
 
+class ReservationAuditResponse(BaseModel):
+    reservation_count: int = Field(ge=0)
+    linked_reservation_count: int = Field(ge=0)
+    unlinked_fill_count: int = Field(ge=0)
+    unknown_request_fill_count: int = Field(ge=0)
+    over_reservation_count: int = Field(ge=0)
+    terminal_without_linked_fill_count: int = Field(ge=0)
+    reconciled: Literal[False] = False
+    authorizes_execution: Literal[False] = False
+
+
+class DailyExposureReadResponse(BaseModel):
+    broker_mode: Literal["paper", "live"]
+    currency: str
+    trading_day: str
+    reserved_micros: int = Field(ge=0)
+    filled_micros: int = Field(ge=0)
+    observed_at: datetime
+    reservation_audit: ReservationAuditResponse
+    reconciled: Literal[False] = False
+    authorizes_execution: Literal[False] = False
+    authorizes_live_execution: Literal[False] = False
+    notice: str = ("Local gross fills and full reservations may overlap. Broker coverage and "
+                   "reconciliation are unverified. Totals and audit are separate local snapshots. "
+                   "Amounts are base-currency millionths.")
+
+
 class BrokerLedgerComparisonResponse(BaseModel):
     """Counts only; execution/account identifiers are deliberately not returned."""
+    attributable_execution_count: int = Field(default=0, ge=0, le=2000)
     broker_mode: Literal["paper", "live"]
     broker_observed_at: datetime
     compared_at: datetime

@@ -63,6 +63,7 @@ from app.models.trading import (
     ExecutionReportResponse,
     BrokerExecutionSnapshot,
     BrokerLedgerComparisonResponse,
+    DailyExposureReadResponse,
     ExecutionQualityResponse,
     ExecutionGuardrailsResponse,
     HistoricalBarsResponse,
@@ -378,6 +379,15 @@ async def broker_execution_snapshot(
     _: object = Depends(require_http_scopes(READ_SCOPE)),
 ) -> BrokerExecutionSnapshot:
     return await trading_service.get_broker_execution_snapshot(requested_account=account)
+
+
+@router.get("/risk/daily-exposure", response_model=DailyExposureReadResponse)
+async def daily_exposure(
+    account: str | None = Query(default=None, min_length=1, max_length=64),
+    trading_service: TradingService = Depends(get_trading_service),
+    _: object = Depends(require_http_scopes(READ_SCOPE)),
+) -> DailyExposureReadResponse:
+    return await trading_service.get_daily_exposure_read(requested_account=account)
 
 
 @router.get("/orders/executions/ledger-comparison", response_model=BrokerLedgerComparisonResponse,

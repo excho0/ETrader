@@ -116,6 +116,7 @@ from app.models.trading import (
     BrokerExecutionLegObservation,
     BrokerExecutionSnapshot,
     BrokerLedgerComparisonResponse,
+    DailyExposureReadResponse,
     PaperMarginPreviewRequest,
     PaperMarginPreviewResponse,
     ExecutionQualityResponse,
@@ -396,7 +397,31 @@ class TradingService:
                 raise TradingValidationError("Combination contract market-rule resolution requires explicit leg identity")
             response = dict(con_id=query.con_id, sec_type=contract.secType, symbol=contract.symbol or "",
                             currency=contract.currency or "", exchange=query.exchange, reference_price=query.reference_price,
+                            reference_quantity=query.reference_quantity,
                             band_selection="unavailable" if query.reference_price is not None else "not_requested")
+            for output, attribute in (("min_size", "minSize"), ("size_increment", "sizeIncrement")):
+                raw = getattr(detail, attribute, None)
+                if type(raw) not in (int, float, Decimal, str) or len(str(raw)) > 128:
+                    continue
+                try:
+                    value = Decimal(str(raw))
+                    if value.is_finite() and 0 < value < Decimal("1e100"):
+                        response[output] = value
+                except (InvalidOperation, ValueError):
+                    pass
+            if query.reference_quantity is not None and response.get("min_size") is not None:
+                response["quantity_meets_minimum"] = query.reference_quantity >= response["min_size"]
+                if response.get("size_increment") is not None:
+                    from app.services.risk.price_grid import price_on_observed_grid
+                    # Minimum size is a lower bound, not a documented grid origin.
+                    # Only infer alignment when the minimum itself is a multiple
+                    # of the increment from zero.
+                    increment = response["size_increment"]
+                    minimum = response["min_size"]
+                    if (query.reference_quantity >= minimum
+                            and price_on_observed_grid(minimum, Decimal(0), increment) is True):
+                        response["reference_quantity_on_grid"] = price_on_observed_grid(
+                            query.reference_quantity, Decimal(0), increment)
             exchanges_raw = getattr(detail, "validExchanges", None) or ""
             rules_raw = getattr(detail, "marketRuleIds", None) or ""
             if not isinstance(exchanges_raw, str) or not isinstance(rules_raw, str):
@@ -425,7 +450,11 @@ class TradingService:
                 eligible = [band for band in resolved.increments
                             if Decimal(str(band.low_edge)) <= query.reference_price]
                 if eligible:
-                    response.update(band_selection="selected", selected_band=eligible[-1])
+                    from app.services.risk.price_grid import price_on_observed_grid
+                    band = eligible[-1]
+                    response.update(band_selection="selected", selected_band=band,
+                                    reference_price_on_grid=price_on_observed_grid(
+                                        query.reference_price, band.low_edge, band.increment))
                 else:
                     response.update(band_selection="below_first_band")
             return ContractVenueMarketRuleResponse(**response, market_rule_id=rule_id,
@@ -1769,20 +1798,63 @@ class TradingService:
                                        truncated=truncated, executions=rows,
                                        possible_correction_groups=possible_correction_groups)
 
+    async def get_daily_exposure_read(self, requested_account: str | None = None) -> DailyExposureReadResponse:
+        """Read a pre-provisioned local ledger for one stable broker account."""
+        async with self._request_lock:
+            generation, accounts = await self._capture_risk_accounts()
+            if (not accounts or any(not isinstance(a, str) or not a.strip() or a != a.strip() for a in accounts)
+                    or len(set(accounts)) != len(accounts)):
+                raise TradingValidationError("Broker accounts are unavailable or ambiguous")
+            account = requested_account if requested_account is not None else (accounts[0] if len(accounts) == 1 else None)
+            mode = self._client.connected_mode
+            broker = self._client.ib
+            if not account or account not in accounts or mode not in {"paper", "live"}:
+                raise TradingValidationError("Select a verified broker account and mode")
+            if mode == "paper" and not account.startswith("DU"):
+                raise TradingValidationError("Paper account identity is invalid")
+            at = datetime.now(UTC)
+            try:
+                ledger = DailyExposureLedger(self._settings.resolved_daily_exposure_ledger_path(mode),
+                                             broker_mode=mode, read_only=True)
+                state = ledger.snapshot(account, at)
+                audit = ledger.audit_reservations(account)
+            except LedgerError:
+                raise TradingValidationError("Local exposure ledger is unavailable or invalid") from None
+            await self._verify_risk_session(generation, accounts, "Broker session changed during ledger read")
+            if self._client.ib is not broker or self._client.connected_mode != mode:
+                raise TradingValidationError("Broker session changed during ledger read")
+            return DailyExposureReadResponse(broker_mode=mode, currency=state["currency"],
+                trading_day=state["trading_day"], reserved_micros=state["reserved_micros"],
+                filled_micros=state["filled_micros"], observed_at=at, reservation_audit=audit)
+
     async def get_broker_ledger_comparison(
         self, requested_account: str | None = None,
     ) -> BrokerLedgerComparisonResponse:
         snapshot = await self.get_broker_execution_snapshot(requested_account=requested_account)
         if snapshot.broker_mode not in {"paper", "live"}:
             raise TradingValidationError("Broker mode is unavailable for ledger comparison")
+        from app.services.risk.fill_attribution import attributable_requests
+        # Broker single-order references include the adapter's exact leg
+        # suffix. The journal stores the unsuffixed request reference.
+        references = {row.order_reference[:-2] for row in snapshot.executions
+                      if isinstance(row.order_reference, str) and row.order_reference.endswith('-0')}
+        intents = []
+        ordered = sorted(references)
+        for offset in range(0, len(ordered), 500):
+            intents.extend(SubmissionIntent.select().where(
+                (SubmissionIntent.account == snapshot.account)
+                & SubmissionIntent.broker_reference.in_(ordered[offset:offset + 500])))
+        matches = attributable_requests(snapshot.executions, intents)
         path = self._settings.resolved_daily_exposure_ledger_path(snapshot.broker_mode)
         try:
             ledger = DailyExposureLedger(path, broker_mode=snapshot.broker_mode, read_only=True)
-            result = compare_stock_observations(ledger, snapshot, account=snapshot.account)
+            result = compare_stock_observations(ledger, snapshot, account=snapshot.account, request_ids=matches)
         except LedgerError as exc:
             self._logger.warning("Broker ledger comparison unavailable: %s", type(exc).__name__)
             raise TradingValidationError("Local execution evidence is unavailable or ambiguous") from exc
+        attributable = len(matches)
         return BrokerLedgerComparisonResponse(
+            attributable_execution_count=attributable,
             broker_mode=snapshot.broker_mode,
             broker_observed_at=snapshot.observed_at,
             compared_at=result["compared_at"],
@@ -2259,7 +2331,7 @@ class TradingService:
         trade_rows: list[Trade] = trades
         position_rows: list[BrokerPosition] = positions
         broker_open_ids = {str(trade.order.orderId) for trade in trade_rows}
-        active_statuses = {"PendingSubmit", "PreSubmitted", "Submitted"}
+        active_statuses = {"PendingSubmit", "ApiPending", "PreSubmitted", "Submitted", "PendingCancel"}
         latest_lifecycle_rows = self._reconciliation_lifecycle_rows()
         local_active = [row for row in latest_lifecycle_rows if row.latest_status in active_statuses]
         def scoped_identity(order_id, account, client, perm, contract):
@@ -2287,6 +2359,23 @@ class TradingService:
                    and broker_counts[key] == 1}
         unknown_broker_order_ids = sorted({str(t.order.orderId) for t, key in zip(trade_rows, broker_keys, strict=True)
                                            if key not in matched})
+        unmatched_broker_rows = sum(key not in matched for key in broker_keys)
+        unmatched_local_rows = sum(key not in matched for key in local_keys)
+        def discrepancy_counts(keys):
+            missing = ambiguous = absent = 0
+            for key in keys:
+                if key in matched:
+                    continue
+                if key is None:
+                    missing += 1
+                elif local_counts[key] > 1 or broker_counts[key] > 1:
+                    ambiguous += 1
+                else:
+                    absent += 1
+            return missing, ambiguous, absent
+
+        local_missing, local_ambiguous, local_absent = discrepancy_counts(local_keys)
+        broker_missing, broker_ambiguous, broker_absent = discrepancy_counts(broker_keys)
         # The broker observation can be incomplete and order IDs are not globally
         # unique across clients. Never mutate lifecycle history based on absence,
         # and retain discrepancies in the response for the operator.
@@ -2322,9 +2411,9 @@ class TradingService:
         if len(broker_open_ids) != len(trade_rows):
             summary.append("Broker order IDs collide across observations; local order matching is ambiguous")
         if unknown_broker_order_ids:
-            summary.append(f"Broker has {len(unknown_broker_order_ids)} order ID(s) without verified local identity matching")
+            summary.append(f"Broker has {unmatched_broker_rows} order row(s) without verified local identity matching")
         if stale_local_active_order_ids:
-            summary.append(f"Local lifecycle has {len(stale_local_active_order_ids)} active order ID(s) without verified broker matching")
+            summary.append(f"Local lifecycle has {unmatched_local_rows} active order row(s) without verified broker matching")
         if unexpected_position_symbols:
             summary.append(f"Broker has unexpected positions for symbols: {', '.join(unexpected_position_symbols)}")
         summary.append(
@@ -2337,6 +2426,14 @@ class TradingService:
             connected_mode=self._client.connected_mode,
             broker_open_order_count=len(trade_rows),
             broker_position_count=len([item for item in positions if not math.isclose(float(item.position), 0.0)]),
+            unmatched_broker_order_row_count=unmatched_broker_rows,
+            unmatched_local_active_row_count=unmatched_local_rows,
+            local_identity_missing_count=local_missing,
+            local_identity_ambiguous_count=local_ambiguous,
+            local_identity_not_observed_count=local_absent,
+            broker_identity_missing_count=broker_missing,
+            broker_identity_ambiguous_count=broker_ambiguous,
+            broker_identity_not_recorded_count=broker_absent,
             unknown_broker_order_ids=unknown_broker_order_ids,
             stale_local_active_order_ids=stale_local_active_order_ids,
             unexpected_position_symbols=unexpected_position_symbols,
@@ -5183,6 +5280,16 @@ class TradingService:
             self._runtime.approval_mandates[mandate_id] = mandate
         return self._approval_mandate_response(mandate)
 
+    @staticmethod
+    def _cancellation_identity(trade) -> dict[str, object]:
+        """Preserve visible broker identity without inventing missing fields."""
+        order, contract = trade.order, trade.contract
+        return {"broker_account": getattr(order, "account", None),
+                "broker_client_id": getattr(order, "clientId", None),
+                "broker_perm_id": getattr(order, "permId", None),
+                "broker_contract_id": getattr(contract, "conId", None),
+                "broker_sec_type": getattr(contract, "secType", None)}
+
     async def cancel_order(self, order_id: str) -> OrderCancellationResponse:
         try:
             numeric_id = int(order_id)
@@ -5212,7 +5319,8 @@ class TradingService:
             stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
             time_in_force=str(getattr(trade.order, "tif", "DAY")),
             latest_status=status,
-            payload={"order_id": order_id, "status": status},
+            payload={"order_id": order_id, "status": status,
+                     **self._cancellation_identity(trade)},
         )
         return OrderCancellationResponse(order_id=order_id, status=status)
 
@@ -5237,7 +5345,8 @@ class TradingService:
                         stop_price=self._normalize_optional_float(getattr(trade.order, "auxPrice", None)),
                         time_in_force=str(getattr(trade.order, "tif", "DAY")),
                         latest_status="PendingCancel",
-                        payload={"order_id": order_id, "status": "PendingCancel"},
+                        payload={"order_id": order_id, "status": "PendingCancel",
+                                 **self._cancellation_identity(trade)},
                     )
 
         self._audit_logger.info("orders_cancel_requested count=%s", len(requested_ids))
@@ -6114,7 +6223,12 @@ class TradingService:
             OrderLifecycleRecord.updated_at.desc(), OrderLifecycleRecord.event_id.desc()
         )
         latest: dict[tuple, OrderLifecycleRecord] = {}
-        for row in query:
+        # A partial history could hide active orders. Bound memory and reject
+        # overflow before using any result for reconciliation.
+        history_limit = 100_000
+        for index, row in enumerate(query.iterator()):
+            if index >= history_limit:
+                raise TradingValidationError("Local reconciliation history exceeds the supported row limit")
             # Legacy observations cannot supersede a broker-acknowledged lifecycle state.
             if row.source_event_type in {"broker_fill", "broker_reconcile_missing"} or row.latest_status == "BrokerMissing":
                 continue

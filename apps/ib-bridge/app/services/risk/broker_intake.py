@@ -1,5 +1,6 @@
 """Partial broker-observation intake; never a reconciliation or order gate."""
 import json
+import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
 
@@ -8,7 +9,8 @@ from app.services.risk.daily_ledger import DailyExposureLedger, ExposureFill, Le
 
 
 def _bounded_positive(value: str) -> Decimal:
-    if not isinstance(value, str) or not value or len(value) > 64:
+    if (not isinstance(value, str) or len(value) > 64
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value, flags=re.ASCII)):
         raise LedgerError("Execution quantity or price is invalid")
     try:
         result = Decimal(value)
@@ -102,9 +104,18 @@ def ingest_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecu
     return len(prepared)
 
 
-def compare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecutionSnapshot, *, account: str):
+def compare_stock_observations(ledger: DailyExposureLedger, snapshot: BrokerExecutionSnapshot, *, account: str,
+                               request_ids: dict[str, str] | None = None):
     """Compare evidence only; an absent record is not proof of broker state."""
     prepared = _prepare_stock_observations(ledger, snapshot, account=account)
+    # The caller supplies only independently checked durable intent matches.
+    # This path is read-only and never changes stored attribution.
+    if request_ids:
+        from dataclasses import replace
+        observed_ids = {fill.execution_id for fill in prepared}
+        if not set(request_ids).issubset(observed_ids):
+            raise LedgerError("Attribution contains an unobserved execution")
+        prepared = [replace(fill, request_id=request_ids.get(fill.execution_id)) for fill in prepared]
     result = ledger.compare_observed_fills(account, prepared)
     result["broker_observed_at"] = snapshot.observed_at.isoformat()
     return result

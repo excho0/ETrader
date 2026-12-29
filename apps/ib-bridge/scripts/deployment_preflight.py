@@ -550,13 +550,13 @@ def _candidate_findings(image: str | None, data_dir: str | None,
 
 def _deployment_config_findings(env_file: str, broker_profile: str,
                                 expected_revision: str,
-                                candidate_image: str) -> list[dict[str, str]]:
+                                candidate_image: str, deployment_root: Path | None = None) -> list[dict[str, str]]:
     """Resolve the proposed production Compose model and inspect safety settings.
 
     Compose's resolved model contains credentials. Keep it in memory and only
     return fixed, non-sensitive finding messages.
     """
-    root = Path(__file__).resolve().parents[3]
+    root = deployment_root or Path(__file__).resolve().parents[3]
     try:
         result = subprocess.run(
             ["docker", "compose", "--project-directory", str(root),
@@ -721,7 +721,7 @@ def _deployment_config_findings(env_file: str, broker_profile: str,
 
 
 def _systemd_launch_findings(unit: str, env_file: str,
-                             broker_profile: str) -> list[dict[str, str]]:
+                             broker_profile: str, deployment_root: Path | None = None) -> list[dict[str, str]]:
     """Verify a loaded systemd unit launches the protected production Compose model.
 
     This inspects systemd properties and, for generated NixOS units, reads the
@@ -749,7 +749,7 @@ def _systemd_launch_findings(unit: str, env_file: str,
             return findings
         properties[name] = (result.stdout or "").strip()
 
-    root = Path(__file__).resolve().parents[3]
+    root = deployment_root or Path(__file__).resolve().parents[3]
     working_directory = properties.get("WorkingDirectory", "")
     if not working_directory or Path(working_directory).resolve() != root:
         add("systemd_working_directory_mismatch",
@@ -789,6 +789,17 @@ def _systemd_launch_findings(unit: str, env_file: str,
                         if line.strip().startswith("exec ") and "compose" in line]
             if len(commands) != 1:
                 raise ValueError
+            # Nix wrappers may change directory before invoking Compose.
+            # Resolve relative file arguments against that actual directory.
+            directories = [shlex.split(line.strip()) for line in lines if line.strip().startswith("cd ")]
+            if len(directories) > 1 or any(len(parts) != 2 or not Path(parts[1]).is_absolute()
+                                           for parts in directories):
+                raise ValueError
+            if directories:
+                working_directory = directories[0][1]
+                if Path(working_directory).resolve() != root:
+                    add("systemd_wrapper_directory_mismatch",
+                        "Generated Compose wrapper changes to a different deployment directory.")
             tokens = shlex.split(commands[0])
         except (OSError, UnicodeError, ValueError):
             add("systemd_execstart_unknown", "Generated systemd Compose wrapper could not be inspected safely.")
@@ -900,6 +911,8 @@ def _systemd_launch_findings(unit: str, env_file: str,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--deployment-root", type=Path,
+                        help="Absolute deployment checkout to inspect; defaults to this script's checkout")
     parser.add_argument("--bridge", default="etrader-ib-bridge")
     parser.add_argument("--broker", help="TWS or Gateway container name; omit only for an external broker")
     parser.add_argument("--expected-revision", required=True,
@@ -917,6 +930,13 @@ def main() -> int:
     parser.add_argument("--systemd-unit",
                         help="also verify the loaded systemd launch configuration, e.g. etrader-compose.service")
     args = parser.parse_args()
+    if args.deployment_root is not None:
+        if (not args.deployment_root.is_absolute() or not args.deployment_root.is_dir()
+                or not all((args.deployment_root / name).is_file() for name in
+                           ("docker-compose.yml", "docker-compose.production.yml"))):
+            parser.error("--deployment-root must be an absolute checkout with both Compose files")
+        args.deployment_root = args.deployment_root.resolve()
+    root_options = ({"deployment_root": args.deployment_root} if args.deployment_root else {})
     try:
         bridge = _inspect(args.bridge)
         broker = _inspect(args.broker) if args.broker else None
@@ -932,7 +952,7 @@ def main() -> int:
         try:
             deployment_findings = _deployment_config_findings(
                 args.deployment_env_file, args.broker_profile,
-                args.expected_revision, args.candidate_image)
+                args.expected_revision, args.candidate_image, **root_options)
             deployment_config_resolved = True
         except RuntimeError:
             # Keep the runtime and candidate findings useful when the protected
@@ -945,7 +965,7 @@ def main() -> int:
             }]
             deployment_config_resolved = False
         systemd_findings = (_systemd_launch_findings(
-            args.systemd_unit, args.deployment_env_file, args.broker_profile)
+            args.systemd_unit, args.deployment_env_file, args.broker_profile, **root_options)
             if args.systemd_unit else [])
         if active_data_dir is None:
             candidate_findings.append({"severity": "blocker", "code": "active_data_mount_unknown",

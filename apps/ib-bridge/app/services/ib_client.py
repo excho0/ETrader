@@ -43,7 +43,7 @@ _SYMBOL_SAMPLES_MESSAGE_ID = 79  # symbolSamples
 
 
 def _valid_symbol_samples_proto(proto) -> bool:
-    if not proto.HasField("reqId") or not 0 < proto.reqId < 2_147_483_647:
+    if not proto.HasField("reqId") or not 0 <= proto.reqId < 2_147_483_647:
         return False
     if len(proto.contractDescriptions) > _MAX_SYMBOL_SAMPLE_DESCRIPTIONS:
         return False
@@ -85,7 +85,7 @@ class _NewsArticleDecoderGuard:
 
     @staticmethod
     def _valid(proto):
-        return (proto.HasField("reqId") and 0 < proto.reqId < 2_147_483_647
+        return (proto.HasField("reqId") and 0 <= proto.reqId < 2_147_483_647
                 and proto.HasField("articleType") and proto.articleType in (0, 1)
                 and proto.HasField("articleText") and len(proto.articleText) <= _MAX_NEWS_ARTICLE_CHARS)
 
@@ -525,21 +525,23 @@ class IBGatewayClient:
                 )
                 if self._ib is not broker:
                     raise ConnectionError('Broker object changed during startup')
-                if self._risk_position_cache_guard is not None:
-                    self._risk_position_cache_guard.restore()
-                    self._risk_position_cache_guard = None
-                if self._risk_execution_cache_guard is not None:
-                    self._risk_execution_cache_guard.restore()
-                    self._risk_execution_cache_guard = None
+                # Restore in reverse install order so each guard is on top of
+                # the decoder hook chains when it unhooks.
+                if self._risk_market_data_decoder_guard is not None:
+                    self._risk_market_data_decoder_guard.restore()
+                    self._risk_market_data_decoder_guard = None
                 if self._risk_pnl_cache_guard is not None:
                     self._risk_pnl_cache_guard.restore()
                     self._risk_pnl_cache_guard = None
                 if self._risk_open_order_cache_guard is not None:
                     self._risk_open_order_cache_guard.restore()
                     self._risk_open_order_cache_guard = None
-                if self._risk_market_data_decoder_guard is not None:
-                    self._risk_market_data_decoder_guard.restore()
-                    self._risk_market_data_decoder_guard = None
+                if self._risk_execution_cache_guard is not None:
+                    self._risk_execution_cache_guard.restore()
+                    self._risk_execution_cache_guard = None
+                if self._risk_position_cache_guard is not None:
+                    self._risk_position_cache_guard.restore()
+                    self._risk_position_cache_guard = None
                 stage = "broker_api_connect_or_startup_sync"
                 with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
                     # Bound the complete handshake and synchronization together.
@@ -710,6 +712,10 @@ class IBGatewayClient:
                                  account_observed_at: datetime | None = None,
                                  fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None,
                                  require_account_observation: bool = False) -> Trade:
+        # Enforce the account-wide gate at the broker boundary as well as the
+        # service layer. No internal caller may bypass unverified risk data.
+        from app.services.risk.account_value_execution_gate import require_verified_account_values
+        require_verified_account_values()
         from app.services.oca_safety import is_prepared_oca, require_oca_leg_terms
         if getattr(order, "ocaGroup", "") or is_prepared_oca():
             if not order_reference or getattr(order, "orderRef", "") not in ("", order_reference):

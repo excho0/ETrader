@@ -164,3 +164,37 @@ def test_restore_preserves_callbacks_replaced_by_another_owner():
 
     assert decoder._protoDispatch[11] is replacement
     assert decoder._protoDispatch[59] is guard.protobuf_guard.originals[59]
+
+
+@pytest.mark.parametrize("req_id", [-1, 0, None], ids=["live-minus-one", "zero", "unset"])
+async def test_live_fill_without_a_request_id_keeps_the_cache_healthy(req_id):
+    """TWS sends fills of live orders with reqId -1 or no reqId at all."""
+    client, broker, guard = make_client()
+    decoder = broker.client.decoder
+    proto = decoder._protoDispatch[11].protoClass()
+    if req_id is not None:
+        proto.reqId = req_id
+    proto.contract.conId = 123
+    proto.contract.symbol = "ABC"
+    proto.contract.secType = "STK"
+    proto.contract.exchange = "SMART"
+    proto.contract.currency = "USD"
+    proto.execution.orderId = 10
+    proto.execution.execId = "e.live"
+    proto.execution.time = "20261214 12:00:00 UTC"
+    proto.execution.acctNumber = "DU1"
+    proto.execution.exchange = "SMART"
+    proto.execution.side = "BOT"
+    proto.execution.shares = "1"
+    proto.execution.price = 10.5
+    proto.execution.permId = 12
+    proto.execution.clientId = 4
+    proto.execution.cumQty = "1"
+    proto.execution.avgPrice = 10.5
+    decoder.processProtoBuf(11, proto.SerializeToString())
+
+    assert guard.failed is False
+    guard.require_healthy(1)
+    assert [fill.execution.execId for fill in broker.fills()] == ["e.live"]
+    assert [fill.execution.execId for fill in await client.fills()] == ["e.live"]
+    guard.restore()

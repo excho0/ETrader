@@ -189,3 +189,81 @@ def test_unscoped_event_does_not_supersede_scoped_identity(service):
     service._record_order_lifecycle(order_id="10", source_event_type="submission",
                                     payload={}, latest_status="Filled")
     assert len(service._reconciliation_lifecycle_rows()) == 2
+
+
+def test_unmatched_row_counts_preserve_colliding_order_ids(service):
+    for account in ("DU1", "DU2"):
+        service._record_order_lifecycle(order_id="10", source_event_type="submission",
+            payload=dict(broker_account=account, broker_client_id=3, broker_perm_id=42, broker_contract_id=123),
+            latest_status="Submitted")
+    set_broker(service, [10, 10])
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.unknown_broker_order_ids == ["10"]
+    assert result.stale_local_active_order_ids == ["10"]
+    assert result.unmatched_broker_order_row_count == 2
+    assert result.unmatched_local_active_row_count == 2
+    assert not result.reconciliation_complete
+
+
+def test_duplicate_scoped_identity_is_ambiguous_on_both_sides(service):
+    identity = dict(broker_account="DU1", broker_client_id=3, broker_perm_id=42, broker_contract_id=123)
+    service._record_order_lifecycle(order_id="10", source_event_type="submission",
+                                    payload=identity, latest_status="Submitted")
+    async def trades():
+        order = SimpleNamespace(orderId=10, account="DU1", clientId=3, permId=42)
+        trade = SimpleNamespace(order=order, contract=SimpleNamespace(conId=123, secType="STK"))
+        return [trade, trade]
+    set_broker(service, [])
+    service._client.open_trades = trades
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.local_identity_ambiguous_count == 1
+    assert result.broker_identity_ambiguous_count == 2
+    assert result.local_identity_not_observed_count == result.broker_identity_not_recorded_count == 0
+
+
+def test_discrepancy_counts_distinguish_missing_identity_from_absence(service):
+    service._record_order_lifecycle(order_id="10", source_event_type="submission",
+                                    payload={}, latest_status="Submitted")
+    service._record_order_lifecycle(order_id="11", source_event_type="submission",
+        payload=dict(broker_account="DU1", broker_client_id=3, broker_perm_id=42, broker_contract_id=123),
+        latest_status="Submitted")
+    set_broker(service, [20])
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.local_identity_missing_count == 1
+    assert result.local_identity_not_observed_count == 1
+    assert result.broker_identity_missing_count == 1
+    assert result.local_identity_ambiguous_count == result.broker_identity_ambiguous_count == 0
+    assert result.unmatched_local_active_row_count == 2
+    assert result.unmatched_broker_order_row_count == 1
+    assert not result.reconciliation_complete
+
+
+def test_reconciliation_history_overflow_fails_without_using_partial_results(service, monkeypatch):
+    from app.services import trading
+
+    class OversizedQuery:
+        def order_by(self, *args):
+            return self
+
+        def iterator(self):
+            # Even ignored legacy rows count toward the resource budget.
+            for _ in range(100_001):
+                yield SimpleNamespace(source_event_type="broker_fill", latest_status="Filled")
+
+    monkeypatch.setattr(trading.OrderLifecycleRecord, "select", lambda: OversizedQuery())
+    set_broker(service, [])
+    with pytest.raises(TradingValidationError, match="history exceeds"):
+        asyncio.run(service.reconcile_broker_state())
+
+
+def test_pending_cancel_remains_active_and_scoped(service):
+    trade = SimpleNamespace(order=SimpleNamespace(account="DU1", clientId=3, permId=42),
+                            contract=SimpleNamespace(conId=123, secType="STK"))
+    identity = service._cancellation_identity(trade)
+    service._record_order_lifecycle(order_id="10", source_event_type="order_cancel_requested",
+                                    payload=identity, latest_status="PendingCancel")
+    set_broker(service, [])
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.stale_local_active_order_ids == ["10"]
+    assert identity["broker_account"] == "DU1" and identity["broker_contract_id"] == 123
+    assert not result.reconciliation_complete
