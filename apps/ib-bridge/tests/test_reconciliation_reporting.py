@@ -205,6 +205,39 @@ def test_unmatched_row_counts_preserve_colliding_order_ids(service):
     assert not result.reconciliation_complete
 
 
+def test_duplicate_scoped_identity_is_ambiguous_on_both_sides(service):
+    identity = dict(broker_account="DU1", broker_client_id=3, broker_perm_id=42, broker_contract_id=123)
+    service._record_order_lifecycle(order_id="10", source_event_type="submission",
+                                    payload=identity, latest_status="Submitted")
+    async def trades():
+        order = SimpleNamespace(orderId=10, account="DU1", clientId=3, permId=42)
+        trade = SimpleNamespace(order=order, contract=SimpleNamespace(conId=123, secType="STK"))
+        return [trade, trade]
+    set_broker(service, [])
+    service._client.open_trades = trades
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.local_identity_ambiguous_count == 1
+    assert result.broker_identity_ambiguous_count == 2
+    assert result.local_identity_not_observed_count == result.broker_identity_not_recorded_count == 0
+
+
+def test_discrepancy_counts_distinguish_missing_identity_from_absence(service):
+    service._record_order_lifecycle(order_id="10", source_event_type="submission",
+                                    payload={}, latest_status="Submitted")
+    service._record_order_lifecycle(order_id="11", source_event_type="submission",
+        payload=dict(broker_account="DU1", broker_client_id=3, broker_perm_id=42, broker_contract_id=123),
+        latest_status="Submitted")
+    set_broker(service, [20])
+    result = asyncio.run(service.reconcile_broker_state())
+    assert result.local_identity_missing_count == 1
+    assert result.local_identity_not_observed_count == 1
+    assert result.broker_identity_missing_count == 1
+    assert result.local_identity_ambiguous_count == result.broker_identity_ambiguous_count == 0
+    assert result.unmatched_local_active_row_count == 2
+    assert result.unmatched_broker_order_row_count == 1
+    assert not result.reconciliation_complete
+
+
 def test_reconciliation_history_overflow_fails_without_using_partial_results(service, monkeypatch):
     from app.services import trading
 
