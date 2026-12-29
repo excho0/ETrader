@@ -8,7 +8,7 @@ import os
 from app.core.config import Settings
 from app.core.errors import TradingValidationError
 from app.services.ib_client import IBGatewayClient
-from app.services.risk.fx_quote_observation import observe_fx_quote
+from app.services.risk.fx_quote_observation import FxQuoteSideUnavailable, observe_fx_quote
 from scripts.paper_ledger_observation_smoke import _validate_settings
 
 
@@ -72,6 +72,10 @@ def main() -> int:
     try:
         result = asyncio.run(inspect_paper_fx_quote(Settings(), explicit_client_id=os.environ.get('IB_CLIENT_ID'),
             from_currency=args.from_currency, to_currency=args.to_currency, inverse=args.inverse))
+    except FxQuoteSideUnavailable as exc:
+        print(json.dumps({'status': 'unavailable', 'side': exc.side, 'error_category': exc.category, 'sides': getattr(exc, 'sides', {}),
+                          'authorizes_execution': False}))
+        return 2
     except TradingValidationError as exc:
         print(json.dumps({'status': 'unavailable', 'error_category': safe_error_category(exc),
                           'notice': 'Check Paper connection and market-data access without sharing credentials.'}))

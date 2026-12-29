@@ -542,17 +542,20 @@ class IBGatewayClient:
                     self._risk_market_data_decoder_guard = None
                 stage = "broker_api_connect_or_startup_sync"
                 with guard_startup_sync(broker, is_current=lambda: self._ib is broker):
-                    await broker.connectAsync(
-                        candidate["host"],
-                        candidate["port"],
-                        clientId=self._settings.ib_client_id,
+                    # Bound the complete handshake and synchronization together.
+                    # ib_async's timeout applies separately to individual phases.
+                    await asyncio.wait_for(
+                        broker.connectAsync(
+                            candidate["host"],
+                            candidate["port"],
+                            clientId=self._settings.ib_client_id,
+                            timeout=self._settings.ib_connect_timeout_seconds,
+                            readonly=self._settings.ib_read_only,
+                            raiseSyncErrors=True,
+                            # Historical reads use the separate bounded observer.
+                            fetchFields=StartupFetchALL & ~StartupFetch.EXECUTIONS,
+                        ),
                         timeout=self._settings.ib_connect_timeout_seconds,
-                        readonly=self._settings.ib_read_only,
-                        raiseSyncErrors=True,
-                        # The default startup fetch requests unbounded execution
-                        # history into shared caches; historical reads use the
-                        # separate bounded observer instead.
-                        fetchFields=StartupFetchALL & ~StartupFetch.EXECUTIONS,
                     )
                     if self._ib is not broker:
                         raise ConnectionError('Broker object changed during startup')
@@ -707,9 +710,16 @@ class IBGatewayClient:
                                  account_observed_at: datetime | None = None,
                                  fx_quote_times: tuple[tuple[int, datetime | None, datetime | None], ...] | None = None,
                                  require_account_observation: bool = False) -> Trade:
-        if getattr(order, "ocaGroup", ""):
-            from app.services.oca_safety import require_verified_oca_controls
-            require_verified_oca_controls(getattr(order, "orderRef", None), binding)
+        # Enforce the account-wide gate at the broker boundary as well as the
+        # service layer. No internal caller may bypass unverified risk data.
+        from app.services.risk.account_value_execution_gate import require_verified_account_values
+        require_verified_account_values()
+        from app.services.oca_safety import is_prepared_oca, require_oca_leg_terms
+        if getattr(order, "ocaGroup", "") or is_prepared_oca():
+            if not order_reference or getattr(order, "orderRef", "") not in ("", order_reference):
+                raise TradingValidationError("OCA order reference is missing or inconsistent")
+            order.orderRef = order_reference
+            require_oca_leg_terms(contract, order, binding)
         broker = self._ib
         if self._paper_order_binding() != binding or self._ib is not broker:
             raise TradingValidationError("Broker session changed during order preparation")

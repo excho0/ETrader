@@ -51,7 +51,8 @@ async def test_concurrent_services_recheck_risk_after_first_submission():
         state["open"] = True
         state["sent"] += 1
         return OrderSubmissionResponse(order_id="1", status="Submitted", symbol="AAPL", action="BUY", quantity=1,
-                                       order_type="LMT", time_in_force="DAY")
+                                       order_type="LMT", time_in_force="DAY", broker_account=binding[1],
+                                       client_request_id=request.client_request_id)
     for service in (first, second):
         service.get_execution_guardrails = guardrails
         service._submit_normalized_order = submit
