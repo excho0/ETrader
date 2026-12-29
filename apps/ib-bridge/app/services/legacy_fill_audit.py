@@ -30,11 +30,30 @@ def audit_legacy_fills(rows, *, truncated: bool) -> LegacyFillAuditResponse:
 
 
 def audit_legacy_missing(rows, *, truncated: bool) -> LegacyMissingAuditResponse:
-    inspected = statuses = events = filled = 0
+    inspected = statuses = events = filled = missing_identity = invalid = 0
     for row in rows:
         inspected += 1
         statuses += row.latest_status == "BrokerMissing"
         events += row.source_event_type == "broker_reconcile_missing"
         filled += row.latest_status == "Filled"
+        try:
+            if not isinstance(row.payload_json, str) or len(row.payload_json) > 65536:
+                raise ValueError
+            payload = json.loads(row.payload_json)
+            if not isinstance(payload, dict):
+                raise ValueError
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            invalid += 1
+            continue
+        account = payload.get("broker_account")
+        client = payload.get("broker_client_id")
+        permanent = payload.get("broker_perm_id")
+        contract = payload.get("broker_contract_id")
+        if (not isinstance(account, str) or not account.strip() or account != account.strip()
+                or type(client) is not int or client < 0
+                or type(permanent) is not int or permanent <= 0
+                or type(contract) is not int or contract <= 0):
+            missing_identity += 1
     return LegacyMissingAuditResponse(inspected_count=inspected, missing_status_count=statuses,
-        missing_event_count=events, filled_claim_count=filled, truncated=truncated)
+        missing_event_count=events, filled_claim_count=filled, truncated=truncated,
+        missing_scoped_identity_count=missing_identity, invalid_payload_count=invalid)
