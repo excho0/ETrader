@@ -1,11 +1,14 @@
 """Run an isolated, read-only Paper image canary. Never submits orders."""
 import argparse
+import getpass
 import json
 import os
 import re
 import secrets
 import subprocess
+import sys
 import time
+import warnings
 
 
 def run_canary(image: str, revision: str, network: str, client_id: int, observer_id: int,
@@ -92,11 +95,16 @@ def main() -> int:
                         help="Prompt privately for the Paper account independently verified in TWS")
     args = parser.parse_args()
     try:
-        import getpass
         confirm = vars(args).pop("confirm_account")
-        account = getpass.getpass("Independently verified Paper account: ") if confirm else None
+        account = None
+        if confirm:
+            if not sys.stdin.isatty() or not sys.stderr.isatty():
+                raise ValueError("A terminal is required for private account input")
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                account = getpass.getpass("Independently verified Paper account: ")
         print(json.dumps(run_canary(**vars(args), expected_account=account)))
-    except (ValueError, RuntimeError, subprocess.SubprocessError, OSError) as exc:
+    except (ValueError, RuntimeError, subprocess.SubprocessError, OSError, getpass.GetPassWarning, EOFError) as exc:
         print(json.dumps({"status": "unavailable", "error_type": type(exc).__name__}))
         return 1
     return 0
