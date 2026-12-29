@@ -2361,6 +2361,21 @@ class TradingService:
                                            if key not in matched})
         unmatched_broker_rows = sum(key not in matched for key in broker_keys)
         unmatched_local_rows = sum(key not in matched for key in local_keys)
+        def discrepancy_counts(keys):
+            missing = ambiguous = absent = 0
+            for key in keys:
+                if key in matched:
+                    continue
+                if key is None:
+                    missing += 1
+                elif local_counts[key] > 1 or broker_counts[key] > 1:
+                    ambiguous += 1
+                else:
+                    absent += 1
+            return missing, ambiguous, absent
+
+        local_missing, local_ambiguous, local_absent = discrepancy_counts(local_keys)
+        broker_missing, broker_ambiguous, broker_absent = discrepancy_counts(broker_keys)
         # The broker observation can be incomplete and order IDs are not globally
         # unique across clients. Never mutate lifecycle history based on absence,
         # and retain discrepancies in the response for the operator.
@@ -2413,6 +2428,12 @@ class TradingService:
             broker_position_count=len([item for item in positions if not math.isclose(float(item.position), 0.0)]),
             unmatched_broker_order_row_count=unmatched_broker_rows,
             unmatched_local_active_row_count=unmatched_local_rows,
+            local_identity_missing_count=local_missing,
+            local_identity_ambiguous_count=local_ambiguous,
+            local_identity_not_observed_count=local_absent,
+            broker_identity_missing_count=broker_missing,
+            broker_identity_ambiguous_count=broker_ambiguous,
+            broker_identity_not_recorded_count=broker_absent,
             unknown_broker_order_ids=unknown_broker_order_ids,
             stale_local_active_order_ids=stale_local_active_order_ids,
             unexpected_position_symbols=unexpected_position_symbols,
